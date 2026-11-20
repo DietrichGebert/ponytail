@@ -16,6 +16,7 @@ import {
   elapsed,
   fmtTokens,
   inProject,
+  isScratch,
   isTestCommand,
   mainModel,
   markdown,
@@ -326,6 +327,15 @@ describe('metrics', () => {
     expect(inProject('/tmp/scratch/drive.py', '/repo/shop')).toBe(false)
     expect(inProject('/repo/shop-old/cart.py', '/repo/shop')).toBe(false)
     expect(inProject('C:\\Users\\a\\shop\\cart.py', 'C:/Users/a/shop')).toBe(true)
+  })
+
+  test('treats temp dirs as scratch, never as a project', () => {
+    expect(isScratch('/tmp')).toBe(true)
+    expect(isScratch('/private/var/folders/sk/x/T/te-side-ab12')).toBe(true)
+    expect(isScratch('C:\\Users\\u\\AppData\\Local\\Temp\\run', [undefined, 'C:/Users/u/AppData/Local/Temp'])).toBe(true)
+    expect(isScratch('/repo/shop')).toBe(false)
+    expect(isScratch('/tmpfiles/shop')).toBe(false)
+    expect(isScratch('/repo/shop', ['/'])).toBe(false)
   })
 
   test('recognises test runs and their counts', () => {
@@ -795,6 +805,36 @@ for (const [before, after] of [['old', 'shop'], ['my app', 'my_app'], ['shop', '
   })
 }
 
+test('a session in a temp dir writes no ledger row', async ($, on) => {
+  mock.clock(on)
+  mock.store(on)
+  on('env.get', ($, e) => ({ value: { HOME: '/home/u', TMP: '/scratch/' }[e.name] }))
+  on('session.repo', () => ({ deny: 'not a repo' }) as never)
+  on('session.cwd', () => ({ value: '/scratch/te-side-ab12' }))
+  on('session.id', () => ({ value: 's1' }))
+  on('session.turns', () => ({ value: 1 }))
+  on('session.usage', () => ({ value: { startedAt: 0, cost: { usd: 0.01 } } }) as never)
+  const written: string[] = []
+  on('process.run', ($, e) => {
+    if (e.argv[0] !== 'node') return { value: { exitCode: 1, stdout: '', stderr: '' } } as never
+    const ledger = JSON.parse(e.init!.stdin!)
+    if (!ledger.read) written.push(ledger.file)
+    return { value: { exitCode: 0, stdout: JSON.stringify({ csv: '', changed: false }), stderr: '' } } as never
+  })
+  on('fs.exists', () => ({ value: false }))
+  on('fs.read', () => ({ deny: 'missing' }) as never)
+  on('fs.list', () => ({ value: [] }))
+  on('fs.write', ($, e) => {
+    written.push(e.path)
+    return { value: undefined }
+  })
+  on('session.start', ($, e) => ({ cwd: e.cwd }))
+  on('turn.complete', () => ({ text: '' }))
+  await $.session.start({ cwd: '/scratch/te-side-ab12', surface: null } as never)
+  await $.turn.complete({ answer: '', durationMs: 1000,
+    usage: { input_tokens: 10, output_tokens: 2, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } as never)
+  expect(written.filter(f => f.includes('/ponytail/band/'))).toEqual([])
+})
 test('the transcript is found with no classic hook, in its named folder or any other', async ($, on) => {
   mock.clock(on)
   mock.store(on)
