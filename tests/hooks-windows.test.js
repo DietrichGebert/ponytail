@@ -3,13 +3,14 @@
 // via PowerShell, so the shared `command` field must be cross-platform (plain
 // `node`, no bash-only syntax). commandWindows is not part of the supported
 // hooks schema on the Claude.ai plugin marketplace validator, so it is omitted
-// — plain `node -e "..."` works everywhere without relying on shell-specific
+// — plain `node -e '...'` works everywhere without relying on shell-specific
 // variable syntax (see #824: the command text used to embed a
 // ${CLAUDE_PLUGIN_ROOT} placeholder that the *host* substitutes textually
 // before the shell parses the command, which is unsafe if the substituted
 // value carries shell metacharacters — the fixed command instead reads
 // process.env.CLAUDE_PLUGIN_ROOT from inside Node, so the shell never
-// re-parses the plugin root at all).
+// re-parses the plugin root at all. The outer single quotes are important:
+// PowerShell 5.1 strips inner double quotes from `node -e "..."` commands.
 //
 // The hook also has to point at a script that actually ships in hooks/.
 
@@ -91,6 +92,17 @@ test('shared hook commands are shell-agnostic (no bash-only exec prefix)', () =>
     assert.doesNotMatch(cmd, /(^|\s)exec\s/, `command must not use the bash-only 'exec' builtin (breaks under PowerShell): ${cmd}`);
     assert.match(cmd, /^node\s+/, `command must invoke node directly so it runs in both bash and PowerShell: ${cmd}`);
     assert.doesNotMatch(cmd, /;\s*exit 0$/, `command must not leave a shell wrapper waiting on node: ${cmd}`);
+  }
+});
+
+test('shared hook commands protect node -e JavaScript from PowerShell quote stripping (#1452)', () => {
+  const commands = commandHooks()
+    .map((h) => h.command)
+    .filter(Boolean);
+  assert.ok(commands.length > 0, 'expected at least one shared command entry');
+  for (const cmd of commands) {
+    assert.match(cmd, /^node -e '\S[\s\S]*'$/, `node -e payload must use single-quote shell protection: ${cmd}`);
+    assert.doesNotMatch(cmd, /^node -e \"/, `node -e payload must not use PowerShell-unsafe double quotes: ${cmd}`);
   }
 });
 
