@@ -22,6 +22,8 @@ export type Band = {
   reused: string[]
   created: string[]
   removed: string[]
+  linesAdded: number
+  linesRemoved: number
   openCallers: string[]
   tests: Tests
   details: boolean

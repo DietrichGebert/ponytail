@@ -18,7 +18,9 @@ import {
   isCode,
   isSource,
   isTestCommand,
+  lineChange,
   mainModel,
+  netLines,
   markdown,
   metricsSvg,
   MODEL_PATTERN,
@@ -53,6 +55,8 @@ const EMPTY: Band = {
   reused: [],
   created: [],
   removed: [],
+  linesAdded: 0,
+  linesRemoved: 0,
   openCallers: [],
   tests: { state: 'none' },
   details: false,
@@ -69,6 +73,8 @@ const TASK = {
   reused: [],
   created: [],
   removed: [],
+  linesAdded: 0,
+  linesRemoved: 0,
   openCallers: [],
   tests: { state: 'none' as const },
 }
@@ -277,14 +283,21 @@ export const register: Register = (on, options) => {
     const created = isSource(file) ? newDefs.filter(n => !oldDefs.includes(n)) : []
     const removed = oldDefs.filter(n => !newDefs.includes(n))
     const reused = isSource(file) ? callsIn(addedLines(before, after), known, newDefs) : []
+    const lines = lineChange(before, after)
 
-    await update($, band, b => ({
-      ...b,
-      reused: union(b.reused, reused),
-      created: union(b.created, created),
-      removed: union(b.removed, removed),
-      tests: isCode(file) && b.tests.state !== 'none' ? { ...b.tests, state: 'stale' as const } : b.tests,
-    }))
+    // State kept from an older band has no line counters yet.
+    await update($, band, x => {
+      const b = { ...EMPTY, ...x }
+      return {
+        ...b,
+        linesAdded: b.linesAdded + lines.added,
+        linesRemoved: b.linesRemoved + lines.removed,
+        reused: union(b.reused, reused),
+        created: union(b.created, created),
+        removed: union(b.removed, removed),
+        tests: isCode(file) && b.tests.state !== 'none' ? { ...b.tests, state: 'stale' as const } : b.tests,
+      }
+    })
 
     return ran
   }).catch(($, e, next) => next(e))
@@ -361,6 +374,7 @@ export const register: Register = (on, options) => {
     const now = await $.clock.now()
     const startedAt = (await $.session.usage().catch(() => undefined))?.startedAt ?? now
     const reuse = percent(b.reused.length, b.created.length)
+    const hasLines = b.linesAdded + b.linesRemoved > 0
     const avg = b.turns > 0 ? b.spent / b.turns : 0
     const last = b.turnCosts[b.turnCosts.length - 1]
 
@@ -407,6 +421,7 @@ export const register: Register = (on, options) => {
           {last !== undefined && <Text dimColor>last ${last.toFixed(2)}</Text>}
           <Text dimColor>{elapsed(b.busyMs)}</Text>
           {reuse !== undefined && <Text>{reuse}% reuse</Text>}
+          {hasLines && <Text>{netLines(b.linesAdded, b.linesRemoved)} lines</Text>}
           {hasOpen && <Text color="warning">⚠ {b.openCallers.length} callers open</Text>}
           {testsText !== '' && (
             <Text color={testsColor} dimColor={b.tests.state === 'stale'}>
@@ -429,6 +444,7 @@ export const register: Register = (on, options) => {
       { key: 'time', label: 'agent time', value: elapsed(b.busyMs), sub: b.turns > 0 ? `⌀ ${elapsed(b.busyMs / b.turns)} / turn` : '' },
     ]
     if (reuse !== undefined) cols.push({ key: 'reuse', label: 'reuse', value: `${reuse}%`, sub: '' })
+    if (hasLines) cols.push({ key: 'lines', label: 'lines', value: netLines(b.linesAdded, b.linesRemoved), sub: `+${b.linesAdded} added · −${b.linesRemoved} removed` })
     if (hasOpen) {
       cols.push({ key: 'callers', label: 'callers', value: `${b.openCallers.length} open`, sub: b.openCallers.slice(0, 2).join(', '), tone: 'warning' })
     }
