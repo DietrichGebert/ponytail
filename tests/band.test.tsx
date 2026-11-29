@@ -78,6 +78,8 @@ describe('metrics', () => {
     expect(totalTokens(t)).toBe(1250)
     expect(t.output).toBe(100)
     expect([fmtTokens(950), fmtTokens(1234), fmtTokens(1_240_000), fmtTokens(2000)]).toEqual(['950', '1.2k', '1.2M', '2k'])
+    // Billions once past 1000M; the unit changes at the rounded value, never "1000M" or "1000k".
+    expect([fmtTokens(999_000_000), fmtTokens(1_539_900_000), fmtTokens(2_000_000_000), fmtTokens(999_960_000), fmtTokens(999_960)]).toEqual(['999M', '1.5B', '2B', '1B', '1M'])
   })
 
   const BASE: Band = {
