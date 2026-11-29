@@ -27,8 +27,15 @@ export type Band = {
   details: boolean
 }
 
+// How far the band has read one transcript, and what it found there.
+export type Scan = {
+  file: string
+  offset: number
+  models: Record<string, number>
+}
+
 declare module 'claude-code' {
   interface PluginState {
-    ponytail: { band: Band }
+    ponytail: { band: Band; scan: Scan }
   }
 }
