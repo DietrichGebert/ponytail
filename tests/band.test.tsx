@@ -53,6 +53,9 @@ describe('board', () => {
     expect(html).not.toContain('<script>alert(1)')
     expect(html).toContain('\\u003cscript>alert(1)\\u003c/script>')
     expect(html).toContain('not a bill')
+    // The period pick survives a reload, and only a period the buttons offer is taken back.
+    expect(html).toContain("localStorage.setItem('ponytail-board-period'")
+    expect(html).toContain('[7, 30, 90, 0].indexOf(+savedPeriod)')
     expect(html).toContain('id="card"')
     expect(html.split('id="pt-logo"').length).toBe(2)
     expect(html).toContain('href="#pt-logo"')

@@ -476,9 +476,21 @@ const APP = `(function () {
   document.querySelectorAll('[data-metric]').forEach(function (b) {
     b.addEventListener('click', function () { state.metric = b.getAttribute('data-metric'); document.querySelectorAll('[data-metric]').forEach(function (x) { x.classList.toggle('on', x === b) }); chart() })
   })
+  function setPeriod(days) {
+    state.period = days
+    document.querySelectorAll('[data-period]').forEach(function (x) { x.classList.toggle('on', +x.getAttribute('data-period') === days) })
+  }
   document.querySelectorAll('[data-period]').forEach(function (b) {
-    b.addEventListener('click', function () { state.period = +b.getAttribute('data-period'); document.querySelectorAll('[data-period]').forEach(function (x) { x.classList.toggle('on', x === b) }); render() })
+    b.addEventListener('click', function () {
+      setPeriod(+b.getAttribute('data-period'))
+      try { localStorage.setItem('ponytail-board-period', String(state.period)) } catch (e) {}
+      render()
+    })
   })
+  // The band rewrites this page and a reload starts it over, so the pick is kept like the theme. Only a period the buttons offer is taken (null would read as 0, "All").
+  var savedPeriod = null
+  try { savedPeriod = localStorage.getItem('ponytail-board-period') } catch (e) {}
+  if (savedPeriod !== null && [7, 30, 90, 0].indexOf(+savedPeriod) >= 0) setPeriod(+savedPeriod)
   var resizing; window.addEventListener('resize', function () { clearTimeout(resizing); resizing = setTimeout(chart, 120) })
   byId('share').addEventListener('click', function () { byId('share-dialog').showModal() })
   byId('share-close').addEventListener('click', function () { byId('share-dialog').close() })
