@@ -42,6 +42,7 @@ const EMPTY: Band = {
   model: '',
   cost: 0,
   spent: 0,
+  costBase: 0,
   turns: 0,
   turnCosts: [],
   tokens: NO_TOKENS,
@@ -60,6 +61,7 @@ const EMPTY: Band = {
 // The counters of one task: what a new session or /clear starts over.
 const TASK = {
   spent: 0,
+  costBase: 0,
   turns: 0,
   turnCosts: [],
   tokens: NO_TOKENS,
@@ -339,7 +341,7 @@ export const register: Register = (on, options) => {
         transcript,
         cost,
         // Cost and turns are the session's own totals, so a reload or a second band never starts them over.
-        spent: usage.cost?.usd ?? b.spent + turn,
+        spent: (usage.cost?.usd ?? b.spent - b.costBase + turn) + b.costBase,
         turns,
         turnCosts: [...b.turnCosts, turn].slice(-20),
         tokens: used ? addTokens(b.tokens, used) : b.tokens,

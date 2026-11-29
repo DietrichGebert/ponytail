@@ -218,8 +218,13 @@ export function resume(b: Band, csv: string, key: string): Band {
   const sum = sumOf(mine, head)
   const total = sum('tokens_total')
   const output = sum('tokens_output')
+  // The engine's total can start over on a reopened session (another session ran in between, or a new process), so the
+  // task's cost so far is the larger of that and the ledger's days; the difference is added to every later engine total.
+  const costBase = Math.max(0, sum('cost_usd') - b.spent)
   return {
     ...b,
+    spent: b.spent + costBase,
+    costBase,
     name: b.name || (mine[0]?.[head.indexOf('name')] ?? ''),
     busyMs: Math.max(b.busyMs, sum('agent_minutes') * 60000),
     tokens: total > totalTokens(b.tokens) ? { input: total - output, output, cacheRead: 0, cacheWrite: 0 } : b.tokens,

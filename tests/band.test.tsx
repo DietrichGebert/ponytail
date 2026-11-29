@@ -81,7 +81,7 @@ describe('metrics', () => {
   })
 
   const BASE: Band = {
-    level: 'full', model: 'claude-opus-5-5', cost: 31.9, spent: 3.1, turns: 6, turnCosts: [0.42], tokens: { input: 5000, output: 85_000, cacheRead: 1_100_000, cacheWrite: 10_000 },
+    level: 'full', model: 'claude-opus-5-5', cost: 31.9, spent: 3.1, costBase: 0, turns: 6, turnCosts: [0.42], tokens: { input: 5000, output: 85_000, cacheRead: 1_100_000, cacheWrite: 10_000 },
     busyMs: 1_560_000, name: 'Fix the cart | totals, again', project: 'shop', session: '4c69e3db-57a0', transcript: '', reused: ['to_cents'], created: [],
     removed: [], openCallers: [], tests: { state: 'pass', passed: 14 }, details: false,
   }
@@ -94,8 +94,10 @@ describe('metrics', () => {
     expect(b.busyMs).toBe(55.5 * 60000)
     expect(totalTokens(b.tokens)).toBe(107_900_000)
     expect(b.tokens.output).toBe(250_000)
+    // The row's cost is the task's so far, though the engine's total says $3.10.
+    expect(b.spent).toBe(46.09)
     // A band that already counted more keeps its own numbers and name.
-    const ahead: Band = { ...BASE, busyMs: 4_000_000, tokens: { input: 0, output: 1, cacheRead: 200_000_000, cacheWrite: 0 } }
+    const ahead: Band = { ...BASE, spent: 50, busyMs: 4_000_000, tokens: { input: 0, output: 1, cacheRead: 200_000_000, cacheWrite: 0 } }
     expect(resume(ahead, csv, '4c69e3db-7')).toEqual(ahead)
     expect(resume(fresh, csv, 'missing-1')).toEqual(fresh)
     expect(resume(fresh, '', '4c69e3db-7')).toEqual(fresh)
@@ -188,6 +190,23 @@ describe('metrics', () => {
     expect(totalTokens(b.tokens)).toBe(1_201_000)
   })
 
+  test("a resumed task keeps its day's cost when the engine's total started over", () => {
+    const at = new Date(2026, 9, 19, 16, 0).getTime()
+    const nextDay = new Date(2026, 9, 20, 9, 30).getTime()
+    const monday = upsertCsv('', snapshot(BASE, at), at)
+    const key = snapshot(BASE, at).key
+    // Reopened with the engine's total at $0 (another session ran in between): the task's $3.10 stays, and the new work adds to it.
+    const reset = resume({ ...BASE, spent: 0, busyMs: 0, tokens: NO_TOKENS }, monday, key)
+    expect([reset.spent, reset.costBase]).toEqual([3.1, 3.1])
+    const csv = upsertCsv(monday, snapshot({ ...reset, spent: 2.1 + reset.costBase, turns: 8 }, at), nextDay)
+    expect(tasksFrom(csv).map(t => t.cost)).toEqual([3.1, 2.1])
+    // Reopened with the engine's total going on from day 1: nothing is added to it.
+    const kept = resume({ ...BASE, spent: 3.1, busyMs: 0, tokens: NO_TOKENS }, monday, key)
+    expect([kept.spent, kept.costBase]).toEqual([3.1, 0])
+    // A total past the ledger's (a call after the last turn) wins.
+    expect(resume({ ...BASE, spent: 3.4, busyMs: 0, tokens: NO_TOKENS }, monday, key).spent).toBe(3.4)
+  })
+
   test('the desktop row is one SVG with real dividers, escaped and cut to fit', () => {
     const svg = metricsSvg(
       [
@@ -245,6 +264,10 @@ describe('metrics', () => {
   })
 })
 
+const EMPTY_BAND: Band = {
+  level: 'full', model: '', cost: 0, spent: 0, costBase: 0, turns: 0, turnCosts: [], tokens: NO_TOKENS, busyMs: 0, name: '', project: '', session: '', transcript: '',
+  reused: [], created: [], removed: [], openCallers: [], tests: { state: 'none' }, details: false,
+}
 const BAND = {
   component: 'AbovePrompt',
   props: { hasSurvey: false, isWorking: false, maxRows: 12, bodyColumns: 100, scroll: { offset: 0, bodyRows: 12 }, view: {} },
@@ -367,6 +390,42 @@ test('a resumed session shows its cost so far before its first turn', async ($, 
   const ui = await $.ui.mount({ plugin: 'ponytail', surface: 'terminal', ...BAND })
   expect(await ui.find({ type: 'Text', text: /12\.34/ })).toBeDefined()
   await ui.unmount()
+})
+
+test("a session reopened the next day books its new work on that day, though the engine's total started over", async ($, on) => {
+  const day1 = new Date(2026, 10, 20, 10, 0).getTime()
+  const day2 = new Date(2026, 10, 21, 9, 30).getTime()
+  const file = '/home/u/.config/ponytail/band/shop.csv'
+  const session = '4c69e3db-57a0'
+  const seed: Band = { ...EMPTY_BAND, spent: 3.1, turns: 6, busyMs: 1_560_000, project: 'shop', session }
+  // The 20th is in the ledger already: $3.10, 6 turns.
+  const files = new Map([[file, upsertCsv('', snapshot(seed, day1), day1)]])
+  let cost = 0
+  let turns = 6
+  mock.store(on)
+  on('clock.now', () => ({ value: day2 }))
+  on('env.get', ($, e) => ({ value: e.name === 'HOME' ? '/home/u' : e.name === 'XDG_CONFIG_HOME' ? '/home/u/.config' : undefined }))
+  on('session.repo', () => ({ value: { root: '/repo/shop' } }) as never)
+  on('session.id', () => ({ value: session }))
+  on('session.turns', () => ({ value: turns }))
+  // The engine counts from $0 again, though the session is the same.
+  on('session.usage', () => ({ value: { startedAt: day1, cost: { usd: cost } } }) as never)
+  on('process.run', () => ({ value: { exitCode: 1, stdout: '', stderr: '' } }) as never)
+  on('fs.read', ($, e) => (files.has(e.path) ? { value: files.get(e.path) ?? '' } : ({ deny: 'missing' } as never)))
+  on('fs.list', () => ({ value: [{ name: 'shop.csv', kind: 'file' }] }) as never)
+  on('fs.write', ($, e) => {
+    files.set(e.path, e.text)
+    return { value: undefined }
+  })
+  on('session.start', ($, e) => ({ cwd: e.cwd }))
+  on('turn.complete', () => ({ text: '' }))
+  await $.session.start({ cwd: '/repo/shop', surface: null } as never)
+  for (const total of [1, 2.1]) {
+    cost = total
+    turns++
+    await $.turn.complete({ answer: '', durationMs: 300_000 } as never)
+  }
+  expect(tasksFrom(files.get(file) ?? '').map(t => [t.started.slice(0, 10), t.cost, t.turns])).toEqual([['2026-11-20', 3.1, 6], ['2026-11-21', 2.1, 2]])
 })
 
 test('the ledger is written on Windows, where there is no mkdir', async ($, on) => {
