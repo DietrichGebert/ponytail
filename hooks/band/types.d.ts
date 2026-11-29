@@ -11,6 +11,8 @@ export type Band = {
   model: string
   cost: number
   spent: number
+  // What a reopened session spent before the engine's total started over: added to that total.
+  costBase: number
   turns: number
   turnCosts: number[]
   tokens: Tokens
