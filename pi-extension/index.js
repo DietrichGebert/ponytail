@@ -21,6 +21,20 @@ export const readQuietStartup = getQuietStartup;
 const RUNTIME_MODE_LIST = RUNTIME_MODES.join("|");
 const PONYTAIL_COMMAND_DESCRIPTION = `Set mode: ${RUNTIME_MODE_LIST}. Commands: status, default <mode>`;
 
+// Pi already puts a project's AGENTS.md into the system prompt. When that file carries
+// the same ruleset, injecting it again doubles every turn and can contradict the level.
+// Safe to skip only in full mode: its body is the compact text verbatim, while
+// lite/ultra behavior lives in SKILL.md's levels table. Canary: the line every copy shares.
+// shortcut: trusts the project's copy to be current; hash the body if stale copies bite.
+const RULESET_CANARY = 'Never cut: validation at trust boundaries';
+
+function loadedRulesetPath(event) {
+  const files = event?.systemPromptOptions?.contextFiles;
+  if (!Array.isArray(files)) return null;
+  const hit = files.find((file) => typeof file?.content === 'string' && file.content.includes(RULESET_CANARY));
+  return hit ? hit.path || 'a project context file' : null;
+}
+
 // Every item is a complete command: pi submits on Enter, so a bare "default" would run without a mode.
 // Values only: per-level descriptions would be a second copy of the Levels table in SKILL.md.
 export function completePonytailArgs(prefix) {
@@ -233,7 +247,10 @@ export default function ponytailExtension(pi) {
       if (event?.systemPromptOptions?.sections) delete event.systemPromptOptions.sections.ponytail;
       return;
     }
-    const instructions = getPonytailInstructions(currentMode);
+    const loadedFrom = currentMode === 'full' ? loadedRulesetPath(event) : null;
+    const instructions = loadedFrom
+      ? `PONYTAIL MODE ACTIVE — level: ${currentMode}. The ponytail ruleset is already in this prompt from ${loadedFrom}; it is not repeated here.`
+      : getPonytailInstructions(currentMode);
     // Prefer structured sections so Pi can keep the cached prefix when other
     // extensions change their own section (#953). Fall back to replacement
     // for older Pi versions without systemPromptOptions.sections.
