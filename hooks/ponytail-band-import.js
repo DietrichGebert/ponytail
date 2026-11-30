@@ -56,6 +56,9 @@ function replyCost(model, u) {
 }
 
 const human = r => r.type === 'user' && (r.turnOrigin === 'human' || (r.origin && r.origin.kind === 'human'));
+const hasOrigin = r => Boolean(r.turnOrigin || r.origin?.kind);
+const legacyPrompt = r => r.type === 'user' && !hasOrigin(r) && !r.isMeta && !r.isSidechain
+  && !toolResult(r) && !String(r.entrypoint || '').startsWith('sdk');
 const promptText = r => {
   const c = r.message && r.message.content;
   const t = typeof c === 'string' ? c : Array.isArray(c) ? (c.find(b => b && b.type === 'text') || {}).text || '' : '';
@@ -68,12 +71,12 @@ const toolResult = r => (r.toolResult !== undefined ? r.toolResult
 // Only what the numbers need from one record: a long session's transcript can pass 500 MB.
 function slim(r) {
   const m = r.message || {};
-  const c = human(r) ? m.content : undefined;
+  const c = human(r) || legacyPrompt(r) ? m.content : undefined;
   const text = typeof c === 'string' ? c.slice(0, 500)
     : Array.isArray(c) ? c.filter(b => b && b.type === 'text').slice(0, 1).map(b => ({ type: 'text', text: String(b.text).slice(0, 500) })) : undefined;
   return {
     type: r.type, timestamp: r.timestamp, turnOrigin: r.turnOrigin, origin: r.origin && { kind: r.origin.kind },
-    isMeta: r.isMeta, toolResult: toolResult(r),
+    isMeta: r.isMeta, isSidechain: r.isSidechain, entrypoint: r.entrypoint, toolResult: toolResult(r),
     sessionId: r.sessionId, customTitle: r.customTitle, totalCostUSD: r.totalCostUSD,
     message: { id: m.id, model: m.model, usage: m.usage, content: text },
   };
@@ -103,7 +106,8 @@ function readRecords(file) {
 // One session's numbers from its transcript records and its subagents' records. Null for a session
 // nobody typed into (benchmarks, `claude -p`, scripts) or one without a model reply.
 function sessionStats(records, subagentRecords = [], sessionId = '') {
-  const prompts = records.filter(human);
+  // Explicit origins, when present, remain authoritative for the entire transcript.
+  const prompts = records.filter(records.some(r => r.type === 'user' && hasOrigin(r)) ? human : legacyPrompt);
   if (prompts.length === 0) return null;
 
   // Usage repeats on every record of one message: count each message id once, subagents included.
@@ -232,8 +236,6 @@ function run() {
       if (!m) continue;
       const cwd = JSON.parse(`"${m[1]}"`);
       if (TEMP.some(t => cwd.startsWith(t)) || cwd === '/tmp') continue;
-      // A session's first prompt is typed by a person; automated runs (benchmarks, `claude -p`) never are.
-      if (head.includes('"type":"user"') && !/"turnOrigin":"human"|"origin":\{"kind":"human"/.test(head)) continue;
       const id = file.slice(0, -'.jsonl'.length);
       let records;
       try { records = readRecords(p); } catch (e) { continue; }
