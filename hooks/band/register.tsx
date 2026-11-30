@@ -292,8 +292,13 @@ export const register: Register = (on, options) => {
   on('turn.complete', async ($, e, next) => {
     const used = e.usage
     if (e.agentId !== undefined) {
-      // A subagent's tokens count; its cost is already in the session cost the main turn reads.
-      if (used) await update($, band, b => ({ ...EMPTY, ...b, tokens: addTokens(b.tokens ?? NO_TOKENS, used) }))
+      // Subagents add work even in parallel. Their cost is already in the session total.
+      const durationMs = e.durationMs || 0
+      if (used || durationMs) await update($, band, b => ({
+        ...EMPTY, ...b,
+        tokens: used ? addTokens(b.tokens ?? NO_TOKENS, used) : (b.tokens ?? NO_TOKENS),
+        busyMs: (b.busyMs ?? 0) + durationMs,
+      }))
       return next(e)
     }
 
