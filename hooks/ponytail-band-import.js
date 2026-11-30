@@ -62,6 +62,7 @@ const promptText = r => {
   return t.trim();
 };
 const ms = r => (r.timestamp ? Date.parse(r.timestamp) : NaN);
+const reply = r => r.type === 'assistant' && r.message && r.message.model && r.message.model !== '<synthetic>';
 const toolResult = r => (r.toolResult !== undefined ? r.toolResult
   : Array.isArray(r.message && r.message.content) && r.message.content.some(b => b && b.type === 'tool_result'));
 
@@ -112,7 +113,6 @@ function sessionStats(records, subagentRecords = [], sessionId = '') {
   let tokens = 0;
   let output = 0;
   let estimate = 0;
-  const reply = r => r.type === 'assistant' && r.message && r.message.model && r.message.model !== '<synthetic>';
   for (const r of records) if (reply(r)) replies[r.message.model] = (replies[r.message.model] || 0) + 1;
   for (const r of [...records, ...subagentRecords]) {
     if (!reply(r)) continue;
@@ -175,6 +175,58 @@ function sessionStats(records, subagentRecords = [], sessionId = '') {
   };
 }
 
+// A continued or forked session copies the parent's replies, same ids and timestamps. Count each
+// id in the session whose earliest record is earliest (a tie goes to the smaller id).
+function messageOwners(sessions) {
+  const start = new Map();
+  for (const s of sessions) {
+    let t = Infinity;
+    for (const r of s.records) { const n = ms(r); if (n < t) t = n; }
+    start.set(s.id, t);
+  }
+  const owner = new Map();
+  const claim = (sessionId, r) => {
+    if (!reply(r) || !r.message.id) return;
+    const prev = owner.get(r.message.id);
+    if (prev === undefined) { owner.set(r.message.id, sessionId); return; }
+    const ta = start.get(sessionId);
+    const tb = start.get(prev);
+    if (ta < tb || (ta === tb && sessionId < prev)) owner.set(r.message.id, sessionId);
+  };
+  for (const s of sessions) {
+    for (const r of s.records) claim(s.id, r);
+    for (const r of s.subRecords || []) claim(s.id, r);
+  }
+  return owner;
+}
+
+function keepOwned(records, sessionId, owners) {
+  let dropped = false;
+  const kept = [];
+  for (const r of records) {
+    const id = r.message && r.message.id;
+    if (reply(r) && id && owners.get(id) !== sessionId) { dropped = true; continue; }
+    kept.push(r);
+  }
+  return { kept, dropped };
+}
+
+function countSessions(sessions) {
+  const owners = messageOwners(sessions);
+  return sessions.map(s => {
+    const main = keepOwned(s.records, s.id, owners);
+    const sub = keepOwned(s.subRecords || [], s.id, owners);
+    const stats = sessionStats(main.kept, sub.kept, s.id);
+    // The copied records would otherwise date the row at the parent's first record.
+    if (stats && main.dropped) {
+      let t = Infinity;
+      for (const r of main.kept) if (reply(r)) { const n = ms(r); if (n < t) t = n; }
+      if (t < Infinity) stats.startedMs = t;
+    }
+    return stats;
+  });
+}
+
 // Same stamp and quoting as the band (hooks/band/metrics.ts), so the board reads both alike.
 const two = n => String(n).padStart(2, '0');
 const stamp = t => { const d = new Date(t); return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`; };
@@ -219,7 +271,8 @@ function run() {
   const roots = new Map();
   let dirs = [];
   try { dirs = fs.readdirSync(root); } catch (e) { return { sessions: 0, added: 0 }; }
-  let sessions = 0;
+  // shortcut: every slim transcript stays until message ids are claimed; read the files twice if that set no longer fits.
+  const loaded = [];
   for (const dir of dirs) {
     let files = [];
     try { files = fs.readdirSync(path.join(root, dir)).filter(f => f.endsWith('.jsonl')); } catch (e) { continue; }
@@ -244,13 +297,18 @@ function run() {
           try { return readRecords(path.join(sub, f)); } catch (e) { return []; }
         });
       } catch (e) {}
-      const stats = sessionStats(records, subRecords, id);
-      if (!stats || !Number.isFinite(stats.startedMs)) continue;
-      sessions++;
-      const project = projectOf(cwd, roots);
-      if (!byProject.has(project)) byProject.set(project, []);
-      byProject.get(project).push(csvRow(id, project, stats));
+      loaded.push({ id, cwd, records, subRecords });
     }
+  }
+  let sessions = 0;
+  const counted = countSessions(loaded);
+  for (let i = 0; i < loaded.length; i++) {
+    const stats = counted[i];
+    if (!stats || !Number.isFinite(stats.startedMs)) continue;
+    sessions++;
+    const project = projectOf(loaded[i].cwd, roots);
+    if (!byProject.has(project)) byProject.set(project, []);
+    byProject.get(project).push(csvRow(loaded[i].id, project, stats));
   }
   const dir = ledgerDir();
   fs.mkdirSync(dir, { recursive: true });
@@ -275,4 +333,4 @@ if (require.main === module) {
   process.stdout.write(`ponytail band import: ${sessions} past sessions found, ${added} new rows in the board.\n`);
 }
 
-module.exports = { CSV_HEADER, PRICES, replyCost, sessionStats, csvRow, mergeRows, readRecords, run };
+module.exports = { CSV_HEADER, PRICES, replyCost, sessionStats, countSessions, csvRow, mergeRows, readRecords, run };
