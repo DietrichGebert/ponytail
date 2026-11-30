@@ -219,7 +219,7 @@ function run() {
   const roots = new Map();
   let dirs = [];
   try { dirs = fs.readdirSync(root); } catch (e) { return { sessions: 0, added: 0 }; }
-  let sessions = 0;
+  const sources = new Map();
   for (const dir of dirs) {
     let files = [];
     try { files = fs.readdirSync(path.join(root, dir)).filter(f => f.endsWith('.jsonl')); } catch (e) { continue; }
@@ -235,22 +235,36 @@ function run() {
       // A session's first prompt is typed by a person; automated runs (benchmarks, `claude -p`) never are.
       if (head.includes('"type":"user"') && !/"turnOrigin":"human"|"origin":\{"kind":"human"/.test(head)) continue;
       const id = file.slice(0, -'.jsonl'.length);
-      let records;
-      try { records = readRecords(p); } catch (e) { continue; }
-      const sub = path.join(root, dir, id, 'subagents');
-      let subRecords = [];
-      try {
-        subRecords = fs.readdirSync(sub).filter(f => /^agent-.*\.jsonl$/.test(f)).flatMap(f => {
-          try { return readRecords(path.join(sub, f)); } catch (e) { return []; }
-        });
-      } catch (e) {}
-      const stats = sessionStats(records, subRecords, id);
-      if (!stats || !Number.isFinite(stats.startedMs)) continue;
-      sessions++;
-      const project = projectOf(cwd, roots);
-      if (!byProject.has(project)) byProject.set(project, []);
-      byProject.get(project).push(csvRow(id, project, stats));
+      if (!sources.has(id)) sources.set(id, []);
+      sources.get(id).push({ cwd, p, sub: path.join(root, dir, id, 'subagents') });
     }
+  }
+  let sessions = 0;
+  for (const [id, copies] of sources) {
+    let records = [];
+    let cwd;
+    const agents = new Map();
+    for (const copy of copies) {
+      let candidate;
+      try { candidate = readRecords(copy.p); } catch (e) { continue; }
+      if (candidate.length > records.length) {
+        records = candidate;
+        cwd = copy.cwd;
+      }
+      let files;
+      try { files = fs.readdirSync(copy.sub); } catch (e) { continue; }
+      for (const file of files.filter(f => /^agent-.*\.jsonl$/.test(f))) {
+        let agent;
+        try { agent = readRecords(path.join(copy.sub, file)); } catch (e) { continue; }
+        if (agent.length > (agents.get(file)?.length ?? 0)) agents.set(file, agent);
+      }
+    }
+    const stats = sessionStats(records, [...agents.values()].flat(), id);
+    if (!stats || !Number.isFinite(stats.startedMs)) continue;
+    sessions++;
+    const project = projectOf(cwd, roots);
+    if (!byProject.has(project)) byProject.set(project, []);
+    byProject.get(project).push(csvRow(id, project, stats));
   }
   const dir = ledgerDir();
   fs.mkdirSync(dir, { recursive: true });
