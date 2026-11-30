@@ -94,7 +94,12 @@ const withCwd = r => ({ ...r, cwd: '/work/shop/.claude/worktrees/brave-otter' })
 fs.writeFileSync(path.join(projects, 'abcd1234-0000.jsonl'), records.map(withCwd).map(r => JSON.stringify(r)).join('\n') + '\n');
 fs.writeFileSync(path.join(projects, 'abcd1234-0000', 'subagents', 'agent-1.jsonl'), sub.map(r => JSON.stringify(r)).join('\n'));
 fs.mkdirSync(path.join(projects, 'abcd1234-0000', 'subagents', 'agent-unreadable.jsonl'));
-fs.writeFileSync(path.join(projects, 'abcd1234-0000', 'subagents', 'agent-z.jsonl'),
+const worktree = path.join(path.dirname(projects), '-work-shop--claude-worktrees-brave-otter');
+fs.mkdirSync(path.join(worktree, 'abcd1234-0000', 'subagents'), { recursive: true });
+fs.copyFileSync(path.join(projects, 'abcd1234-0000.jsonl'), path.join(worktree, 'abcd1234-0000.jsonl'));
+fs.copyFileSync(path.join(projects, 'abcd1234-0000', 'subagents', 'agent-1.jsonl'),
+  path.join(worktree, 'abcd1234-0000', 'subagents', 'agent-1.jsonl'));
+fs.writeFileSync(path.join(worktree, 'abcd1234-0000', 'subagents', 'agent-z.jsonl'),
   JSON.stringify(reply('00:25', 's2', u(7000, 700))));
 fs.writeFileSync(path.join(projects, 'beef0000-1111.jsonl'), records.filter(r => !r.origin).map(withCwd).map(r => JSON.stringify(r)).join('\n'));
 const env = { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME };
