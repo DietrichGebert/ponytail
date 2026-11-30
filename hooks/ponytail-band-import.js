@@ -100,33 +100,7 @@ function readRecords(file) {
   return out;
 }
 
-// One session's numbers from its transcript records and its subagents' records. Null for a session
-// nobody typed into (benchmarks, `claude -p`, scripts) or one without a model reply.
-function sessionStats(records, subagentRecords = [], sessionId = '') {
-  const prompts = records.filter(human);
-  if (prompts.length === 0) return null;
-
-  // Usage repeats on every record of one message: count each message id once, subagents included.
-  const seen = new Set();
-  const replies = {};
-  let tokens = 0;
-  let output = 0;
-  let estimate = 0;
-  const reply = r => r.type === 'assistant' && r.message && r.message.model && r.message.model !== '<synthetic>';
-  for (const r of records) if (reply(r)) replies[r.message.model] = (replies[r.message.model] || 0) + 1;
-  for (const r of [...records, ...subagentRecords]) {
-    if (!reply(r)) continue;
-    const { id, model, usage } = r.message;
-    if (!usage || !id || seen.has(id)) continue;
-    seen.add(id);
-    tokens += (usage.input_tokens || 0) + (usage.output_tokens || 0) + (usage.cache_read_input_tokens || 0) + (usage.cache_creation_input_tokens || 0);
-    output += usage.output_tokens || 0;
-    const c = replyCost(model, usage);
-    estimate = estimate === null || c === null ? null : estimate + c;
-  }
-  const models = Object.keys(replies);
-  if (models.length === 0) return null;
-
+function turnWork(records) {
   // A turn starts with any new message: a typed prompt, a slash command (not marked as typed) or a
   // background notification. It lasts until the model's last reply or tool result before the next
   // one, so time waiting between messages, even days before a session is reopened, never counts.
@@ -147,6 +121,38 @@ function sessionStats(records, subagentRecords = [], sessionId = '') {
       prev = Math.max(Number.isFinite(prev) ? prev : t, t);
     }
   }
+  return { turns, agentMs };
+}
+
+// One session's numbers from its transcript records and its subagents' records. Null for a session
+// nobody typed into (benchmarks, `claude -p`, scripts) or one without a model reply.
+function sessionStats(records, subagentTranscripts = [], sessionId = '') {
+  const prompts = records.filter(human);
+  if (prompts.length === 0) return null;
+
+  // Usage repeats on every record of one message: count each message id once, subagents included.
+  const seen = new Set();
+  const replies = {};
+  let tokens = 0;
+  let output = 0;
+  let estimate = 0;
+  const reply = r => r.type === 'assistant' && r.message && r.message.model && r.message.model !== '<synthetic>';
+  for (const r of records) if (reply(r)) replies[r.message.model] = (replies[r.message.model] || 0) + 1;
+  for (const r of [records, ...subagentTranscripts].flat()) {
+    if (!reply(r)) continue;
+    const { id, model, usage } = r.message;
+    if (!usage || !id || seen.has(id)) continue;
+    seen.add(id);
+    tokens += (usage.input_tokens || 0) + (usage.output_tokens || 0) + (usage.cache_read_input_tokens || 0) + (usage.cache_creation_input_tokens || 0);
+    output += usage.output_tokens || 0;
+    const c = replyCost(model, usage);
+    estimate = estimate === null || c === null ? null : estimate + c;
+  }
+  const models = Object.keys(replies);
+  if (models.length === 0) return null;
+
+  const { turns, agentMs: mainMs } = turnWork(records);
+  const agentMs = subagentTranscripts.reduce((sum, transcript) => sum + turnWork(transcript).agentMs, mainMs);
   if (turns === 0) return null;
 
   // Two sources, and each can only miss calls: Claude Code's own total covers just its last
@@ -240,7 +246,7 @@ function run() {
       const sub = path.join(root, dir, id, 'subagents');
       let subRecords = [];
       try {
-        subRecords = fs.readdirSync(sub).filter(f => /^agent-.*\.jsonl$/.test(f)).flatMap(f => {
+        subRecords = fs.readdirSync(sub).filter(f => /^agent-.*\.jsonl$/.test(f)).map(f => {
           try { return readRecords(path.join(sub, f)); } catch (e) { return []; }
         });
       } catch (e) {}

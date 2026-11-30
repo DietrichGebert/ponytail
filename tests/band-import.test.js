@@ -41,7 +41,7 @@ const records = [
   prompt('20:00', 'thanks, that is all'),
 ];
 const sub = [reply('00:15', 's1', u(500, 50), 'claude-haiku-5-5'), reply('00:15', 's1', u(500, 50), 'claude-haiku-5-5')];
-const s = sessionStats(records, sub, 'abcd1234-0000');
+const s = sessionStats(records, [sub], 'abcd1234-0000');
 assert.equal(s.turns, 2, 'only prompts the model answered are turns');
 assert.equal(s.agentMs, 60000 + 30000, 'agent time runs from each prompt to its last reply or tool result');
 assert.equal(s.tokens, 1100 + 2200 + 3300 + 550, 'each message counts once, subagents included');
@@ -52,11 +52,11 @@ const est = (6000 * 4 + 600 * 20) / 1e6 + (500 * 0.1 + 50 * 0.5) / 1e6;
 assert.ok(Math.abs(s.cost - est) < 1e-9, 'without an own total the estimate is the cost');
 
 // Claude Code's own total, when final, wins over a lower estimate; a stale $0 never does.
-const owned = sessionStats([...records, { type: 'cost-state', sessionId: 'abcd1234-0000', totalCostUSD: 1.5 }], sub, 'abcd1234-0000');
+const owned = sessionStats([...records, { type: 'cost-state', sessionId: 'abcd1234-0000', totalCostUSD: 1.5 }], [sub], 'abcd1234-0000');
 assert.equal(owned.cost, 1.5);
-const zero = sessionStats([...records, { type: 'cost-state', sessionId: 'abcd1234-0000', totalCostUSD: 0 }], sub, 'abcd1234-0000');
+const zero = sessionStats([...records, { type: 'cost-state', sessionId: 'abcd1234-0000', totalCostUSD: 0 }], [sub], 'abcd1234-0000');
 assert.ok(Math.abs(zero.cost - est) < 1e-9);
-const early = sessionStats([records[1], { type: 'cost-state', sessionId: 'abcd1234-0000', totalCostUSD: 9 }, ...records.slice(2)], sub, 'abcd1234-0000');
+const early = sessionStats([records[1], { type: 'cost-state', sessionId: 'abcd1234-0000', totalCostUSD: 9 }, ...records.slice(2)], [sub], 'abcd1234-0000');
 assert.ok(Math.abs(early.cost - est) < 1e-9, 'a total written before later replies is not final');
 assert.equal(sessionStats([...records, { type: 'custom-title', customTitle: 'Cart totals' }]).name, 'Cart totals', 'the sidebar name wins');
 
@@ -73,6 +73,18 @@ assert.equal(later.agentMs, 60000 + 30000 + 5000, 'only the 5 seconds of work co
 const waited = sessionStats([prompt('00:00', 'deploy it'), reply('00:10', 'w1', u(1, 1)),
   { ...tool('00:20'), timestamp: '2026-10-01T15:00:20Z' }, { ...reply('00:00', 'w2', u(1, 1)), timestamp: '2026-10-01T15:00:30Z' }]);
 assert.equal(waited.agentMs, 10000 + 10000, 'the five hours waiting for approval drop out');
+
+// Two subagents can work at the same time; their agent time is additive.
+const parallel = sessionStats(
+  [prompt('00:00', 'delegate'), reply('00:10', 'main', u(1, 1))],
+  [
+    [prompt('00:05', 'subagent 1'), reply('00:25', 'sub-1', u(1, 1))],
+    [prompt('00:06', 'subagent 2'), reply('00:36', 'sub-2', u(1, 1))],
+  ],
+);
+assert.equal(parallel.agentMs, 60_000);
+assert.equal(parallel.turns, 1, 'subagents add agent time without changing the main turn count');
+assert.equal(parallel.tokens, 6);
 
 // Nobody typed into it: a benchmark or `claude -p` run is not imported.
 assert.equal(sessionStats(records.filter(r => !r.origin)), null);
