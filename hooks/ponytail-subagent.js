@@ -10,14 +10,26 @@
 // regex is unanchored and case-insensitive — "explore|general" matches either,
 // "^general$" is exact. Unset means inject into every subagent, as before.
 
+const fs = require('fs');
 const { getPonytailInstructions } = require('./ponytail-instructions');
-const { readMode, writeHookOutput } = require('./ponytail-runtime');
+const { isAntigravity, readMode, writeHookOutput } = require('./ponytail-runtime');
 const vm = require('vm');
 
 const mode = readMode();
 
+// KEEP: Antigravity PreToolUse denies tool calls on empty stdout/{}, so always emit decision:allow.
+function writeAgyPreToolUse(overwrite) {
+  try {
+    const out = overwrite ? { decision: 'allow', overwrite } : { decision: 'allow' };
+    fs.writeSync(1, JSON.stringify(out));
+  } catch (e) {
+    // Silent fail — stdout closed/EPIPE at hook exit must not surface as a hook failure.
+  }
+}
+
 // Absent flag or off → ponytail isn't active; inject nothing.
 if (!mode || mode === 'off') {
+  if (isAntigravity) writeAgyPreToolUse();
   process.exit(0);
 }
 
@@ -42,8 +54,8 @@ try {
 // No matcher → keep the original synchronous, stdin-independent path. On Windows
 // the PowerShell `if {}` wrapper can swallow the piped JSON so stdin 'end' never
 // fires (#443); the default path must not wait on stdin or it would stall every
-// subagent spawn.
-if (!matcherRe) {
+// subagent spawn. Antigravity PreToolUse must always read stdin to inspect toolCall.args.
+if (!matcherRe && !isAntigravity) {
   inject();
   process.exit(0);
 }
@@ -54,29 +66,47 @@ if (!matcherRe) {
 let input = '';
 let done = false;
 
+function matchesSubagent(name) {
+  if (!matcherRe || !name) return true;
+  try {
+    return vm.runInNewContext('re.test(s)', { re: matcherRe, s: name }, { timeout: 100 });
+  } catch (e) {
+    return true;
+  }
+}
+
 function finish() {
   if (done) return;
   done = true;
 
-  let agentType = '';
+  let payload = {};
   try {
     // Strip UTF-8 BOM some shells prepend when piping (breaks JSON.parse)
-    agentType = String(JSON.parse(input.replace(/^\uFEFF/, '')).agent_type || '').trim();
+    payload = JSON.parse(input.replace(/^\uFEFF/, '')) || {};
   } catch (e) {
     // Unparseable payload — fall through and inject to be safe.
   }
-  // .test() is synchronous, so a backtracking-heavy matcher like (a+)+$ would
-  // block the event loop and the fallback timer below could never fire (#658).
-  // Run it under a vm timeout; a timeout fails open like every other doubt.
-  let matches = true;
-  try {
-    if (agentType) {
-      matches = vm.runInNewContext('re.test(s)', { re: matcherRe, s: agentType }, { timeout: 100 });
-    }
-  } catch (e) {
-    matches = true;
+
+  if (isAntigravity) {
+    // KEEP: Antigravity /swarm worker sessions skip SessionStart hooks; inject via PreToolUse overwrite on swarm{action:"add"} brief.
+    const call = payload.toolCall || {};
+    const args = (call.args && typeof call.args === 'object') ? call.args : {};
+    const name = String(args.name || '').trim();
+    const brief = typeof args.brief === 'string' ? args.brief : '';
+    const isBookkeepingWorker = /^(?:monitor|narrator)(?:-\d+)?$/i.test(name);
+    const shouldInject = (!call.name || call.name === 'swarm') &&
+      args.action === 'add' &&
+      brief.trim() !== '' &&
+      !(typeof args.fork === 'string' && args.fork.trim()) &&
+      !isBookkeepingWorker &&
+      !brief.includes('PONYTAIL MODE ACTIVE') &&
+      matchesSubagent(name);
+    writeAgyPreToolUse(shouldInject ? { brief: brief + '\n\n' + getPonytailInstructions(mode) } : null);
+    return;
   }
-  if (!matches) {
+
+  const agentType = String(payload.agent_type || '').trim();
+  if (!matchesSubagent(agentType)) {
     process.exit(0);
   }
   inject();
