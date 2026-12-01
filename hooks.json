@@ -1,0 +1,30 @@
+{
+  "ponytail": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node hooks/ponytail-activate.js",
+        "timeout": 15
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node hooks/ponytail-mode-tracker.js",
+        "timeout": 15
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "swarm",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node hooks/ponytail-subagent.js",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}
