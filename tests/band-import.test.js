@@ -7,7 +7,7 @@ const os = require('os');
 const path = require('path');
 
 const root = path.join(__dirname, '..');
-const { CSV_HEADER, replyCost, sessionStats, csvRow, mergeRows, run } = require('../hooks/ponytail-band-import');
+const { CSV_HEADER, replyCost, sessionStats, countSessions, csvRow, mergeRows, run } = require('../hooks/ponytail-band-import');
 
 // The import writes the band's own columns.
 const metrics = fs.readFileSync(path.join(root, 'hooks', 'band', 'metrics.ts'), 'utf8');
@@ -77,6 +77,53 @@ assert.equal(waited.agentMs, 10000 + 10000, 'the five hours waiting for approval
 // Nobody typed into it: a benchmark or `claude -p` run is not imported.
 assert.equal(sessionStats(records.filter(r => !r.origin)), null);
 
+// A fork copies the parent's replies, same ids and timestamps. Count each reply in one session.
+const forkUsage = u(1000, 110);
+const parentRecs = [prompt('00:00', 'first'), reply('00:10', 'a1', forkUsage), reply('00:10', 'a2', forkUsage)];
+const forkRecs = [...parentRecs, prompt('00:10', 'second'), reply('00:20', 'b1', forkUsage)];
+const claimed = countSessions([
+  { id: 'aaaaaaaa-parent', records: parentRecs },
+  { id: 'bbbbbbbb-fork', records: forkRecs },
+]);
+assert.equal(claimed[0].tokens, 2220);
+assert.equal(claimed[1].tokens, 1110);
+assert.equal(claimed[0].tokens + claimed[1].tokens, 3330, 'three replies, not the copied two again');
+assert.equal(claimed[0].turns + claimed[1].turns, 2);
+assert.equal(claimed[0].agentMs + claimed[1].agentMs, 20000);
+assert.equal(claimed[0].turns, 1);
+assert.equal(claimed[1].turns, 1);
+assert.equal(claimed[1].agentMs, 10000);
+assert.equal(claimed[0].startedMs, Date.parse(at('00:00')));
+assert.equal(claimed[1].startedMs, Date.parse(at('00:20')), 'the fork starts at its own reply, not the parent');
+assert.ok(Math.abs(claimed[0].cost + claimed[1].cost - 3 * replyCost('claude-opus-5-5', forkUsage)) < 1e-9);
+assert.equal(countSessions([{ id: 'bbbbbbbb-fork', records: forkRecs }])[0].tokens, 3330, 'the only copy of a history still counts');
+const copiedSub = countSessions([
+  { id: 'aaaaaaaa-parent', records: parentRecs, subRecords: [reply('00:12', 's1', forkUsage)] },
+  { id: 'bbbbbbbb-fork', records: forkRecs, subRecords: [reply('00:12', 's1', forkUsage)] },
+]);
+assert.equal(copiedSub[0].tokens, 3330);
+assert.equal(copiedSub[1].tokens, 1110, 'a copied subagent reply stays with the session that started first');
+
+// The session that started earlier keeps the shared replies, even when its id sorts later.
+const earlier = countSessions([
+  { id: 'aaaaaaaa-fork', records: [reply('00:10', 'a1', forkUsage), prompt('00:20', 'second'), reply('00:30', 'b1', forkUsage)] },
+  { id: 'zzzzzzzz-parent', records: [prompt('00:00', 'first'), reply('00:10', 'a1', forkUsage)] },
+]);
+assert.equal(earlier[1].tokens, 1110);
+assert.equal(earlier[0].tokens, 1110);
+assert.equal(earlier[1].startedMs, Date.parse(at('00:00')));
+
+// Copied replies can sit after the fork's own. Filter those, rather than cutting a prefix.
+const interleaved = countSessions([
+  { id: 'cccccccc-parent', records: [prompt('00:00', 'older'), reply('00:05', 'p1', forkUsage)] },
+  { id: 'dddddddd-fork', records: [prompt('01:00', 'newer'), reply('01:10', 'f1', forkUsage), reply('00:05', 'p1', forkUsage)] },
+]);
+assert.equal(interleaved[0].tokens, 1110);
+assert.equal(interleaved[1].tokens, 1110);
+assert.equal(interleaved[1].turns, 1);
+assert.equal(interleaved[1].agentMs, 10000);
+assert.equal(interleaved[1].startedMs, Date.parse(at('01:10')));
+
 // CSV: the band's format, an older header replaced, a recorded session never imported twice.
 const row = csvRow('abcd1234-0000', 'shop', s);
 assert.ok(row.startsWith(`abcd1234-${s.startedMs},`) && row.endsWith(',import,claude-opus-5-5'));
@@ -115,6 +162,41 @@ try {
 } finally {
   for (const [k, v] of Object.entries(env)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
   fs.rmSync(temp, { recursive: true, force: true });
+}
+
+// The importer writes one row per session, with copied replies counted in the earlier session only.
+const forkTemp = fs.mkdtempSync(path.join(os.tmpdir(), 'ponytail-import-fork-'));
+const forkProjects = path.join(forkTemp, 'claude', 'projects', '-work-shop');
+fs.mkdirSync(forkProjects, { recursive: true });
+const forkCwd = r => ({ ...r, cwd: '/work/shop' });
+const writeSession = (id, recs) => fs.writeFileSync(path.join(forkProjects, `${id}.jsonl`), recs.map(forkCwd).map(r => JSON.stringify(r)).join('\n') + '\n');
+writeSession('aaaaaaaa-parent', parentRecs);
+writeSession('bbbbbbbb-fork', forkRecs);
+writeSession('cccccccc-parent', [prompt('00:00', 'older'), reply('00:05', 'p1', forkUsage)]);
+writeSession('dddddddd-fork', [prompt('01:00', 'newer'), reply('01:10', 'f1', forkUsage), reply('00:05', 'p1', forkUsage)]);
+const forkEnv = { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME };
+process.env.CLAUDE_CONFIG_DIR = path.join(forkTemp, 'claude');
+process.env.XDG_CONFIG_HOME = path.join(forkTemp, 'config');
+try {
+  assert.deepEqual(run(), { sessions: 4, added: 4 });
+  const csv = fs.readFileSync(path.join(forkTemp, 'config', 'ponytail', 'band', 'shop.csv'), 'utf8');
+  const col = name => CSV_HEADER.split(',').indexOf(name);
+  const lines = csv.trim().split('\n').slice(1).map(l => l.split(','));
+  const line = id => lines.find(l => l[0].startsWith(`${id.slice(0, 8)}-`));
+  const parentLine = line('aaaaaaaa-parent');
+  const forkLine = line('bbbbbbbb-fork');
+  assert.equal(Number(parentLine[col('tokens_total')]) + Number(forkLine[col('tokens_total')]), 3330);
+  assert.equal(Number(parentLine[col('turns')]) + Number(forkLine[col('turns')]), 2);
+  assert.equal(parentLine[col('agent_minutes')], '0.2');
+  assert.equal(forkLine[col('agent_minutes')], '0.2', 'the fork no longer adds the parent 10s on top of its own');
+  assert.equal(forkLine[0], `bbbbbbbb-${Date.parse(at('00:20'))}`);
+  const lateLine = line('dddddddd-fork');
+  assert.equal(Number(lateLine[col('tokens_total')]), 1110, 'a copied reply after the fork\'s own is not counted');
+  assert.equal(lateLine[0], `dddddddd-${Date.parse(at('01:10'))}`);
+  assert.deepEqual(run(), { sessions: 4, added: 0 }, 'a second import adds nothing');
+} finally {
+  for (const [k, v] of Object.entries(forkEnv)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+  fs.rmSync(forkTemp, { recursive: true, force: true });
 }
 
 console.log('band import checks passed');
