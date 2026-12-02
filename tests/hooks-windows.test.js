@@ -18,7 +18,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawn, execFileSync } = require('child_process');
+const { spawn, spawnSync, execFileSync } = require('child_process');
 
 const root = path.join(__dirname, '..');
 const HOOKS_JSON = 'hooks/claude-codex-hooks.json';
@@ -51,6 +51,56 @@ function copilotCommands() {
     .flat()
     .flatMap((entry) => [entry.bash, entry.powershell]);
 }
+
+test('hook command lines avoid the reported EDR signature (#1596)', () => {
+  const commands = [...commandHooks().map((h) => h.command), ...copilotCommands()].filter(Boolean);
+  assert.ok(commands.length > 0, 'expected hook commands');
+  for (const cmd of commands) {
+    assert.doesNotMatch(cmd, /String\.fromCharCode\s*\(/, `hook contains the reported blocked signature: ${cmd}`);
+  }
+});
+
+test('hook commands load from a Windows plugin path with spaces', { skip: process.platform !== 'win32' }, () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ponytail-1596-'));
+  try {
+    const plugin = path.join(home, 'plugin with spaces');
+    fs.cpSync(path.join(root, 'hooks'), path.join(plugin, 'hooks'), { recursive: true });
+    const commands = [...commandHooks().map((h) => h.command), ...copilotCommands().filter((cmd) => cmd.startsWith('if '))];
+    for (const pluginRoot of [plugin, plugin.split('\\').join('/')]) {
+      for (const command of commands) {
+        const result = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', command], {
+          env: { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: path.join(home, '.claude'), CLAUDE_PLUGIN_ROOT: pluginRoot, PLUGIN_ROOT: pluginRoot, PONYTAIL_MAP: '0' },
+          input: '{}', encoding: 'utf8', timeout: 10000,
+        });
+        assert.equal(result.status, 0, `${command}: ${result.stderr || result.error}`);
+        assert.equal(result.stderr, '', command);
+      }
+    }
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('hook commands load from a backslashed WSL plugin path with spaces', { skip: process.platform === 'win32' }, () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ponytail-1596-'));
+  try {
+    const plugin = path.join(home, 'plugin with spaces');
+    fs.cpSync(path.join(root, 'hooks'), path.join(plugin, 'hooks'), { recursive: true });
+    const commands = [...commandHooks().map((h) => h.command), ...copilotCommands().filter((cmd) => cmd.startsWith('node '))];
+    for (const pluginRoot of [plugin, plugin.split('/').join('\\')]) {
+      for (const command of commands) {
+        const result = spawnSync('/bin/sh', ['-c', command], {
+          env: { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: path.join(home, '.claude'), CLAUDE_PLUGIN_ROOT: pluginRoot, PLUGIN_ROOT: pluginRoot, PONYTAIL_MAP: '0' },
+          input: '{}', encoding: 'utf8', timeout: 10000,
+        });
+        assert.equal(result.status, 0, `${command}: ${result.stderr || result.error}`);
+        assert.equal(result.stderr, '', command);
+      }
+    }
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
 
 // commandWindows is not part of the supported hooks schema on the Claude.ai
 // plugin marketplace validator (#593). Since the shared `command` field
