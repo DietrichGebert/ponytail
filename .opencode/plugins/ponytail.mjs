@@ -58,11 +58,14 @@ function persistMode(args) {
   const [first, second] = wanted.toLowerCase().split(/\s+/);
   if (first === 'default') {
     const saved = writeDefaultMode(second);
-    if (saved) console.log('ponytail default ' + saved);
+    console.log(saved ? 'ponytail default ' + saved : 'ponytail: unknown level "' + (second || '') + '"');
     return;
   }
   // Bare /ponytail switches ponytail on, or keeps the level when it already is (#639).
-  if (!wanted && readMode() !== 'off') return;
+  if (!wanted && readMode() !== 'off') {
+    console.log('ponytail ' + readMode());
+    return;
+  }
   const mode = wanted ? normalizeMode(wanted) : (getDefaultMode() === 'off' ? 'full' : getDefaultMode());
   if (!mode) return;
   writeMode(mode);
@@ -155,9 +158,12 @@ export default {
     // Summary compaction runs its own hook with the same event shape; without
     // it the compaction request misses the ruleset and the provider prompt cache.
     const addRuleset = (event) => {
-      const mode = readMode();
-      if (mode === 'off') return;
-      event.system.push({ type: 'text', text: getPonytailInstructions(mode) });
+      // A changed hook payload must lose the ruleset, not fail every request.
+      try {
+        const mode = readMode();
+        if (mode === 'off') return;
+        event.system.push({ type: 'text', text: getPonytailInstructions(mode) });
+      } catch (e) {}
     };
     await ctx.session.hook('context', addRuleset);
     await ctx.session.hook('compaction', addRuleset);
