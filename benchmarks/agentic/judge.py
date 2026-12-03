@@ -19,6 +19,7 @@ import argparse, json, os, re, shutil, subprocess, sys, tempfile, time, urllib.r
 from collections import defaultdict
 from pathlib import Path
 
+from codex_runner import judge_reply as codex_judge_reply
 from tasks import TASKS
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -79,6 +80,8 @@ def judge_call(task_prompt, files, key, retries=3, system=RUBRIC, model=JUDGE_MO
                        "system": system, "messages": [{"role": "user", "content": user}]}).encode()
     for attempt in range(retries):
         try:
+            if model.startswith("codex/"):
+                return codex_judge_reply(model.split("/", 1)[1], system, user)
             if not key: return _cli_call(system, user, model)
             req = urllib.request.Request("https://api.anthropic.com/v1/messages", data=body,
                 headers={"x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json"})
