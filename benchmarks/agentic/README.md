@@ -166,14 +166,14 @@ npm exec --package=@modelcontextprotocol/server-filesystem@2.4.0 -- python3 run.
 ```
 
 Each session gets file tools confined to its own workspace.
-Codex generation and judging use medium reasoning effort on the default service tier with Fast and Ultra Fast modes disabled.
+Codex generation and judging use standard speed (`service_tier="default"`) and medium reasoning effort, with Fast and Ultra Fast disabled.
 Pass `--models gpt-6.2-sol,gpt-6.2-astra` to run both models in the same matrix.
 The Ponytail arm receives the local SessionStart hook’s output as developer instructions.
 The runner saves the Codex event stream, instructions, final reply, token usage, and elapsed time with each workspace.
 The CLI supplies no dollar cost.
 Use `--task quick` for the 11-task subset.
 
-To score completeness with a second model, pass the run directory printed by the runner.
+The published two-model run used Astra 6.2 to judge completeness for both Sol and Astra submissions. To use the same judge, pass the run directory printed by the runner.
 
 ```bash
 python3 complete.py --run runs/<stamp>-codex --model codex/gpt-6.2-astra
