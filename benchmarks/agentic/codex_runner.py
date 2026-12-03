@@ -35,9 +35,10 @@ def command(model, sandbox, instructions, config):
     cmd = ["codex", "exec", "--ignore-user-config", "--ephemeral", "--skip-git-repo-check",
            "--ignore-rules", "--sandbox", sandbox, "--enable", "skip_host_skill_discovery",
            "--json", "--model", model]
-    for feature in ("apps", "remote_plugin", "plugins", "hooks", "shell_tool", "unified_exec", "shell_snapshot"):
+    for feature in ("fast_mode", "ultrafast_mode", "apps", "remote_plugin", "plugins", "hooks",
+                    "shell_tool", "unified_exec", "shell_snapshot"):
         cmd.extend(["--disable", feature])
-    settings = {"developer_instructions": instructions, "model_reasoning_effort": "medium",
+    settings = {"developer_instructions": instructions, "model_reasoning_effort": "medium", "service_tier": "default",
                 "project_doc_max_bytes": 0, "web_search": "disabled", "agents.enabled": False,
                 "suppress_unstable_features_warning": True, **config}
     for key, value in settings.items():

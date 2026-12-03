@@ -545,7 +545,8 @@ def main():
     metadata = {"date": stamp, "models": {m: m if is_codex else MODELS.get(m, m) for m in models}}
     if is_codex:
         metadata.update(codex=subprocess.check_output(["codex", "--version"], text=True).strip(),
-                        reasoning_effort="medium", runs=args.runs, workers=args.workers, timeout_seconds=CELL_TIMEOUT)
+                        reasoning_effort="medium", service_tier="default", fast_mode=False,
+                        runs=args.runs, workers=args.workers, timeout_seconds=CELL_TIMEOUT)
     else:
         metadata["claude"] = _claude_version()
 

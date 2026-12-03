@@ -166,6 +166,8 @@ npm exec --package=@modelcontextprotocol/server-filesystem@2.4.0 -- python3 run.
 ```
 
 Each session gets file tools confined to its own workspace.
+Codex generation and judging use medium reasoning effort on the default service tier with Fast and Ultra Fast modes disabled.
+Pass `--models gpt-6.2-sol,gpt-6.2-astra` to run both models in the same matrix.
 The Ponytail arm receives the local SessionStart hook’s output as developer instructions.
 The runner saves the Codex event stream, instructions, final reply, token usage, and elapsed time with each workspace.
 The CLI supplies no dollar cost.
