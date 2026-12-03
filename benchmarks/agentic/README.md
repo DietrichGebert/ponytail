@@ -193,6 +193,8 @@ python3 complete.py --run runs/<stamp>-codex --model codex/gpt-6.2-astra
 
 ## Results
 
+The [Sol and Astra 6.2 benchmark](../results/2026-12-03-codex-6.2.md) covers all 45 tasks on both models at standard speed.
+
 The [full Codex run](../results/2026-11-25-codex-agentic.md) compares Ponytail 5.3.3 and baseline across all 45 tasks with one session per arm.
 
 **2026-10-07, Ponytail 5, Opus 5.5, 5 runs, all 39 tasks** (`--arms baseline,ponytail,ponytail2 --models opus --runs 5`):
