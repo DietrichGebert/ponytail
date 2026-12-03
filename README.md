@@ -95,17 +95,6 @@ Two things the chart does not show: in a blind comparison, Ponytail 5's replies 
 
 **The rule was never "fewest tokens."** It is: write only what the task needs, and never cut validation, error handling, security, or accessibility. The code ends up small because it is necessary, not golfed. Lower cost and latency are a side effect.
 
-### Codex 6.2
-
-Sol and Astra each ran 45 tasks once with Ponytail 5.3.3 and once without it, at standard speed and medium reasoning effort. Each percentage is the change from that model’s own baseline.
-
-| Model | Total source lines | Total output tokens | Total session time | Hidden checks passed (baseline → Ponytail) |
-|---|---:|---:|---:|---:|
-| Sol 6.2 | −37.0% | −22.2% | −18.1% | 17/18 → 18/18 |
-| Astra 6.2 | −26.6% | −16.8% | +3.9% | 15/18 → 17/18 |
-
-Astra encountered rate limits. On the 28 task pairs where neither run hit a rate limit or needed a retry, Ponytail took 1.5% longer. [Benchmark report](benchmarks/results/2026-12-03-codex-6.2.md) · [Results for all 180 scored sessions](benchmarks/results/2026-12-03-codex-6.2/results.json)
-
 ## Before / after
 
 <p align="center">
