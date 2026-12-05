@@ -335,7 +335,7 @@ test("another plugin's command runs without the band's hook, so its output is no
   expect(reads).toBe(0)
 })
 
-test('the ledger is written on Windows, where there is no mkdir', async ($, on) => {
+test('the locked ledger writer runs on Windows, where there is no mkdir', async ($, on) => {
   mock.clock(on)
   mock.store(on)
   const env: Record<string, string> = { OS: 'Windows_NT', XDG_CONFIG_HOME: 'C:/Users/u/.config' }
@@ -344,7 +344,15 @@ test('the ledger is written on Windows, where there is no mkdir', async ($, on) 
   on('session.id', () => ({ value: 's1' }))
   on('session.turns', () => ({ value: 1 }))
   on('session.usage', () => ({ value: { startedAt: 0, cost: { usd: 0.5 } } }) as never)
-  on('process.run', ($, e) => (e.argv[0] === 'mkdir' ? { deny: 'mkdir: not found' } : ({ value: { exitCode: 1, stdout: '', stderr: '' } } as never)))
+  let ledger: { file: string; key: string; row: string } | undefined
+  on('process.run', ($, e) => {
+    if (e.argv[0] === 'mkdir') return { deny: 'mkdir: not found' }
+    if (e.argv[0] === 'node') {
+      ledger = JSON.parse(e.argv[2]!)
+      return { value: { exitCode: 0, stdout: '', stderr: '' } } as never
+    }
+    return { value: { exitCode: 1, stdout: '', stderr: '' } } as never
+  })
   on('fs.read', () => ({ deny: 'missing' }) as never)
   on('fs.list', () => ({ value: [] }))
   const written: string[] = []
@@ -364,9 +372,11 @@ test('the ledger is written on Windows, where there is no mkdir', async ($, on) 
   await $.turn.complete({ answer: '', durationMs: 1000 } as never)
   expect(JSON.stringify(status)).not.toContain('could not write the task ledger')
   // Off Windows a C: path is relative, so the working dir comes in front of it: compare the end.
-  expect(written.length).toBe(2)
-  expect(written[0]?.endsWith('C:/Users/u/.config/ponytail/band/shop.csv')).toBe(true)
-  expect(written[1]?.endsWith('C:/Users/u/.config/ponytail/band/board.html')).toBe(true)
+  expect(ledger?.file.endsWith('C:/Users/u/.config/ponytail/band/shop.csv')).toBe(true)
+  expect(ledger?.key).toBe('s1-0')
+  expect(ledger?.row.startsWith('s1-0,')).toBe(true)
+  expect(written.length).toBe(1)
+  expect(written[0]?.endsWith('C:/Users/u/.config/ponytail/band/board.html')).toBe(true)
 })
 
 test('the transcript is found with no classic hook, in its named folder or any other', async ($, on) => {
@@ -387,16 +397,16 @@ test('the transcript is found with no classic hook, in its named folder or any o
     return { value: e.path === projects ? [{ name: '-repo-shop-v2', kind: 'dir' }, { name: 'notes.txt', kind: 'file' }, { name: '-wt', kind: 'dir' }] : [] } as never
   })
   on('fs.exists', ($, e) => ({ value: e.path in titles }))
+  const rows: string[] = []
   on('process.run', ($, e) => {
+    if (e.argv[0] === 'node') {
+      rows.push(JSON.parse(e.argv[2]!).row)
+      return { value: { exitCode: 0, stdout: '', stderr: '' } } as never
+    }
     const title = e.argv[0] === 'grep' && e.argv[1] === '-F' ? titles[e.argv.at(-1) ?? ''] : undefined
     return { value: { exitCode: title ? 0 : 1, stdout: title ? `${JSON.stringify({ type: 'custom-title', customTitle: title })}\n` : '', stderr: '' } } as never
   })
   on('fs.read', () => ({ deny: 'missing' }) as never)
-  const rows: string[] = []
-  on('fs.write', ($, e) => {
-    if (e.path.endsWith('shop.csv')) rows.push(e.text)
-    return { value: undefined }
-  })
   on('session.start', ($, e) => ({ cwd: e.cwd }))
   on('turn.complete', () => ({ text: '' }))
   // Only non-classic events fire, as when cc-plugin-sec-default skips every classic.* hook.

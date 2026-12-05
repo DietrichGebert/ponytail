@@ -9,6 +9,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const { StringDecoder } = require('string_decoder');
 const { getClaudeDir } = require('./ponytail-config');
+const { updateLedger } = require('./band/ledger');
 
 // The band's columns (CSV_HEADER in hooks/band/metrics.ts; a test keeps the two equal).
 const CSV_HEADER = 'key,started,project,name,cost_usd,turns,agent_minutes,tokens_total,tokens_output,reuse_pct,reused,new,callers_open,tests,level,model';
@@ -261,10 +262,12 @@ function run() {
   let added = 0;
   for (const [project, rows] of byProject) {
     const file = path.join(dir, `${project.replace(/[^\w.-]/g, '_')}.csv`);
-    let existing = '';
-    try { existing = fs.readFileSync(file, 'utf8'); } catch (e) {}
-    const merged = mergeRows(existing, rows, have);
-    if (merged.added > 0) fs.writeFileSync(file, merged.text);
+    let merged;
+    updateLedger(file, existing => {
+      // Read and merge under the same lock as the live band and other adapters.
+      merged = mergeRows(existing, rows, have);
+      return merged.added > 0 ? merged.text : null;
+    });
     added += merged.added;
   }
   return { sessions, added };

@@ -5,11 +5,13 @@ import { boardHtml, tasksFrom } from './board'
 import type { Band } from './types'
 import type { Col } from './metrics'
 import {
+  CSV_HEADER,
   GREP_DEFS,
   NO_TOKENS,
   addTokens,
   addedLines,
   callsIn,
+  csvRow,
   defsIn,
   elapsed,
   fmtTokens,
@@ -32,7 +34,6 @@ import {
   testsLabel,
   TITLE_RECORD,
   totalTokens,
-  upsertCsv,
   webhookRequest,
 } from './metrics'
 
@@ -150,6 +151,9 @@ async function ledgerDir($: EngineInterface) {
 }
 
 const ledgerFile = (dir: string, project: string) => `${dir}/${project.replace(/[^\w.-]/g, '_')}.csv`
+// A real file URL keeps the helper resolvable from packaged plugin paths, including spaces.
+// The leading slash before a Windows drive is URL syntax, not part of the path.
+const ledgerWriter = decodeURIComponent(new URL('./ledger.js', import.meta.url).pathname).replace(/^\/([A-Za-z]:)/, '$1')
 
 // After every turn: the task's row in a CSV per project, and the same row to a webhook if one is set.
 async function record($: EngineInterface, b: Band, options: Options) {
@@ -158,9 +162,10 @@ async function record($: EngineInterface, b: Band, options: Options) {
   if (options.ledger !== false && b.project !== '') {
     const dir = await ledgerDir($)
     const file = ledgerFile(dir, b.project)
-    const existing = await $.fs.read(file).catch(() => '')
-    // $.fs.write creates the directory: no mkdir, which Windows does not have.
-    await $.fs.write(file, upsertCsv(existing, row))
+    // The engine's fs has no exclusive create. The shared Node writer takes the same
+    // lock as the other band adapters and replaces the ledger atomically.
+    const written = await $.process.run(['node', ledgerWriter, JSON.stringify({ file, header: CSV_HEADER, key: row.key, row: csvRow(row) })])
+    if (written.exitCode !== 0) throw new Error(written.stderr || 'ledger writer failed')
     // The board is a plain file a refresh rereads, so it is rebuilt with every row.
     await writeBoard($, dir)
   }
