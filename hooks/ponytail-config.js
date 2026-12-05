@@ -138,20 +138,36 @@ function getHideStatus() {
   }
 }
 
+// Returns the saved mode, or null when nothing was saved. A config file that exists
+// but is not a JSON object is the user's file: it is left untouched (#1257).
 function writeDefaultMode(mode) {
   // ponytail: only a runtime level can be a default; review is session-only (#377).
   const normalized = normalizeMode(mode);
   if (!normalized) return null;
 
   const configPath = getConfigPath();
-  fs.mkdirSync(path.dirname(configPath), { recursive: true });
   let config = {};
-  try {
-    config = JSON.parse(fs.readFileSync(configPath, 'utf8').replace(/^\uFEFF/, ''));
-    if (!config || typeof config !== 'object' || Array.isArray(config)) config = {};
-  } catch (_) {}
+  let raw = null;
+  try { raw = fs.readFileSync(configPath, 'utf8'); } catch (_) {}
+  if (raw !== null) {
+    try {
+      config = JSON.parse(raw.replace(/^\uFEFF/, ''));
+    } catch (_) {
+      return null;
+    }
+    if (!config || typeof config !== 'object' || Array.isArray(config)) return null;
+  }
   config.defaultMode = normalized;
-  fs.writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf8');
+  // Write a temp file, then rename, so a failed write never leaves a truncated config (#1470).
+  const tmpPath = configPath + '.' + process.pid + '.tmp';
+  try {
+    fs.mkdirSync(path.dirname(configPath), { recursive: true });
+    fs.writeFileSync(tmpPath, JSON.stringify(config, null, 2), 'utf8');
+    fs.renameSync(tmpPath, configPath);
+  } catch (_) {
+    try { fs.unlinkSync(tmpPath); } catch (e) {}
+    return null;
+  }
   return normalized;
 }
 
