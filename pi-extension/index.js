@@ -144,6 +144,9 @@ export default function ponytailExtension(pi) {
               ? `Default Ponytail mode set to ${written}.`
               : `Saved default ${written}, but env override keeps default at ${configuredDefaultMode}.`;
             ctx?.ui?.notify?.(message, "info");
+          } else {
+            // Not saved: the config file is not valid JSON or cannot be written (#1257).
+            ctx?.ui?.notify?.("Default Ponytail mode not saved: the config file is unreadable or cannot be written.", "error");
           }
         } catch (e) {
           ctx?.ui?.notify?.(`Failed to save default mode: ${e.message}`, "error");

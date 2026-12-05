@@ -2,7 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { createHash } = require('crypto');
-const { getClaudeDir, getQoderDir } = require('./ponytail-config');
+const { VALID_MODES, getClaudeDir, getQoderDir } = require('./ponytail-config');
 
 const STATE_FILE = '.ponytail-active';
 
@@ -71,10 +71,12 @@ function clearMode() {
   }
 }
 
-// Live mode written by activate/mode-tracker. Absent flag = ponytail off.
+// Live mode written by activate/mode-tracker. Absent flag = ponytail off. The value is
+// spliced into model context, so only a known level passes; anything else reads as off (#1553).
 function readMode() {
   try {
-    return fs.readFileSync(projectStatePath || statePath, 'utf8').trim() || null;
+    const mode = fs.readFileSync(projectStatePath || statePath, 'utf8').trim();
+    return VALID_MODES.includes(mode) ? mode : null;
   } catch (e) {
     return null;
   }

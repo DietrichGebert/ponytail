@@ -5,7 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
-const { getClaudeDir, getDefaultMode, isDeactivationCommand, writeDefaultMode } = require('./ponytail-config');
+const { getClaudeDir, getConfigPath, getDefaultMode, isDeactivationCommand, writeDefaultMode } = require('./ponytail-config');
 const {
   clearMode,
   cursorRuleNotice,
@@ -67,8 +67,10 @@ function finish() {
         if (arg === 'default') {
           const dmode = parts[2];
           if (dmode === 'off' || dmode === 'lite' || dmode === 'full' || dmode === 'ultra') {
-            writeDefaultMode(dmode);
-            defaultNotice = 'PONYTAIL DEFAULT SET — new sessions start in ' + dmode + '.';
+            defaultNotice = writeDefaultMode(dmode)
+              ? 'PONYTAIL DEFAULT SET — new sessions start in ' + dmode + '.'
+              // Not saved: the config is unreadable JSON or cannot be written (#1257).
+              : 'PONYTAIL DEFAULT NOT SET — the config at ' + getConfigPath() + ' could not be updated. Fix or remove that file, then run the command again.';
             if (!isQoder) writeHookOutput('UserPromptSubmit', dmode, defaultNotice);
           }
           // Qoder still needs this turn's ruleset: the block below folds the
