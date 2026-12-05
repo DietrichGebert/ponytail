@@ -56,7 +56,11 @@ tested and fixed later. This is a report the user asked for, so give it in full.
 - Every finding needs a concrete case: "this input or situation leads to this
   wrong result". No case, no finding.
 - Before calling code unused, grep the whole tree for it, including tests,
-  fixtures, config, and string or dynamic references.
+  fixtures, config, and string or dynamic references. Count every identifier in
+  one pass, not one symbol per pass: a per-symbol scan costs symbols × repo
+  size and runs for hours on a repo of a few thousand files. Index once, then
+  look the symbol up; a count of 1 means only its own definition mentions it.
+  `rg -N -o --no-filename '\w+' . | sort | uniq -c`
 - A shortcut marked with a `shortcut:` (or older `ponytail:`) comment that names its limit is a
   decision, not a finding, unless the expected load already crosses it.
 - Propose the smallest fix that works. Prefer fixes that delete code. Never
