@@ -92,3 +92,13 @@ test('the ponytail-debt scan skips .git and ignored dirs like node_modules, dist
   if (result.error || result.status === 127) return t.skip(`sh/git not available: ${result.error ? result.error.code : result.stderr}`);
   assert.deepEqual(result.stdout.split('\n').filter(Boolean), ['src/a.js:1:// ponytail: marker']);
 });
+
+// #1548: OpenCode shows the frontmatter description verbatim, so a quoted value would show its quotes.
+test('OpenCode command descriptions are unquoted plain text', () => {
+  const dir = path.join(root, '.opencode', 'command');
+  for (const file of fs.readdirSync(dir).filter((f) => f.endsWith('.md'))) {
+    const match = fs.readFileSync(path.join(dir, file), 'utf8').match(/^description:\s*(.*)$/m);
+    assert.ok(match, `${file} has no description`);
+    assert.doesNotMatch(match[1], /^["']/, `${file} description must not be quoted`);
+  }
+});
