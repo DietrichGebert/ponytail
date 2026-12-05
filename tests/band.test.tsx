@@ -145,6 +145,7 @@ describe('metrics', () => {
     expect(sessionTitle(lines.join('\n'))).toBe('GitHub issues triage')
     expect(sessionTitle(lines.slice(0, 2).join('\n'))).toBe('First name')
     expect(sessionTitle(JSON.stringify({ type: 'custom-title', customTitle: ' ' }))).toBeUndefined()
+    expect(sessionTitle(JSON.stringify({ type: 'user', message: { content: 'no title yet' } }))).toBeUndefined()
     expect(sessionTitle(JSON.stringify({ type: 'custom-title', customTitle: 'x'.repeat(80) }))?.length).toBe(60)
   })
 
