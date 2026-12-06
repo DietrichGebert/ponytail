@@ -106,6 +106,17 @@ function sessionStats(records, subagentRecords = [], sessionId = '') {
   const prompts = records.filter(human);
   if (prompts.length === 0) return null;
 
+  // The same numbers per local day, so a session reopened on later days is booked on each of them.
+  const days = new Map();
+  const book = (t, add) => {
+    if (!Number.isFinite(t)) return;
+    const day = stamp(t).slice(0, 10);
+    const d = days.get(day) || { day, startedMs: t, estimate: 0, turns: 0, agentMs: 0, tokens: 0, output: 0 };
+    d.startedMs = Math.min(d.startedMs, t);
+    for (const k of Object.keys(add)) d[k] += add[k];
+    days.set(day, d);
+  };
+
   // Usage repeats on every record of one message: count each message id once, subagents included.
   const seen = new Set();
   const replies = {};
@@ -119,10 +130,12 @@ function sessionStats(records, subagentRecords = [], sessionId = '') {
     const { id, model, usage } = r.message;
     if (!usage || !id || seen.has(id)) continue;
     seen.add(id);
-    tokens += (usage.input_tokens || 0) + (usage.output_tokens || 0) + (usage.cache_read_input_tokens || 0) + (usage.cache_creation_input_tokens || 0);
+    const n = (usage.input_tokens || 0) + (usage.output_tokens || 0) + (usage.cache_read_input_tokens || 0) + (usage.cache_creation_input_tokens || 0);
+    tokens += n;
     output += usage.output_tokens || 0;
     const c = replyCost(model, usage);
     estimate = estimate === null || c === null ? null : estimate + c;
+    book(ms(r), { tokens: n, output: usage.output_tokens || 0, estimate: c || 0 });
   }
   const models = Object.keys(replies);
   if (models.length === 0) return null;
@@ -139,11 +152,15 @@ function sessionStats(records, subagentRecords = [], sessionId = '') {
       .filter(r => r.type === 'assistant' || (r.type === 'user' && toolResult(r)));
     if (!work.some(r => r.type === 'assistant')) continue;
     turns++;
+    book([records[at[k]], ...work].map(ms).find(Number.isFinite), { turns: 1 });
     // A pause of over 30 minutes inside a turn is someone not answering a permission prompt, not work.
     // shortcut: a single tool run over 30 minutes counts as zero; raise IDLE_MS if long builds go missing.
     let prev = ms(records[at[k]]);
     for (const t of work.map(ms).filter(Number.isFinite)) {
-      if (Number.isFinite(prev) && t > prev && t - prev <= IDLE_MS) agentMs += t - prev;
+      if (Number.isFinite(prev) && t > prev && t - prev <= IDLE_MS) {
+        agentMs += t - prev;
+        book(t, { agentMs: t - prev });
+      }
       prev = Math.max(Number.isFinite(prev) ? prev : t, t);
     }
   }
@@ -172,6 +189,7 @@ function sessionStats(records, subagentRecords = [], sessionId = '') {
     agentMs,
     tokens,
     output,
+    days: [...days.values()].sort((a, b) => a.startedMs - b.startedMs),
   };
 }
 
@@ -180,9 +198,25 @@ const two = n => String(n).padStart(2, '0');
 const stamp = t => { const d = new Date(t); return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`; };
 const field = v => { const s = v === null || v === undefined ? '' : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
 
-function csvRow(sessionId, project, s) {
-  return [`${sessionId.slice(0, 8)}-${s.startedMs}`, stamp(s.startedMs), project, s.name, s.cost === null ? '' : s.cost.toFixed(2), s.turns,
-    (s.agentMs / 60000).toFixed(1), s.tokens, s.output, '', '', '', '', '', 'import', s.model].map(field).join(',');
+const csvRow = (key, startedMs, project, s) => [key, stamp(startedMs), project, s.name, s.cost === null ? '' : s.cost.toFixed(2), s.turns,
+  (s.agentMs / 60000).toFixed(1), s.tokens, s.output, '', '', '', '', '', 'import', s.model].map(field).join(',');
+
+// One row per day the session was worked on, keyed as the band keys them: the start day under the
+// session's key, each later day under key@YYYY-MM-DD. A day's cost is its share of the estimate
+// (of the tokens when a price is unknown), rounded so the days add up to the session's cost to the cent.
+function csvRows(sessionId, project, s) {
+  const key = `${sessionId.slice(0, 8)}-${s.startedMs}`;
+  if (s.days.length === 0) return [csvRow(key, s.startedMs, project, s)];
+  const first = stamp(s.startedMs).slice(0, 10);
+  let share = 0;
+  let booked = 0;
+  return s.days.map(d => {
+    share += s.estimate > 0 ? d.estimate / s.estimate : s.tokens > 0 ? d.tokens / s.tokens : 0;
+    const upTo = s.cost === null ? 0 : Math.round(s.cost * share * 100) / 100;
+    const day = { ...s, cost: s.cost === null ? null : upTo - booked, turns: d.turns, agentMs: d.agentMs, tokens: d.tokens, output: d.output };
+    booked = upTo;
+    return d.day === first ? csvRow(key, s.startedMs, project, day) : csvRow(`${key}@${d.day}`, d.startedMs, project, day);
+  });
 }
 
 // New rows go in after the ledger's own: a newer header replaces an older one, and a session
@@ -249,7 +283,7 @@ function run() {
       sessions++;
       const project = projectOf(cwd, roots);
       if (!byProject.has(project)) byProject.set(project, []);
-      byProject.get(project).push(csvRow(id, project, stats));
+      byProject.get(project).push(...csvRows(id, project, stats));
     }
   }
   const dir = ledgerDir();
@@ -275,4 +309,4 @@ if (require.main === module) {
   process.stdout.write(`ponytail band import: ${sessions} past sessions found, ${added} new rows in the board.\n`);
 }
 
-module.exports = { CSV_HEADER, PRICES, replyCost, sessionStats, csvRow, mergeRows, readRecords, run };
+module.exports = { CSV_HEADER, PRICES, replyCost, sessionStats, csvRows, mergeRows, readRecords, run };

@@ -7,7 +7,7 @@ const os = require('os');
 const path = require('path');
 
 const root = path.join(__dirname, '..');
-const { CSV_HEADER, replyCost, sessionStats, csvRow, mergeRows, run } = require('../hooks/ponytail-band-import');
+const { CSV_HEADER, replyCost, sessionStats, csvRows, mergeRows, run } = require('../hooks/ponytail-band-import');
 
 // The import writes the band's own columns.
 const metrics = fs.readFileSync(path.join(root, 'hooks', 'band', 'metrics.ts'), 'utf8');
@@ -69,6 +69,25 @@ const later = sessionStats([...records,
 assert.equal(later.turns, 3, 'the slash command the model answered is a turn');
 assert.equal(later.agentMs, 60000 + 30000 + 5000, 'only the 5 seconds of work count, not the day before');
 
+// It becomes a row per day, keyed as the band keys them, so the board books each day's work on that day.
+const col = name => CSV_HEADER.split(',').indexOf(name);
+const days = csvRows('abcd1234-0000', 'shop', later).map(r => r.split(','));
+assert.equal(days.length, 2);
+assert.equal(days[0][0], `abcd1234-${later.startedMs}`, 'the first day keeps the session key');
+assert.ok(days[1][0].startsWith(`${days[0][0]}@`) && days[1][col('started')].startsWith(days[1][0].split('@')[1]), 'a later day is key@day, started that day');
+assert.deepEqual(days.map(r => [r[col('turns')], r[col('agent_minutes')], r[col('tokens_total')], r[col('tokens_output')]]),
+  [['2', '1.5', '6600', '600'], ['1', '0.1', '11', '1']]);
+assert.equal((Number(days[0][col('cost_usd')]) + Number(days[1][col('cost_usd')])).toFixed(2), later.cost.toFixed(2), 'the days add up to the session cost');
+// Nine days of a few tenths of a cent each still add up to the session, not to nine times $0.00.
+const thin = { ...later, cost: 0.04, estimate: 0.04, days: Array.from({ length: 9 }, (_, i) => ({ day: `2026-10-0${i + 1}`, startedMs: Date.parse(`2026-10-0${i + 1}T12:00:00`), estimate: 0.04 / 9, turns: 1, agentMs: 0, tokens: 1, output: 1 })) };
+assert.equal(csvRows('abcd1234-0000', 'shop', thin).reduce((a, r) => a + Number(r.split(',')[col('cost_usd')]), 0).toFixed(2), '0.04');
+
+// Opened one evening, worked on only the next day: its one row is that day's, not the evening's.
+const opened = sessionStats([{ type: 'attachment', timestamp: '2026-10-01T10:00:00Z' },
+  { ...prompt('00:00', 'next day'), timestamp: '2026-10-02T10:00:00Z' }, { ...reply('00:00', 'n1', u(1, 1)), timestamp: '2026-10-02T10:00:05Z' }]);
+const [next] = csvRows('abcd1234-0000', 'shop', opened);
+assert.ok(next.startsWith(`abcd1234-${opened.startedMs}@`) && next.split(',')[1].startsWith(next.split(',')[0].split('@')[1]), 'dated on the day of the work');
+
 // A permission prompt left open for hours inside a turn is not work either.
 const waited = sessionStats([prompt('00:00', 'deploy it'), reply('00:10', 'w1', u(1, 1)),
   { ...tool('00:20'), timestamp: '2026-10-01T15:00:20Z' }, { ...reply('00:00', 'w2', u(1, 1)), timestamp: '2026-10-01T15:00:30Z' }]);
@@ -78,10 +97,12 @@ assert.equal(waited.agentMs, 10000 + 10000, 'the five hours waiting for approval
 assert.equal(sessionStats(records.filter(r => !r.origin)), null);
 
 // CSV: the band's format, an older header replaced, a recorded session never imported twice.
-const row = csvRow('abcd1234-0000', 'shop', s);
+const rows = csvRows('abcd1234-0000', 'shop', s);
+const row = rows[0];
+assert.equal(rows.length, 1, 'a session worked on one day is one row');
 assert.ok(row.startsWith(`abcd1234-${s.startedMs},`) && row.endsWith(',import,claude-opus-5-5'));
 const old = 'key,started,project,name\nabcd1234-1,2026-10-01 10:00,shop,Live\n';
-const merged = mergeRows(old, [row, csvRow('ffff0000-0000', 'shop', s)]);
+const merged = mergeRows(old, [row, ...csvRows('ffff0000-0000', 'shop', s)]);
 assert.equal(merged.added, 1);
 assert.equal(merged.text.split('\n')[0], CSV_HEADER);
 assert.equal(mergeRows('', [row], new Set(['abcd1234-'])).added, 0, 'a session in another project file is not imported again');
