@@ -162,6 +162,8 @@ Ponytail is one prompt: [`skills/ponytail/SKILL.md`](skills/ponytail/SKILL.md). 
 /plugin install ponytail@ponytail
 ```
 
+To let ponytail autonomously pick the right skill for each request, start a session with its agent: `claude --agent ponytail` ([details](INSTALL.md#claude-code)).
+
 **Codex:**
 
 ```bash
