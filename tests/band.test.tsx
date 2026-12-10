@@ -1,5 +1,6 @@
 import { describe, expect, mock, test } from 'claude-code/testing'
 
+import { ledgerWriterPath } from '../hooks/band/register'
 import { boardHtml, parseCsv, tasksFrom } from '../hooks/band/board'
 import type { Band } from '../hooks/band/types'
 import {
@@ -23,7 +24,7 @@ import {
   snapshot,
   testCounts,
   totalTokens,
-  upsertCsv,
+  csvRow,
   CSV_HEADER,
   webhookRequest,
 } from '../hooks/band/metrics'
@@ -101,15 +102,11 @@ describe('metrics', () => {
     expect(resume(fresh, '', '4c69e3db-7')).toEqual(fresh)
   })
 
-  test('the row names the model that wrote most replies, and an older ledger keeps its rows', () => {
+  test('the row names the model that wrote most replies', () => {
     expect(mainModel('"model":"claude-opus-5-5"\n"model":"claude-haiku-5-5"\n"model":"claude-opus-5-5"\n')).toBe('claude-opus-5-5')
     expect(mainModel('')).toBe('')
-    const old = 'key,started,project,name,cost_usd,turns,agent_minutes,tokens_total,tokens_output,reuse_pct,reused,new,callers_open,tests,level\n' +
-      'other-1,2026-10-14 09:00,shop,Other,1.00,2,3.0,500,50,,0,0,0,not run,full\n'
-    const csv = upsertCsv(old, snapshot(BASE, Date.UTC(2026, 9, 15, 12, 0)))
-    expect(csv.split('\n')[0]).toBe(CSV_HEADER)
-    expect(csv.split('\n').filter(line => line.startsWith('key,')).length).toBe(1)
-    expect(tasksFrom(csv).map(t => t.model)).toEqual(['', 'claude-opus-5-5'])
+    const csv = CSV_HEADER + '\n' + csvRow(snapshot(BASE, Date.UTC(2026, 9, 15, 12, 0)))
+    expect(tasksFrom(csv).map(t => t.model)).toEqual(['claude-opus-5-5'])
     expect(markdown(snapshot(BASE, Date.UTC(2026, 9, 15, 12, 0)))).toContain('| Model | claude-opus-5-5 |')
   })
 
@@ -158,17 +155,8 @@ describe('metrics', () => {
     expect(md).toContain('| Tests | 14 passed |')
   })
 
-  test('the CSV keeps one row per task and replaces it on every turn', () => {
-    const at = Date.UTC(2026, 9, 15, 12, 0)
-    const first = upsertCsv('', snapshot(BASE, at))
-    const lines = first.trim().split('\n')
-    expect(lines.length).toBe(2)
-    expect(lines[1]).toContain('"Fix the cart | totals, again"')
-    const again = upsertCsv(first, snapshot({ ...BASE, spent: 4.2, turns: 7 }, at))
-    expect(again.trim().split('\n').length).toBe(2)
-    expect(again).toContain(',4.20,7,')
-    const other = upsertCsv(again, snapshot({ ...BASE, session: 'ffff0000' }, at + 1))
-    expect(other.trim().split('\n').length).toBe(3)
+  test('the CSV quotes a task name containing punctuation', () => {
+    expect(csvRow(snapshot(BASE, Date.UTC(2026, 9, 15, 12, 0)))).toContain('"Fix the cart | totals, again"')
   })
 
   test('the desktop row is one SVG with real dividers, escaped and cut to fit', () => {
@@ -335,6 +323,11 @@ test("another plugin's command runs without the band's hook, so its output is no
   expect(reads).toBe(0)
 })
 
+test('the Node helper path keeps the Windows drive or network share', () => {
+  expect(ledgerWriterPath('file:///C:/My%20Plugins/band/register.tsx')).toBe('C:/My Plugins/band/ledger.js')
+  expect(ledgerWriterPath('file://server/share/My%20Plugins/band/register.tsx')).toBe('//server/share/My Plugins/band/ledger.js')
+})
+
 test('the locked ledger writer runs on Windows, where there is no mkdir', async ($, on) => {
   mock.clock(on)
   mock.store(on)
@@ -348,7 +341,8 @@ test('the locked ledger writer runs on Windows, where there is no mkdir', async 
   on('process.run', ($, e) => {
     if (e.argv[0] === 'mkdir') return { deny: 'mkdir: not found' }
     if (e.argv[0] === 'node') {
-      ledger = JSON.parse(e.argv[2]!)
+      expect(e.argv).toEqual(['node', ledgerWriterPath(new URL('../hooks/band/register.tsx', import.meta.url).href)])
+      ledger = JSON.parse(e.init!.stdin!)
       return { value: { exitCode: 0, stdout: '', stderr: '' } } as never
     }
     return { value: { exitCode: 1, stdout: '', stderr: '' } } as never
@@ -400,7 +394,7 @@ test('the transcript is found with no classic hook, in its named folder or any o
   const rows: string[] = []
   on('process.run', ($, e) => {
     if (e.argv[0] === 'node') {
-      rows.push(JSON.parse(e.argv[2]!).row)
+      rows.push(JSON.parse(e.init!.stdin!).row)
       return { value: { exitCode: 0, stdout: '', stderr: '' } } as never
     }
     const title = e.argv[0] === 'grep' && e.argv[1] === '-F' ? titles[e.argv.at(-1) ?? ''] : undefined

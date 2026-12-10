@@ -7,7 +7,7 @@ const path = require('path');
 
 const LOCK = '.agy-band.lock';
 const STALE_MS = 15 * 1000;
-const TIMEOUT_MS = 10 * 1000;
+const TIMEOUT_MS = STALE_MS + 5 * 1000;
 let sequence = 0;
 
 const sleep = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -35,7 +35,7 @@ function abandoned(lock) {
   const text = readLock(lock);
   if (text === null) return null;
   const match = /^(\d+):(\d+):(\d+)\n?$/.exec(text);
-  if (match) return Date.now() - Number(match[2]) > STALE_MS && !pidAlive(Number(match[1])) ? text : null;
+  if (match) return pidAlive(Number(match[1])) ? null : text;
   // Older adapters create empty recovery guards and can die before filling a lock.
   const stat = fs.statSync(lock, { throwIfNoEntry: false });
   return stat && Date.now() - stat.mtimeMs > STALE_MS ? text : null;
@@ -51,6 +51,12 @@ function claim(lock, token) {
   }
   try {
     fs.writeFileSync(fd, token);
+  } catch (e) {
+    // A reaper may have replaced a partially initialized lock while we were paused.
+    const mine = fs.fstatSync(fd);
+    const current = fs.statSync(lock, { throwIfNoEntry: false });
+    if (current && mine.dev === current.dev && mine.ino === current.ino) fs.unlinkSync(lock);
+    throw e;
   } finally {
     fs.closeSync(fd);
   }
@@ -83,22 +89,35 @@ function withLock(lock, deadline, fn) {
   }
 }
 
-function atomicWrite(file, text, beforePublish) {
+function atomicWrite(file, text, publish = fs.renameSync) {
   const temp = `${file}.tmp.${process.pid}.${Date.now()}.${++sequence}`;
-  let fd;
+  const prior = fs.statSync(file, { throwIfNoEntry: false });
+  const mode = prior ? prior.mode & 0o777 : 0o666;
+  const fd = fs.openSync(temp, 'wx', mode);
   try {
-    let mode = 0o666;
-    try { mode = fs.statSync(file).mode & 0o777; } catch (e) { if (e.code !== 'ENOENT') throw e; }
-    fd = fs.openSync(temp, 'wx', mode);
-    fs.writeFileSync(fd, text, 'utf8');
-    fs.closeSync(fd);
-    fd = undefined;
-    if (beforePublish) beforePublish();
-    fs.renameSync(temp, file);
+    try {
+      if (prior) fs.fchmodSync(fd, mode);
+      fs.writeFileSync(fd, text, 'utf8');
+    } finally {
+      fs.closeSync(fd);
+    }
+    publish(temp, file);
   } catch (e) {
-    if (fd !== undefined) try { fs.closeSync(fd); } catch {}
-    try { fs.unlinkSync(temp); } catch {}
+    fs.rmSync(temp, { force: true });
     throw e;
+  }
+}
+
+// A peer can die after evicting an expired writer but before sweeping its temp.
+// Cancel such a writer before reading its last committed CSV, as both adapters do.
+function discardStaleWrites(file) {
+  const dir = path.dirname(file);
+  const prefix = path.basename(file) + '.tmp.';
+  for (const name of fs.readdirSync(dir)) {
+    if (!name.startsWith(prefix) || !/^\d+\.\d+\.\d+$/.test(name.slice(prefix.length))) continue;
+    const temp = path.join(dir, name);
+    const stat = fs.statSync(temp, { throwIfNoEntry: false });
+    if (stat?.isFile() && Date.now() - stat.mtimeMs > STALE_MS) fs.rmSync(temp, { force: true });
   }
 }
 
@@ -106,7 +125,9 @@ function updateLedger(file, update) {
   const dir = path.dirname(file);
   fs.mkdirSync(dir, { recursive: true });
   const lock = path.join(dir, LOCK);
-  withLock(lock, Date.now() + TIMEOUT_MS, token => {
+  const displaced = new Error(`lost ledger lock: ${lock}`);
+  const write = () => withLock(lock, Date.now() + TIMEOUT_MS, token => {
+    discardStaleWrites(file);
     let existing = '';
     try {
       existing = fs.readFileSync(file, 'utf8');
@@ -114,11 +135,27 @@ function updateLedger(file, update) {
       if (e.code !== 'ENOENT') throw e;
     }
     const result = update(existing);
-    if (result !== null) atomicWrite(file, result, () => {
-      // Older adapters can expire a live writer. Discard its stale snapshot.
-      if (readLock(lock) !== token) throw new Error(`lost ledger lock: ${lock}`);
+    if (result === null) return;
+    atomicWrite(file, result, temp => {
+      // Peers must take .reap to evict a writer. Stage first so a peer expiring
+      // even this guard sweeps the older temp before reading the ledger.
+      withLock(lock + '.reap', Date.now() + TIMEOUT_MS, () => {
+        if (readLock(lock) !== token) throw displaced;
+        try {
+          fs.renameSync(temp, file);
+        } catch (e) {
+          if (e.code === 'ENOENT' && readLock(lock) !== token) throw displaced;
+          throw e;
+        }
+      });
     });
   });
+  try {
+    write();
+  } catch (e) {
+    if (e !== displaced) throw e;
+    write(); // Merge once more from the CSV actually published by the peer.
+  }
 }
 
 function upsertLedger(file, header, key, row) {
@@ -130,7 +167,7 @@ function upsertLedger(file, header, key, row) {
 
 if (require.main === module) {
   try {
-    const input = JSON.parse(process.argv[2]);
+    const input = JSON.parse(fs.readFileSync(0, 'utf8'));
     upsertLedger(input.file, input.header, input.key, input.row);
   } catch (e) {
     process.stderr.write(`${e.message}\n`);

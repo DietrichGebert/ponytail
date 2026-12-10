@@ -151,9 +151,12 @@ async function ledgerDir($: EngineInterface) {
 }
 
 const ledgerFile = (dir: string, project: string) => `${dir}/${project.replace(/[^\w.-]/g, '_')}.csv`
-// A real file URL keeps the helper resolvable from packaged plugin paths, including spaces.
-// The leading slash before a Windows drive is URL syntax, not part of the path.
-const ledgerWriter = decodeURIComponent(new URL('./ledger.js', import.meta.url).pathname).replace(/^\/([A-Za-z]:)/, '$1')
+export function ledgerWriterPath(moduleUrl: string) {
+  const { hostname, pathname } = new URL('./ledger.js', moduleUrl)
+  const file = decodeURIComponent(pathname)
+  return hostname ? `//${hostname}${file}` : file.replace(/^\/([A-Za-z]:)/, '$1')
+}
+const ledgerWriter = ledgerWriterPath(import.meta.url)
 
 // After every turn: the task's row in a CSV per project, and the same row to a webhook if one is set.
 async function record($: EngineInterface, b: Band, options: Options) {
@@ -164,7 +167,8 @@ async function record($: EngineInterface, b: Band, options: Options) {
     const file = ledgerFile(dir, b.project)
     // The engine's fs has no exclusive create. The shared Node writer takes the same
     // lock as the other band adapters and replaces the ledger atomically.
-    const written = await $.process.run(['node', ledgerWriter, JSON.stringify({ file, header: CSV_HEADER, key: row.key, row: csvRow(row) })])
+    const stdin = JSON.stringify({ file, header: CSV_HEADER, key: row.key, row: csvRow(row) })
+    const written = await $.process.run(['node', ledgerWriter], { stdin })
     if (written.exitCode !== 0) throw new Error(written.stderr || 'ledger writer failed')
     // The board is a plain file a refresh rereads, so it is rebuilt with every row.
     await writeBoard($, dir)

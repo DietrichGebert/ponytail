@@ -16,7 +16,8 @@ const tempDir = t => {
 };
 
 const runWriter = input => new Promise((resolve, reject) => {
-  const child = spawn(process.execPath, [helper, JSON.stringify(input)], { stdio: ['ignore', 'ignore', 'pipe'] });
+  const child = spawn(process.execPath, [helper], { stdio: ['pipe', 'ignore', 'pipe'] });
+  child.stdin.end(JSON.stringify(input));
   let stderr = '';
   child.stderr.on('data', chunk => { stderr += chunk; });
   child.on('error', reject);
@@ -33,6 +34,37 @@ test('concurrent live writers retain every row and clean up their locks', async 
   assert.equal(lines.length, 25);
   for (let i = 0; i < 24; i++) assert.ok(lines.includes(`session-${i},${i}`), `missing writer ${i}`);
   assert.deepEqual(fs.readdirSync(dir).sort(), ['shop.csv']);
+});
+
+test('a live update upgrades the header and replaces only the matching session', t => {
+  const file = path.join(tempDir(t), 'shop.csv');
+  fs.writeFileSync(file, 'key,old\nother,keep\nsession,first\n');
+  upsertLedger(file, HEADER, 'session', 'session,second');
+  upsertLedger(file, HEADER, 'session', 'session,third');
+  assert.equal(fs.readFileSync(file, 'utf8'), HEADER + '\nother,keep\nsession,third\n');
+});
+
+test('a failed token write releases the unfinished claim', t => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'shop.csv');
+  const write = t.mock.method(fs, 'writeFileSync', () => { throw new Error('token write failed'); });
+  assert.throws(() => upsertLedger(file, HEADER, 'one', 'one,keep'), /token write failed/);
+  write.mock.restore();
+  assert.deepEqual(fs.readdirSync(dir), []);
+  upsertLedger(file, HEADER, 'two', 'two,keep');
+});
+
+test('atomic replacement preserves the existing ledger mode under a stricter umask', { skip: process.platform === 'win32' }, t => {
+  const file = path.join(tempDir(t), 'shop.csv');
+  fs.writeFileSync(file, 'old\n');
+  fs.chmodSync(file, 0o660);
+  const mask = process.umask(0o077);
+  try {
+    atomicWrite(file, 'new\n');
+  } finally {
+    process.umask(mask);
+  }
+  assert.equal(fs.statSync(file).mode & 0o777, 0o660);
 });
 
 test('an importer-style merge and a live upsert share one critical section', async t => {
@@ -52,10 +84,10 @@ test('an importer-style merge and a live upsert share one critical section', asy
   assert.equal(text.split('\n').filter(line => line === 'old,kept').length, 1);
 });
 
-test('a dead owner’s old lock is reaped and the new write proceeds', t => {
+test('a fresh lock with a dead owner is reaped and the new write proceeds', t => {
   const dir = tempDir(t);
   const file = path.join(dir, 'shop.csv');
-  fs.writeFileSync(path.join(dir, '.agy-band.lock'), `99999999:${Date.now() - 20000}:1\n`);
+  fs.writeFileSync(path.join(dir, '.agy-band.lock'), `99999999:${Date.now()}:1\n`);
   upsertLedger(file, HEADER, 'new', 'new,written');
   assert.equal(fs.readFileSync(file, 'utf8'), `${HEADER}\nnew,written\n`);
   assert.deepEqual(fs.readdirSync(dir), ['shop.csv']);
@@ -104,19 +136,40 @@ test('a failed publication preserves the old ledger and removes the temp file', 
   assert.deepEqual(fs.readdirSync(dir), ['shop.csv']);
 });
 
-test('a writer displaced by an older adapter leaves its replacement intact', t => {
+test('a displaced writer recomputes its update from the peer’s completed row', t => {
   const dir = tempDir(t);
   const file = path.join(dir, 'shop.csv');
   const lock = path.join(dir, '.agy-band.lock');
-  const peer = `${process.pid}:${Date.now()}:peer\n`;
-  fs.writeFileSync(file, 'old\n');
-  assert.throws(() => updateLedger(file, old => {
-    fs.writeFileSync(lock, peer);
-    fs.writeFileSync(file, 'new\n');
-    return old + 'late\n';
-  }), /lost ledger lock/);
-  assert.equal(fs.readFileSync(file, 'utf8'), 'new\n');
-  assert.equal(fs.readFileSync(lock, 'utf8'), peer);
+  fs.writeFileSync(file, 'original\n');
+  let attempts = 0;
+  updateLedger(file, current => {
+    if (++attempts === 1) {
+      fs.unlinkSync(lock);
+      fs.writeFileSync(file, current + 'peer\n');
+    }
+    return current + 'local\n';
+  });
+  assert.equal(attempts, 2);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'original\npeer\nlocal\n');
+});
+
+test('the recovery guard prevents a peer takeover at the final rename', t => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'shop.csv');
+  const lock = path.join(dir, '.agy-band.lock');
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (source, target) => {
+    // Both external adapters must exclusively create this guard before evicting a writer.
+    assert.throws(() => fs.closeSync(fs.openSync(lock + '.reap', 'wx')), { code: 'EEXIST' });
+    rename(source, target);
+  });
+  updateLedger(file, () => {
+    const old = new Date(Date.now() - 6 * 60 * 1000);
+    fs.utimesSync(lock, old, old);
+    return HEADER + '\nlocal,kept\n';
+  });
+  assert.equal(fs.readFileSync(file, 'utf8'), HEADER + '\nlocal,kept\n');
+  assert.deepEqual(fs.readdirSync(dir), ['shop.csv']);
 });
 
 test('a failed merge releases the lock without replacing the ledger', t => {
