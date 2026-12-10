@@ -462,38 +462,47 @@ function coverSharedPrices(sessions, pricing) {
     return edge;
   }
   const bills = new Map();
-  for (const [id, { stats }] of pricing) {
-    if (stats.estimate === null || !(stats.own > stats.estimate)) continue;
-    const bill = [];
-    bills.set(id, bill);
-    connect(source, bill, stats.own - stats.estimate);
+  for (const session of sessions) {
+    const row = pricing.get(session.id);
+    if (!row || row.stats.estimate === null || !session.shared.size) continue;
+    let privateCost = row.stats.estimate;
+    for (const [id, copies] of session.shared) {
+      if (copies.owner !== session || !copies.message.usage) continue;
+      const price = replyCost(copies.message.model, copies.message.usage);
+      if (!(price > 0)) continue;
+      row.prices.set(id, price);
+      privateCost -= price;
+    }
+    const available = (row.stats.own || 0) - Math.max(0, privateCost);
+    if (available > 0) {
+      const bill = [];
+      bills.set(session.id, bill);
+      connect(source, bill, available);
+    }
   }
   if (!bills.size) return;
   const groups = [];
   for (const session of sessions) {
     const row = pricing.get(session.id);
-    if (!row || !(row.stats.estimate > (row.stats.own || 0))) continue;
-    const owner = [];
+    if (!row?.prices.size) continue;
     const byBills = new Map();
-    for (const [id, copies] of session.shared) {
-      if (copies.owner !== session || !copies.message.usage) continue;
-      const price = replyCost(copies.message.model, copies.message.usage);
+    for (const [id, price] of row.prices) {
+      const copies = session.shared.get(id);
       const eligible = copies.ids.filter(s => bills.has(s));
-      if (!(price > 0) || !eligible.length) continue;
+      if (!eligible.length) continue;
       // Replies seen by exactly the same processes share one edge, even for long copied histories.
       const key = eligible.join('\0');
       let group = byBills.get(key);
       if (!group) {
         const node = [];
         for (const bill of eligible) connect(bills.get(bill), node, Infinity);
-        group = { row, edge: connect(node, owner, 0), replies: [] };
+        group = { row, edge: connect(node, sink, 0), replies: [] };
         byBills.set(key, group);
         groups.push(group);
       }
       group.edge.capacity += price;
       group.replies.push([id, price]);
     }
-    if (byBills.size) connect(owner, sink, row.stats.estimate - (row.stats.own || 0));
   }
   for (;;) {
     const via = new Map([[source, null]]);
@@ -521,7 +530,6 @@ function coverSharedPrices(sessions, pricing) {
   }
   for (const { row, edge, replies } of groups) {
     let covered = edge.back.capacity;
-    row.stats.cost = Math.max(row.stats.own || 0, row.stats.cost - covered);
     for (const [id, price] of replies) {
       if (covered <= 0) break;
       const credit = Math.min(price, covered);
@@ -543,7 +551,7 @@ function planRows(sessions, recorded) {
     const dropped = droppedReplies(session, empty);
     const stats = retainedStats(session, dropped);
     if (!stats) continue;
-    pricing.set(session.id, { stats, dropped, credits: new Map() });
+    pricing.set(session.id, { stats, dropped, prices: new Map(), credits: new Map() });
   }
   coverSharedPrices(sessions, pricing);
   // Retries must allocate the same reported dollars, including amounts used by an earlier ledger write.
@@ -552,13 +560,16 @@ function planRows(sessions, recorded) {
     const row = pricing.get(session.id);
     if (!row) continue;
     const dropped = droppedReplies(session, recorded);
-    let stats = row.stats;
-    if (dropped.size !== row.dropped.size) {
-      stats = retainedStats(session, dropped);
-      if (!stats) continue;
-      for (const [id, credit] of row.credits) {
-        if (!dropped.has(id) && stats.cost !== null) stats.cost = Math.max(stats.own || 0, stats.cost - credit);
+    const stats = dropped.size === row.dropped.size ? row.stats : retainedStats(session, dropped);
+    if (!stats) continue;
+    if (row.prices.size && stats.estimate !== null && stats.cost !== null) {
+      let shared = 0, uncovered = 0;
+      for (const [id, price] of row.prices) {
+        if (dropped.has(id)) continue;
+        shared += price;
+        uncovered += price - (row.credits.get(id) || 0);
       }
+      stats.cost = Math.max(stats.own || 0, stats.estimate - shared) + uncovered;
     }
     planned.set(session.id, stats);
   }

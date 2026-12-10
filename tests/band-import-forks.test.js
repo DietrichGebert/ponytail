@@ -10,6 +10,9 @@ const prompt = (time, content) => ({ type: 'user', timestamp: at(time), origin: 
 const reply = (time, id, output = 110, model = 'claude-opus-5-5') => ({
   type: 'assistant', timestamp: at(time), message: { id, model, usage: { input_tokens: 1000, output_tokens: output } },
 });
+const priced = (time, id, input) => ({
+  type: 'assistant', timestamp: at(time), message: { id, model: 'claude-opus-5-5', usage: { input_tokens: input } },
+});
 const parent = [prompt('00:00', 'Parent'), reply('00:05', 'a1'), reply('00:10', 'a2')];
 const child = [...parent, prompt('01:00', 'Child'), reply('01:10', 'b1')];
 
@@ -129,9 +132,6 @@ for (const [parentId, forkId] of [['aaaa', 'zzzz'], ['zzzz', 'aaaa']]) {
 for (const [parentCost, expectedChild] of [[4.10, '0.10'], [1.08, '3.04']]) {
   test(`shared price uses only the uncovered part of a continued parent's ${parentCost} charge`, t => {
     const { write, rows } = fixture(t);
-    const priced = (time, id, input) => ({
-      type: 'assistant', timestamp: at(time), message: { id, model: 'claude-opus-5-5', usage: { input_tokens: input } },
-    });
     const shared = [prompt('00:00', 'Shared'), priced('00:05', 'shared', 1000000)];
     write('aaaa-fork', [...shared, prompt('01:00', 'Child'), priced('01:10', 'child', 10000),
       { type: 'cost-state', sessionId: 'aaaa-fork', totalCostUSD: 0.10 }]);
@@ -145,9 +145,6 @@ for (const [parentCost, expectedChild] of [[4.10, '0.10'], [1.08, '3.04']]) {
 for (const [both, one] of [['aaaa', 'zzzz'], ['zzzz', 'aaaa']]) {
   test(`shared prices fit overlapping process charges in either fork ID order ${both}/${one}`, t => {
     const { write, rows } = fixture(t);
-    const priced = (time, id, input) => ({
-      type: 'assistant', timestamp: at(time), message: { id, model: 'claude-opus-5-5', usage: { input_tokens: input } },
-    });
     const [a, b] = [priced('00:05', 'a', 250000), priced('00:10', 'b', 250000)];
     write('parent', [prompt('00:00', 'Parent'), a, b]);
     write(both, [prompt('01:00', 'Both'), a, b, priced('01:10', 'extra-both', 10000),
@@ -156,6 +153,20 @@ for (const [both, one] of [['aaaa', 'zzzz'], ['zzzz', 'aaaa']]) {
       { type: 'cost-state', sessionId: one, totalCostUSD: 1.08 }]);
     run();
     assert.deepEqual(Object.fromEntries(rows().map(r => [r.name, r.cost_usd])), { Parent: '0.00', Both: '1.04', One: '1.08' });
+  });
+}
+
+for (const [middle, last] of [['bbbb', 'cccc'], ['cccc', 'bbbb']]) {
+  test(`charges follow both shared replies through a chain in ID order ${middle}/${last}`, t => {
+    const { write, rows } = fixture(t);
+    const x = priced('00:05', 'x', 250000);
+    const y = priced('00:06', 'y', 250000);
+    write('aaaa', [prompt('00:00', 'A'), x]);
+    write(middle, [prompt('00:00', 'B'), x, y, { type: 'cost-state', sessionId: middle, totalCostUSD: 1 }]);
+    write(last, [prompt('00:00', 'C'), y, priced('00:07', 'z', 10000), { type: 'cost-state', sessionId: last, totalCostUSD: 1.04 }]);
+    run();
+    assert.equal(rows().reduce((sum, r) => sum + Number(r.tokens_total), 0), 510000);
+    assert.deepEqual(Object.fromEntries(rows().map(r => [r.name, r.cost_usd])), { A: '0.00', B: '1.00', C: '1.04' });
   });
 }
 
