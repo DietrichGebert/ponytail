@@ -20,6 +20,7 @@ import {
   isCode,
   isSource,
   isTestCommand,
+  ledgerFile,
   mainModel,
   markdown,
   metricsSvg,
@@ -150,7 +151,6 @@ async function ledgerDir($: EngineInterface) {
   return `${(await $.env.get('XDG_CONFIG_HOME')) ?? `${await home($)}/.config`}/ponytail/band`
 }
 
-const ledgerFile = (dir: string, project: string) => `${dir}/${project.replace(/[^\w.-]/g, '_')}.csv`
 export function ledgerWriterPath(moduleUrl: string) {
   const { hostname, pathname } = new URL('./ledger.js', moduleUrl)
   const file = decodeURIComponent(pathname)
@@ -168,7 +168,8 @@ async function record($: EngineInterface, b: Band, options: Options) {
   let boardWarning: string | undefined
   if (saveLedger) {
     const dir = await ledgerDir($)
-    const file = ledgerFile(dir, b.project)
+    const root = (await $.session.repo().catch(() => null))?.root ?? (await $.session.cwd())
+    const file = ledgerFile(dir, b.project, root)
     // The engine's fs has no exclusive create. The shared Node writer takes the same
     // lock as the other band adapters and replaces the ledger atomically.
     const stdin = JSON.stringify({ file, header: CSV_HEADER, key: row.key, row: csvRow(row) })
@@ -227,11 +228,12 @@ async function start($: EngineInterface): Promise<Map<string, string>> {
   const level = await readLevel($)
   const details = (await $.store.get('details')) === true
   const repo = await $.session.repo().catch(() => null)
-  const project = base(repo?.root ?? (await $.session.cwd()))
+  const root = repo?.root ?? (await $.session.cwd())
+  const project = base(root)
   const session = await $.session.id()
   // The cost so far is the baseline for the last turn's own cost.
   const usage = await $.session.usage().catch(() => undefined)
-  const csv = usage ? await $.fs.read(ledgerFile(await ledgerDir($), project)).catch(() => '') : ''
+  const csv = usage ? await $.fs.read(ledgerFile(await ledgerDir($), project, root)).catch(() => '') : ''
   const key = usage ? taskKey(session, usage.startedAt) : ''
   await update($, band, b => resume({ ...EMPTY, ...b, level, details, project, session, cost: usage?.cost?.usd ?? b.cost }, csv, key))
   return grep?.exitCode === 0 ? parseDefs(grep.stdout) : new Map()
