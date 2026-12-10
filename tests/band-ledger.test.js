@@ -61,18 +61,32 @@ test('a dead owner’s old lock is reaped and the new write proceeds', t => {
   assert.deepEqual(fs.readdirSync(dir), ['shop.csv']);
 });
 
-test('a live owner’s fresh lock is not removed', async t => {
+test('a live owner keeps its lock even after a five-minute pause', async t => {
   const dir = tempDir(t);
   const file = path.join(dir, 'shop.csv');
   const lock = path.join(dir, '.agy-band.lock');
-  fs.writeFileSync(lock, `${process.pid}:${Date.now()}:1\n`);
+  const token = `${process.pid}:${Date.now() - 6 * 60 * 1000}:1\n`;
+  fs.writeFileSync(lock, token);
   const writer = runWriter({ file, header: HEADER, key: 'new', row: 'new,written' });
   await new Promise(resolve => setTimeout(resolve, 100));
-  assert.ok(fs.existsSync(lock));
+  assert.equal(fs.readFileSync(lock, 'utf8'), token);
   assert.ok(!fs.existsSync(file));
   fs.unlinkSync(lock);
   await writer;
   assert.equal(fs.readFileSync(file, 'utf8'), `${HEADER}\nnew,written\n`);
+});
+
+test('writers recover an abandoned lock even if its previous reaper crashed', async t => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'shop.csv');
+  const lock = path.join(dir, '.agy-band.lock');
+  const past = new Date(Date.now() - 60000);
+  fs.writeFileSync(lock, `99999999:${past.getTime()}:1\n`);
+  fs.writeFileSync(lock + '.reap', ''); // Older adapters leave the guard empty.
+  fs.utimesSync(lock + '.reap', past, past);
+  await Promise.all(['one', 'two'].map(key => runWriter({ file, header: HEADER, key, row: `${key},kept` })));
+  assert.deepEqual(fs.readFileSync(file, 'utf8').trimEnd().split('\n').sort(), [HEADER, 'one,kept', 'two,kept']);
+  assert.deepEqual(fs.readdirSync(dir), ['shop.csv']);
 });
 
 test('a failed publication preserves the old ledger and removes the temp file', t => {
@@ -88,6 +102,21 @@ test('a failed publication preserves the old ledger and removes the temp file', 
   }
   assert.equal(fs.readFileSync(file, 'utf8'), `${HEADER}\nold,kept\n`);
   assert.deepEqual(fs.readdirSync(dir), ['shop.csv']);
+});
+
+test('a writer displaced by an older adapter leaves its replacement intact', t => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'shop.csv');
+  const lock = path.join(dir, '.agy-band.lock');
+  const peer = `${process.pid}:${Date.now()}:peer\n`;
+  fs.writeFileSync(file, 'old\n');
+  assert.throws(() => updateLedger(file, old => {
+    fs.writeFileSync(lock, peer);
+    fs.writeFileSync(file, 'new\n');
+    return old + 'late\n';
+  }), /lost ledger lock/);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'new\n');
+  assert.equal(fs.readFileSync(lock, 'utf8'), peer);
 });
 
 test('a failed merge releases the lock without replacing the ledger', t => {

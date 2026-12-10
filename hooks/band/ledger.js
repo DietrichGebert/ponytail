@@ -7,7 +7,6 @@ const path = require('path');
 
 const LOCK = '.agy-band.lock';
 const STALE_MS = 15 * 1000;
-const LIVE_LIMIT_MS = 5 * 60 * 1000;
 const TIMEOUT_MS = 10 * 1000;
 let sequence = 0;
 
@@ -23,101 +22,68 @@ function pidAlive(pid) {
   }
 }
 
-function lockState(lock, now) {
-  let text;
+function readLock(lock) {
   try {
-    text = fs.readFileSync(lock, 'utf8');
+    return fs.readFileSync(lock, 'utf8');
   } catch (e) {
     if (e.code === 'ENOENT') return null;
     throw e;
   }
-  const match = /^(\d+):(\d+):(\d+)\n?$/.exec(text);
-  let at;
-  if (match) {
-    at = Number(match[2]);
-  } else {
-    // A crash between exclusive creation and writing the token leaves an empty lock.
-    try {
-      at = fs.statSync(lock).mtimeMs;
-    } catch (e) {
-      if (e.code === 'ENOENT') return null;
-      throw e;
-    }
-  }
-  const age = now - at;
-  const pid = match ? Number(match[1]) : 0;
-  return { text, stale: age > LIVE_LIMIT_MS || (age > STALE_MS && !pidAlive(pid)) };
 }
 
-// Only one waiter may decide that a lock is abandoned. Re-read it under the reap
-// lock so a newly acquired lock is never removed using an old observation.
-function reap(lock, expected) {
-  const guard = `${lock}.reap`;
+function abandoned(lock) {
+  const text = readLock(lock);
+  if (text === null) return null;
+  const match = /^(\d+):(\d+):(\d+)\n?$/.exec(text);
+  if (match) return Date.now() - Number(match[2]) > STALE_MS && !pidAlive(Number(match[1])) ? text : null;
+  // Older adapters create empty recovery guards and can die before filling a lock.
+  const stat = fs.statSync(lock, { throwIfNoEntry: false });
+  return stat && Date.now() - stat.mtimeMs > STALE_MS ? text : null;
+}
+
+function claim(lock, token) {
   let fd;
   try {
-    fd = fs.openSync(guard, 'wx', 0o600);
+    fd = fs.openSync(lock, 'wx', 0o600);
   } catch (e) {
     if (e.code === 'EEXIST') return false;
     throw e;
   }
   try {
-    const current = lockState(lock, Date.now());
-    if (!current || current.text !== expected || !current.stale) return false;
-    fs.unlinkSync(lock);
-    return true;
+    fs.writeFileSync(fd, token);
   } finally {
     fs.closeSync(fd);
-    fs.unlinkSync(guard);
   }
+  return true;
 }
 
-function acquire(dir) {
-  fs.mkdirSync(dir, { recursive: true });
-  const lock = path.join(dir, LOCK);
+function withLock(lock, deadline, fn) {
   const token = `${process.pid}:${Date.now()}:${++sequence}\n`;
-  const deadline = Date.now() + TIMEOUT_MS;
+  const guard = lock + '.reap';
   for (;;) {
-    let fd;
-    try {
-      fd = fs.openSync(lock, 'wx', 0o600);
+    if (claim(lock, token)) {
       try {
-        fs.writeFileSync(fd, token, 'utf8');
+        // A reaper may already have seen the empty file before claim wrote the PID.
+        if (fs.existsSync(guard)) withLock(guard, deadline, () => {});
+        if (readLock(lock) === token) return fn(token);
       } finally {
-        fs.closeSync(fd);
+        if (readLock(lock) === token) fs.unlinkSync(lock);
       }
-      return () => {
-        // Another owner may replace a lock only after it was reaped. Do not remove
-        // that owner's lock when releasing an expired one.
-        try {
-          if (fs.readFileSync(lock, 'utf8') === token) fs.unlinkSync(lock);
-        } catch (e) {
-          if (e.code !== 'ENOENT') throw e;
-        }
-      };
-    } catch (e) {
-      if (fd !== undefined) {
-        try { fs.closeSync(fd); } catch {}
-        try { fs.unlinkSync(lock); } catch {}
+    } else {
+      const dead = abandoned(lock);
+      if (dead !== null) {
+        // A crashed reaper is another dead owner. Its own guard serializes cleanup.
+        withLock(guard, deadline, () => {
+          if (abandoned(lock) === dead) fs.unlinkSync(lock);
+        });
       }
-      if (e.code !== 'EEXIST') throw e;
     }
-    const current = lockState(lock, Date.now());
-    if (current?.stale) reap(lock, current.text);
     if (Date.now() >= deadline) throw new Error(`timed out waiting for ${lock}`);
     sleep(10);
   }
 }
 
-function withLedgerLock(dir, fn) {
-  const release = acquire(dir);
-  try {
-    return fn();
-  } finally {
-    release();
-  }
-}
-
-function atomicWrite(file, text) {
+function atomicWrite(file, text, beforePublish) {
   const temp = `${file}.tmp.${process.pid}.${Date.now()}.${++sequence}`;
   let fd;
   try {
@@ -127,6 +93,7 @@ function atomicWrite(file, text) {
     fs.writeFileSync(fd, text, 'utf8');
     fs.closeSync(fd);
     fd = undefined;
+    if (beforePublish) beforePublish();
     fs.renameSync(temp, file);
   } catch (e) {
     if (fd !== undefined) try { fs.closeSync(fd); } catch {}
@@ -137,7 +104,9 @@ function atomicWrite(file, text) {
 
 function updateLedger(file, update) {
   const dir = path.dirname(file);
-  return withLedgerLock(dir, () => {
+  fs.mkdirSync(dir, { recursive: true });
+  const lock = path.join(dir, LOCK);
+  withLock(lock, Date.now() + TIMEOUT_MS, token => {
     let existing = '';
     try {
       existing = fs.readFileSync(file, 'utf8');
@@ -145,7 +114,10 @@ function updateLedger(file, update) {
       if (e.code !== 'ENOENT') throw e;
     }
     const result = update(existing);
-    if (result !== null) atomicWrite(file, result);
+    if (result !== null) atomicWrite(file, result, () => {
+      // Older adapters can expire a live writer. Discard its stale snapshot.
+      if (readLock(lock) !== token) throw new Error(`lost ledger lock: ${lock}`);
+    });
   });
 }
 
