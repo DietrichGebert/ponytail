@@ -79,22 +79,23 @@ assert.equal(sessionStats(records.filter(r => !r.origin)), null);
 
 // CSV: the band's format, an older header replaced, a recorded session never imported twice.
 const row = csvRow('abcd1234-0000', 'shop', s);
-assert.ok(row.startsWith(`abcd1234-${s.startedMs},`) && row.endsWith(',import,claude-opus-5-5'));
+assert.ok(row.startsWith(`abcd1234-0000-${s.startedMs},`) && row.endsWith(',import,claude-opus-5-5'));
 const old = 'key,started,project,name\nabcd1234-1,2026-10-01 10:00,shop,Live\n';
 const merged = mergeRows(old, [row, csvRow('ffff0000-0000', 'shop', s)]);
 assert.equal(merged.added, 1);
 assert.equal(merged.text.split('\n')[0], CSV_HEADER);
-assert.equal(mergeRows('', [row], new Set(['abcd1234-'])).added, 0, 'a session in another project file is not imported again');
+assert.equal(mergeRows('', [row], new Set(['abcd1234'])).added, 0, 'a session in another project file is not imported again');
 
 // End to end: transcripts under CLAUDE_CONFIG_DIR, the ledger under XDG_CONFIG_HOME.
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'ponytail-import-'));
 const projects = path.join(temp, 'claude', 'projects', '-work-shop');
-fs.mkdirSync(path.join(projects, 'abcd1234-0000', 'subagents'), { recursive: true });
+const firstId = 'abcd1234-1111-4111-8111-111111111111';
+fs.mkdirSync(path.join(projects, firstId, 'subagents'), { recursive: true });
 const withCwd = r => ({ ...r, cwd: '/work/shop/.claude/worktrees/brave-otter' });
-fs.writeFileSync(path.join(projects, 'abcd1234-0000.jsonl'), records.map(withCwd).map(r => JSON.stringify(r)).join('\n') + '\n');
-fs.writeFileSync(path.join(projects, 'abcd1234-0000', 'subagents', 'agent-1.jsonl'), sub.map(r => JSON.stringify(r)).join('\n'));
-fs.mkdirSync(path.join(projects, 'abcd1234-0000', 'subagents', 'agent-unreadable.jsonl'));
-fs.writeFileSync(path.join(projects, 'abcd1234-0000', 'subagents', 'agent-z.jsonl'),
+fs.writeFileSync(path.join(projects, firstId + '.jsonl'), records.map(withCwd).map(r => JSON.stringify(r)).join('\n') + '\n');
+fs.writeFileSync(path.join(projects, firstId, 'subagents', 'agent-1.jsonl'), sub.map(r => JSON.stringify(r)).join('\n'));
+fs.mkdirSync(path.join(projects, firstId, 'subagents', 'agent-unreadable.jsonl'));
+fs.writeFileSync(path.join(projects, firstId, 'subagents', 'agent-z.jsonl'),
   JSON.stringify(reply('00:25', 's2', u(7000, 700))));
 fs.writeFileSync(path.join(projects, 'beef0000-1111.jsonl'), records.filter(r => !r.origin).map(withCwd).map(r => JSON.stringify(r)).join('\n'));
 const env = { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME };
@@ -102,7 +103,8 @@ process.env.CLAUDE_CONFIG_DIR = path.join(temp, 'claude');
 process.env.XDG_CONFIG_HOME = path.join(temp, 'config');
 try {
   assert.deepEqual(run(), { sessions: 1, added: 1 }, 'the typed session is imported, the automated one is not');
-  const csv = fs.readFileSync(path.join(temp, 'config', 'ponytail', 'band', 'shop.csv'), 'utf8');
+  const ledger = path.join(temp, 'config', 'ponytail', 'band', 'shop.csv');
+  const csv = fs.readFileSync(ledger, 'utf8');
   assert.equal(csv.split('\n')[0], CSV_HEADER, 'a desktop worktree counts for its repo');
   assert.ok(csv.includes(',shop,Fix the cart totals,'));
   const row = csv.split('\n')[1].split(',');
@@ -112,6 +114,16 @@ try {
   assert.equal(Number(row[CSV_HEADER.split(',').indexOf('cost_usd')]),
     Number((s.cost + replyCost('claude-opus-5-5', u(7000, 700))).toFixed(2)));
   assert.deepEqual(run(), { sessions: 1, added: 0 }, 'a second import adds nothing');
+
+  // A second UUID with the same prefix and start time is its own session.
+  const secondId = 'abcd1234-2222-4222-8222-222222222222';
+  fs.copyFileSync(path.join(projects, firstId + '.jsonl'), path.join(projects, secondId + '.jsonl'));
+  assert.deepEqual(run(), { sessions: 2, added: 1 });
+  const both = fs.readFileSync(ledger, 'utf8');
+  assert.ok(both.startsWith(csv));
+  assert.ok(both.includes(`\n${secondId}-${s.startedMs},`));
+  assert.deepEqual(run(), { sessions: 2, added: 0 });
+  assert.equal(fs.readFileSync(ledger, 'utf8'), both);
 
   // The live hook can finish in a worktree file just before the importer gets the directory lock.
   const liveDir = path.join(temp, 'live-first', 'ponytail', 'band');
@@ -124,7 +136,7 @@ try {
     return mkdtemp(...args);
   };
   try {
-    assert.deepEqual(run(), { sessions: 1, added: 0 }, 'the live worktree row wins the race with import');
+    assert.deepEqual(run(), { sessions: 2, added: 0 }, 'the old worktree prefix still suppresses ambiguous imports');
     assert.deepEqual(fs.readdirSync(liveDir).filter(name => name.endsWith('.csv')), ['brave-otter.csv']);
   } finally {
     fs.mkdtempSync = mkdtemp;

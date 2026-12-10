@@ -150,6 +150,7 @@ describe('metrics', () => {
     expect('refused' in sent).toBe(false)
     if (!('refused' in sent)) {
       expect(sent.init.headers.authorization).toBe('Bearer ptb_x')
+      expect(JSON.parse(sent.init.body).key).toBe('4c69e3db-' + Date.UTC(2026, 9, 15, 12, 0))
       expect(JSON.parse(sent.init.body).name).toBe('Fix the cart | totals, again')
     }
     expect(webhookRequest('http://board.example.com/tasks', 'ptb_x', true, row)).toEqual({ refused: 'webhook needs https' })
@@ -362,16 +363,17 @@ test('the Node helper path keeps the Windows drive or network share', () => {
   expect(ledgerWriterPath('file://server/share/My%20Plugins/band/register.tsx')).toBe('//server/share/My Plugins/band/ledger.js')
 })
 
-test('the locked ledger writer runs on Windows, where there is no mkdir', async ($, on) => {
+test('a resumed Windows session sends its old totals and both keys to the locked writer', async ($, on) => {
   mock.clock(on)
   mock.store(on)
   const env: Record<string, string> = { OS: 'Windows_NT', XDG_CONFIG_HOME: 'C:/Users/u/.config' }
   on('env.get', ($, e) => ({ value: env[e.name] }))
   on('session.repo', () => ({ value: { root: 'C:/repo/shop' } }) as never)
-  on('session.id', () => ({ value: 's1' }))
+  const session = 'abcd1234-1111-4111-8111-111111111111'
+  on('session.id', () => ({ value: session }))
   on('session.turns', () => ({ value: 1 }))
   on('session.usage', () => ({ value: { startedAt: 0, cost: { usd: 0.5 } } }) as never)
-  let ledger: { file: string; key: string; row: string } | undefined
+  let ledger: { file: string; key: string; legacyKey: string; row: string } | undefined
   on('process.run', ($, e) => {
     if (e.argv[0] === 'mkdir') return { deny: 'mkdir: not found' }
     if (e.argv[0] === 'node') {
@@ -381,7 +383,8 @@ test('the locked ledger writer runs on Windows, where there is no mkdir', async 
     }
     return { value: { exitCode: 1, stdout: '', stderr: '' } } as never
   })
-  on('fs.read', () => ({ deny: 'missing' }) as never)
+  const old = CSV_HEADER + '\nabcd1234-0,1970-01-01 00:00,shop,"Previous, task",0.40,1,1.5,120,20,,,,,,full,model\n'
+  on('fs.read', ($, e) => e.path.replace(/\\/g, '/').endsWith('/shop.csv') ? { value: old } : { deny: 'missing' } as never)
   on('fs.list', () => ({ value: [] }))
   const written: string[] = []
   on('fs.write', ($, e) => {
@@ -397,12 +400,16 @@ test('the locked ledger writer runs on Windows, where there is no mkdir', async 
   on('session.start', ($, e) => ({ cwd: e.cwd }))
   on('turn.complete', () => ({ text: '' }))
   await $.session.start({ cwd: 'C:/repo/shop', surface: null } as never)
-  await $.turn.complete({ answer: '', durationMs: 1000 } as never)
+  await $.turn.complete({ answer: '', durationMs: 6000, usage: { input_tokens: 10, output_tokens: 2, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } as never)
   expect(JSON.stringify(status)).not.toContain('could not write the task ledger')
   // Off Windows a C: path is relative, so the working dir comes in front of it: compare the end.
   expect(ledger?.file.endsWith('C:/Users/u/.config/ponytail/band/shop.csv')).toBe(true)
-  expect(ledger?.key).toBe('s1-0')
-  expect(ledger?.row.startsWith('s1-0,')).toBe(true)
+  expect(ledger?.key).toBe(session + '-0')
+  expect(ledger?.legacyKey).toBe('abcd1234-0')
+  const [values] = parseCsv(ledger!.row)
+  expect(values[0]).toBe(session + '-0')
+  expect(values[3]).toBe('Previous, task')
+  expect(values.slice(6, 9)).toEqual(['1.6', '132', '22'])
   expect(written.length).toBe(1)
   expect(written[0]?.endsWith('C:/Users/u/.config/ponytail/band/board.html')).toBe(true)
 })

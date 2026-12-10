@@ -9,7 +9,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const { StringDecoder } = require('string_decoder');
 const { getClaudeDir } = require('./ponytail-config');
-const { updateLedger } = require('./band/ledger');
+const { updateLedger, ledgerRows, rowKey } = require('./band/ledger');
 
 // The band's columns (CSV_HEADER in hooks/band/metrics.ts; a test keeps the two equal).
 const CSV_HEADER = 'key,started,project,name,cost_usd,turns,agent_minutes,tokens_total,tokens_output,reuse_pct,reused,new,callers_open,tests,level,model';
@@ -182,16 +182,28 @@ const stamp = t => { const d = new Date(t); return `${d.getFullYear()}-${two(d.g
 const field = v => { const s = v === null || v === undefined ? '' : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
 
 function csvRow(sessionId, project, s) {
-  return [`${sessionId.slice(0, 8)}-${s.startedMs}`, stamp(s.startedMs), project, s.name, s.cost === null ? '' : s.cost.toFixed(2), s.turns,
+  return [`${sessionId}-${s.startedMs}`, stamp(s.startedMs), project, s.name, s.cost === null ? '' : s.cost.toFixed(2), s.turns,
     (s.agentMs / 60000).toFixed(1), s.tokens, s.output, '', '', '', '', '', 'import', s.model].map(field).join(',');
 }
 
-// New rows go in after the ledger's own: a newer header replaces an older one, and a session
-// already recorded anywhere in the ledger (same session id prefix) is never imported twice.
-const sessionOf = row => row.slice(0, 9);
+// Deduplicate sessions across timestamps and projects. Old ledgers only know the first eight characters.
+function sessionOf(row) {
+  const key = rowKey(row);
+  return key.slice(0, key.lastIndexOf('-'));
+}
+
+const alreadyRecorded = (have, id) => have.has(id) || have.has(id.slice(0, 8));
+
 function mergeRows(existing, rows, have = new Set()) {
-  const kept = existing.split('\n').filter(l => l !== '' && !l.startsWith('key,'));
-  const added = rows.filter(r => !have.has(sessionOf(r)) && !kept.some(l => sessionOf(l) === sessionOf(r)));
+  const kept = ledgerRows(existing);
+  const recorded = new Set(have);
+  for (const row of kept) recorded.add(sessionOf(row));
+  const added = rows.filter(row => {
+    const id = sessionOf(row);
+    if (alreadyRecorded(recorded, id)) return false;
+    recorded.add(id);
+    return true;
+  });
   return { text: [CSV_HEADER, ...kept, ...added].join('\n') + '\n', added: added.length };
 }
 
@@ -260,9 +272,9 @@ function run() {
     const file = path.join(dir, `${project.replace(/[^\w.-]/g, '_')}.csv`);
     let inserted = 0;
     updateLedger(file, existing => {
-      const have = new Set(existing.split('\n').map(sessionOf));
+      const have = new Set(ledgerRows(existing).map(sessionOf));
       inserted = 0;
-      if (rows.every(row => have.has(sessionOf(row)))) return null;
+      if (rows.every(row => alreadyRecorded(have, sessionOf(row)))) return null;
       // A live worktree can record the session in a sibling project before we acquire the lock.
       for (const name of fs.readdirSync(dir)) {
         const sibling = path.join(dir, name);
@@ -275,9 +287,7 @@ function run() {
           if (e.code === 'ENOENT') continue;
           throw e;
         }
-        for (const line of text.split('\n')) {
-          if (line && !line.startsWith('key,')) have.add(sessionOf(line));
-        }
+        for (const row of ledgerRows(text)) have.add(sessionOf(row));
       }
       const merged = mergeRows(existing, rows, have);
       inserted = merged.added;

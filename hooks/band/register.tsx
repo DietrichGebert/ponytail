@@ -22,6 +22,7 @@ import {
   isCode,
   isSource,
   isTestCommand,
+  legacyTaskKey,
   mainModel,
   markdown,
   metricsSvg,
@@ -173,7 +174,7 @@ async function record($: EngineInterface, b: Band, options: Options) {
     const file = ledgerFile(dir, b.project)
     // The engine's fs has no exclusive create. The shared Node writer takes the same
     // lock as the other band adapters and replaces the ledger atomically.
-    const stdin = JSON.stringify({ file, header: CSV_HEADER, key: row.key, row: csvRow(row) })
+    const stdin = JSON.stringify({ file, header: CSV_HEADER, key: row.key, legacyKey: legacyTaskKey(row.key), row: csvRow(row) })
     const written = await $.process.run(['node', ledgerWriter], { stdin })
     if (written.exitCode !== 0) throw new Error(written.stderr || 'ledger writer failed')
     // The board is a plain file a refresh rereads, so it is rebuilt with every row.

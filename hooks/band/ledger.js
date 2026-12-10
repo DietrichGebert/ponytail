@@ -236,21 +236,44 @@ function updateLedger(file, update) {
   });
 }
 
-function upsertLedger(file, header, key, row) {
+// Keep each raw record intact. Quoted task names can span physical lines.
+function ledgerRows(csv) {
+  const rows = [];
+  let start = 0;
+  let quoted = false;
+  for (let i = 0; i <= csv.length; i++) {
+    const c = csv[i];
+    if (c === '"') quoted = !quoted;
+    if (i !== csv.length && (quoted || (c !== '\n' && c !== '\r'))) continue;
+    const row = csv.slice(start, i);
+    if (row && !row.startsWith('key,')) rows.push(row);
+    start = i + 1;
+  }
+  return rows;
+}
+
+function rowKey(row) {
+  if (row.startsWith('"')) return /^"((?:[^"]|"")*)"/.exec(row)?.[1].replace(/""/g, '"') ?? '';
+  return row.split(',', 1)[0];
+}
+
+function upsertLedger(file, header, key, row, legacyKey = key) {
   updateLedger(file, existing => {
-    const rows = existing.split('\n').filter(line => line !== '' && !line.startsWith('key,') && !line.startsWith(`${key},`));
-    return [header, ...rows, row].join('\n') + '\n';
+    const rows = ledgerRows(existing);
+    // An exact match owns its row even if an older task shares its prefix and timestamp.
+    const replace = legacyKey !== key && !rows.some(r => rowKey(r) === key) ? legacyKey : key;
+    return [header, ...rows.filter(r => rowKey(r) !== replace), row].join('\n') + '\n';
   });
 }
 
 if (require.main === module) {
   try {
     const input = JSON.parse(fs.readFileSync(0, 'utf8'));
-    upsertLedger(input.file, input.header, input.key, input.row);
+    upsertLedger(input.file, input.header, input.key, input.row, input.legacyKey);
   } catch (e) {
     process.stderr.write(`${e.message}\n`);
     process.exitCode = 1;
   }
 }
 
-module.exports = { atomicWrite, updateLedger, upsertLedger };
+module.exports = { atomicWrite, updateLedger, upsertLedger, ledgerRows, rowKey };
