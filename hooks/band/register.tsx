@@ -5,11 +5,15 @@ import { boardHtml, tasksFrom } from './board'
 import type { Band } from './types'
 import type { Col } from './metrics'
 import {
+  CSV_HEADER,
+  DEF_PATH_ENV,
+  DEF_PATHS,
   GREP_DEFS,
   NO_TOKENS,
   addTokens,
   addedLines,
   callsIn,
+  csvRow,
   defsIn,
   elapsed,
   fmtTokens,
@@ -18,6 +22,7 @@ import {
   isCode,
   isSource,
   isTestCommand,
+  legacyTaskKey,
   mainModel,
   markdown,
   metricsSvg,
@@ -32,7 +37,6 @@ import {
   testsLabel,
   TITLE_RECORD,
   totalTokens,
-  upsertCsv,
   webhookRequest,
 } from './metrics'
 
@@ -150,24 +154,43 @@ async function ledgerDir($: EngineInterface) {
 }
 
 const ledgerFile = (dir: string, project: string) => `${dir}/${project.replace(/[^\w.-]/g, '_')}.csv`
+export function ledgerWriterPath(moduleUrl: string) {
+  const { hostname, pathname } = new URL('./ledger.js', moduleUrl)
+  const file = decodeURIComponent(pathname)
+  return hostname ? `//${hostname}${file}` : file.replace(/^\/([A-Za-z]:)/, '$1')
+}
+const ledgerWriter = ledgerWriterPath(import.meta.url)
 
 // After every turn: the task's row in a CSV per project, and the same row to a webhook if one is set.
 async function record($: EngineInterface, b: Band, options: Options) {
   const startedAt = (await $.session.usage()).startedAt
   const row = snapshot(b, startedAt)
-  if (options.ledger !== false && b.project !== '') {
+  // Failed health probes can run every minute without ever reaching a model.
+  const hasUsage = b.spent !== 0 || totalTokens(b.tokens) !== 0
+  const saveLedger = hasUsage && options.ledger !== false && b.project !== ''
+  let boardWarning: string | undefined
+  if (saveLedger) {
     const dir = await ledgerDir($)
     const file = ledgerFile(dir, b.project)
-    const existing = await $.fs.read(file).catch(() => '')
-    // $.fs.write creates the directory: no mkdir, which Windows does not have.
-    await $.fs.write(file, upsertCsv(existing, row))
+    // The engine's fs has no exclusive create. The shared Node writer takes the same
+    // lock as the other band adapters and replaces the ledger atomically.
+    const stdin = JSON.stringify({ file, header: CSV_HEADER, key: row.key, legacyKey: legacyTaskKey(row.key), restoredKey: b.ledgerKey ?? null, row: csvRow(row) })
+    const written = await $.process.run(['node', ledgerWriter], { stdin })
+    if (written.exitCode !== 0) throw new Error(written.stderr || 'ledger writer failed')
+    if (b.ledgerKey !== row.key) await update($, band, current => current.session === b.session ? { ...current, ledgerKey: row.key } : current)
     // The board is a plain file a refresh rereads, so it is rebuilt with every row.
-    await writeBoard($, dir)
+    try {
+      await writeBoard($, dir)
+    } catch {
+      boardWarning = 'ponytail band: could not write the board'
+    }
   }
   const url = typeof options.webhookUrl === 'string' ? options.webhookUrl.trim() : ''
+  // Report this turn's result before sending. A late successful webhook must not clear a newer warning.
+  if (saveLedger || url !== '') await $.ui.status(boardWarning)
   if (url !== '') {
     const token = typeof options.webhookToken === 'string' ? options.webhookToken.trim() : ''
-    const request = webhookRequest(url, token, options.sendNames !== false, row)
+    const request = webhookRequest(url, token, options.sendNames === true, row)
     if ('refused' in request) {
       $.ui.status(`ponytail band: ${request.refused}`)
       return
@@ -175,15 +198,20 @@ async function record($: EngineInterface, b: Band, options: Options) {
     // Not awaited: a slow endpoint must never hold up the turn.
     void $.http
       .fetch(request.url, request.init)
-      .then(r => $.ui.status(r.ok ? undefined : `ponytail band: webhook answered ${r.status}`))
+      .then(r => {
+        if (!r.ok) return $.ui.status(`ponytail band: webhook answered ${r.status}`)
+      })
       .catch(() => $.ui.status('ponytail band: webhook unreachable'))
   }
 }
 
 // Builds board.html from every project's ledger.
 async function writeBoard($: EngineInterface, dir: string) {
-  const entries = await $.fs.list(dir).catch(() => [])
-  const texts = await Promise.all(entries.filter(f => f.kind === 'file' && f.name.endsWith('.csv')).map(f => $.fs.read(`${dir}/${f.name}`).catch(() => '')))
+  const entries = await $.fs.list(dir).catch(async error => {
+    if (await $.fs.exists(dir)) throw error
+    return [] // Opening the board before the first recorded session.
+  })
+  const texts = await Promise.all(entries.filter(f => f.kind === 'file' && f.name.endsWith('.csv')).map(f => $.fs.read(`${dir}/${f.name}`)))
   const file = `${dir}/board.html`
   await $.fs.write(file, boardHtml(texts.flatMap(tasksFrom), await $.clock.now()))
   return file
@@ -197,9 +225,23 @@ async function openBoard($: EngineInterface) {
   await $.process.run(windows ? ['cmd', '/c', 'start', '', file] : [mac ? 'open' : 'xdg-open', file])
 }
 
+async function taskToResume($: EngineInterface, file: string, key: string, claimLegacy: boolean) {
+  const legacyKey = legacyTaskKey(key)
+  const csv = await $.fs.read(file).catch(() => undefined)
+  // Ordinary reads stay in the engine. Only a possible legacy match needs a locked lookup.
+  if (csv !== undefined && (!claimLegacy || key === legacyKey || !csv.includes(legacyKey.replace(/"/g, '""')))) return csv
+  if (csv === undefined && !(await $.fs.exists(file))) return ''
+  const stdin = JSON.stringify({ read: true, file, key, legacyKey, claimLegacy })
+  const found = await $.process.run(['node', ledgerWriter], { stdin })
+  return found.exitCode === 0 ? found.stdout : ''
+}
+
 // Sets the band up for a session (level, project, task row, cost baseline); returns the definitions that exist now.
-async function start($: EngineInterface): Promise<Map<string, string>> {
-  const grep = await $.process.run(['git', 'grep', '--untracked', '-nE', GREP_DEFS]).catch(() => undefined)
+async function start($: EngineInterface, options: Options): Promise<Map<string, string>> {
+  const grep = await $.process.run(
+    ['git', 'grep', '-I', '--untracked', '-nE', GREP_DEFS, '--', ...DEF_PATHS],
+    { env: DEF_PATH_ENV },
+  ).catch(() => undefined)
   const level = await readLevel($)
   const details = (await $.store.get('details')) === true
   const repo = await $.session.repo().catch(() => null)
@@ -207,9 +249,10 @@ async function start($: EngineInterface): Promise<Map<string, string>> {
   const session = await $.session.id()
   // The cost so far is the baseline for the last turn's own cost.
   const usage = await $.session.usage().catch(() => undefined)
-  const csv = usage ? await $.fs.read(ledgerFile(await ledgerDir($), project)).catch(() => '') : ''
+  const file = ledgerFile(await ledgerDir($), project)
   const key = usage ? taskKey(session, usage.startedAt) : ''
-  await update($, band, b => resume({ ...EMPTY, ...b, level, details, project, session, cost: usage?.cost?.usd ?? b.cost }, csv, key))
+  const csv = usage ? await taskToResume($, file, key, options.ledger !== false).catch(() => '') : ''
+  await update($, band, b => resume({ ...EMPTY, ...b, ledgerKey: undefined, level, details, project, session, cost: usage?.cost?.usd ?? b.cost }, csv, key))
   return grep?.exitCode === 0 ? parseDefs(grep.stdout) : new Map()
 }
 
@@ -218,7 +261,7 @@ export const register: Register = (on, options) => {
   let known = new Map<string, string>()
 
   on('session.start', async ($, e, next) => {
-    known = await start($)
+    known = await start($, options)
     return next(e)
   }).catch(($, e, next) => next(e))
 
@@ -231,7 +274,7 @@ export const register: Register = (on, options) => {
   on('command.run', { command: ['clear', 'resume', 'branch'] }, async ($, e, next) => {
     const session = await $.session.id()
     const result = await next(e)
-    if ((await $.session.id()) !== session) known = await start($).catch(() => known)
+    if ((await $.session.id()) !== session) known = await start($, options).catch(() => known)
     return result
   }).catch(($, e, next) => next(e))
 
@@ -313,7 +356,7 @@ export const register: Register = (on, options) => {
     const stillRemoved: string[] = []
     const open: string[] = []
     for (const name of removed) {
-      const grep = await $.process.run(['git', 'grep', '--untracked', '-nw', '-e', name]).catch(() => undefined)
+      const grep = await $.process.run(['git', 'grep', '-I', '--untracked', '-nw', '-e', name]).catch(() => undefined)
       const rows = hits(grep?.stdout ?? '')
       if (rows.some(r => defsIn(r.file, r.text.trimStart()).includes(name))) continue
       const call = new RegExp(`(?<![\\w$])${name.replace(/\$/g, '\\$')}\\s*\\(`)
@@ -346,7 +389,7 @@ export const register: Register = (on, options) => {
         openCallers: open,
       }
     })
-    await record($, b, options).catch(() => $.ui.status('ponytail band: could not write the task ledger'))
+    await record($, b, options).catch(() => $.ui.status('ponytail band: could not write the task ledger. Reopen the session to retry.'))
 
     return next(e)
   }).catch(($, e, next) => next(e))

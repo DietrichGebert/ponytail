@@ -15,7 +15,7 @@
     "ledger": {
       "type": "boolean",
       "title": "Task board",
-      "description": "After every turn, write this task's row (cost, turns, agent time, tokens, reuse, tests) to ~/.config/ponytail/band/<project>.csv for the board.",
+      "description": "After each turn, update ~/.config/ponytail/band/<project>.csv for sessions that have used tokens or incurred a cost.",
       "default": true
     },
     "webhookUrl": {
@@ -33,8 +33,8 @@
     "sendNames": {
       "type": "boolean",
       "title": "Send task names",
-      "default": true,
-      "description": "Send each task's name (its name in the Claude Code sidebar, or its first prompt) to the webhook. Off: the board shows the task without a name."
+      "default": false,
+      "description": "Tasks appear without names on the webhook board by default. Turn this on to send the Claude Code sidebar title or the first line of the first prompt."
     }
   }
 }
