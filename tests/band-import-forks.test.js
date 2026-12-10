@@ -197,6 +197,31 @@ test('a resumed main turn preserves the earlier agent receipt for a later fork',
   assert.deepEqual(rows().map(r => r.agent_minutes), ['2.7', '3.6']);
 });
 
+test('a worker turn ending in an error keeps its time and contributes no billed reply', t => {
+  const { write, rows } = fixture(t);
+  const scope = { uuid: 'worker-error-prompt', ...prompt('01:00', 'Try again') };
+  const error = { type: 'assistant', timestamp: at('02:00'), message: { model: '<synthetic>', content: 'error' } };
+  const worker = [prompt('00:00', 'Work'), priced('00:10', 'agent', 11), scope, error];
+  const asMain = sessionStats(worker);
+  const asAgent = sessionStats(parent, worker);
+  assert.deepEqual([asMain.agentMs, asMain.turns, asMain.tokens], [70000, 2, 11]);
+  assert.deepEqual([asAgent.agentMs, asAgent.turns, asAgent.tokens], [80000, 1, 2231]);
+  const anonymous = [prompt('01:00', 'Try again'), error];
+  assert.equal(sessionStats(parent, [anonymous, anonymous]).agentMs, 130000, 'independent anonymous agents can fail together');
+  const source = write('aaaa', parent);
+  write('aaaa/subagents/agent-worker', worker);
+  run();
+  fs.unlinkSync(source);
+  write('bbbb', child);
+  write('bbbb/subagents/agent-copy', worker);
+  run();
+  assert.deepEqual(rows().map(r => [r.agent_minutes, +r.turns, +r.tokens_total]), [['1.3', 1, 2231], ['0.2', 1, 1110]]);
+  write('cccc', parent);
+  write('cccc/subagents/agent-own', [{ ...scope, uuid: 'separate-failure' }, error]);
+  run();
+  assert.deepEqual(rows().slice(-1).map(r => [r.agent_minutes, +r.turns, +r.tokens_total]), [['1.0', 0, 0]]);
+});
+
 test('parent and fork keep three replies, two turns and their own work', t => {
   const { write, rows, csv } = fixture(t);
   write('aaaa-parent', parent);
