@@ -60,6 +60,16 @@ const early = sessionStats([records[1], { type: 'cost-state', sessionId: 'abcd12
 assert.ok(Math.abs(early.cost - est) < 1e-9, 'a total written before later replies is not final');
 assert.equal(sessionStats([...records, { type: 'custom-title', customTitle: 'Cart totals' }]).name, 'Cart totals', 'the sidebar name wins');
 
+// Two copies of the same reply can carry complementary billing details.
+const splitUsage = { ...u(10, 5), cache_creation_input_tokens: 100, cache_creation: { ephemeral_1h_input_tokens: 100 } };
+const searchUsage = { ...u(10, 5), cache_creation_input_tokens: 100, server_tool_use: { web_search_requests: 3 } };
+for (const [main, copy] of [[splitUsage, searchUsage], [searchUsage, splitUsage]]) {
+  const stats = sessionStats([prompt('00:00', 'Search'), reply('00:10', 'one', main)], [reply('00:10', 'one', copy)]);
+  assert.equal(stats.tokens, 115);
+  assert.equal(stats.output, 5);
+  assert.equal(stats.cost, replyCost('claude-opus-5-5', { ...splitUsage, server_tool_use: searchUsage.server_tool_use }));
+}
+
 // A session reopened a day later with a slash command: a new turn, and the day between is not work.
 const later = sessionStats([...records,
   { type: 'user', timestamp: '2026-10-02T10:00:00Z', message: { content: '<command-name>/ponytail</command-name>' } },
@@ -100,7 +110,9 @@ const treeAgents = path.join(worktree, firstId, 'subagents');
 fs.mkdirSync(treeAgents, { recursive: true });
 const jsonl = rows => rows.map(r => JSON.stringify(r)).join('\n') + '\n';
 fs.writeFileSync(path.join(projects, firstId + '.jsonl'), jsonl(records.map(withCwd)));
-fs.writeFileSync(path.join(worktree, firstId + '.jsonl'), jsonl([{ ...tool('00:20'), cwd: '/work/shop/.claude/worktrees/brave-otter' }, records[2], reply('00:25', 'tree-main', u(10, 1))]));
+const treeCwd = '/work/shop/.claude/worktrees/brave-otter';
+const largeResult = { ...tool('00:20'), toolResult: 'x'.repeat(70000), cwd: treeCwd };
+fs.writeFileSync(path.join(worktree, firstId + '.jsonl'), jsonl([largeResult, records[2], reply('00:25', 'tree-main', u(10, 1))]));
 fs.mkdirSync(path.join(projectAgents, 'agent-unreadable.jsonl'));
 fs.writeFileSync(path.join(projectAgents, 'agent-shared.jsonl'), jsonl([reply('00:15', 's1', u(500, 1), 'claude-haiku-5-5'), reply('00:20', 'project-only', u(20, 2))]));
 fs.writeFileSync(path.join(treeAgents, 'agent-shared.jsonl'), jsonl([sub[0], reply('00:25', 'tree-only', u(30, 3))]));
@@ -127,11 +139,17 @@ try {
 
   // A second UUID with the same prefix and start time is its own session.
   const secondId = 'abcd1234-2222-4222-8222-222222222222';
-  fs.copyFileSync(path.join(projects, firstId + '.jsonl'), path.join(projects, secondId + '.jsonl'));
+  fs.writeFileSync(path.join(worktree, secondId + '.jsonl'), jsonl(records.map(r => ({ ...r, cwd: treeCwd }))));
+  fs.writeFileSync(path.join(projects, secondId + '.jsonl'), jsonl([withCwd(records[1]), records[2],
+    { type: 'cost-state', sessionId: secondId, totalCostUSD: 1.5 }]));
+
   assert.deepEqual(run(), { sessions: 2, added: 1 });
   const both = fs.readFileSync(ledger, 'utf8');
   assert.ok(both.startsWith(csv));
-  assert.ok(both.includes(`\n${secondId}-${s.startedMs},`));
+  const secondRow = both.slice(csv.length).trimEnd().split(',');
+  assert.equal(secondRow[0], `${secondId}-${s.startedMs}`);
+  assert.equal(secondRow[2], 'shop', 'a desktop worktree is filed under its project');
+  assert.equal(Number(secondRow[4]), 1.5, 'the shorter copy can have the only final cost');
   assert.deepEqual(run(), { sessions: 2, added: 0 });
   assert.equal(fs.readFileSync(ledger, 'utf8'), both);
 

@@ -81,9 +81,16 @@ function slim(r) {
 }
 
 // A JSONL file line by line, so no transcript is too big to read (one string stops at 512 MB).
-function readRecords(file) {
+function readRecords(file, source) {
   const out = [];
-  const take = l => { if (l.startsWith('{')) try { out.push(slim(JSON.parse(l))); } catch (e) {} };
+  const take = line => {
+    if (!line.startsWith('{')) return;
+    try {
+      const record = JSON.parse(line);
+      if (source && !source.cwd && typeof record.cwd === 'string') source.cwd = record.cwd;
+      out.push(slim(record));
+    } catch (e) {}
+  };
   const fd = fs.openSync(file, 'r');
   const buf = Buffer.alloc(1 << 20);
   const dec = new StringDecoder('utf8');
@@ -104,18 +111,47 @@ function readRecords(file) {
 const reply = r => r.type === 'assistant' && r.message && r.message.model && r.message.model !== '<synthetic>';
 const tokenCount = u => (u.input_tokens || 0) + (u.output_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
 
-// Project and worktree copies can have different replies, even in files of equal length.
+// Keep one token snapshot per reply. Billing details can appear in either copy independently.
+function combineUsage(a, b) {
+  const [best, other] = tokenCount(b) > tokenCount(a) ? [b, a] : [a, b];
+  const usage = { ...best };
+  if (other.speed === 'fast') usage.speed = 'fast';
+  if ((other.server_tool_use?.web_search_requests || 0) > (usage.server_tool_use?.web_search_requests || 0)) {
+    usage.server_tool_use = other.server_tool_use;
+  }
+  const split = c => (c?.ephemeral_5m_input_tokens || 0) + (c?.ephemeral_1h_input_tokens || 0);
+  const old = usage.cache_creation, extra = other.cache_creation;
+  // A partial split from an earlier snapshot must not replace the full cache-write count.
+  if (extra && split(extra) >= (usage.cache_creation_input_tokens || 0)
+    && (!old || split(extra) > split(old)
+      || (split(extra) === split(old) && (extra.ephemeral_1h_input_tokens || 0) > (old.ephemeral_1h_input_tokens || 0)))) {
+    usage.cache_creation = extra;
+  }
+  return usage;
+}
+
 function collectUsage(messages, records) {
   for (const r of records) {
     if (!reply(r)) continue;
     const { id, model, usage } = r.message;
     if (!id || !usage) continue;
     const prior = messages.get(id);
-    if (!prior || tokenCount(usage) > tokenCount(prior.usage)) messages.set(id, { model, usage });
+    messages.set(id, { model, usage: prior ? combineUsage(prior.usage, usage) : usage });
   }
 }
 
-function sessionInfo(records, sessionId) {
+function finalCost(records, sessionId) {
+  for (let i = records.length - 1; i >= 0; i--) {
+    const r = records[i];
+    if (r.type === 'assistant') break;
+    if (r.type === 'cost-state' && (!sessionId || r.sessionId === sessionId)) {
+      return Number.isFinite(r.totalCostUSD) ? r.totalCostUSD : null;
+    }
+  }
+  return null;
+}
+
+function sessionInfo(records) {
   const prompts = records.filter(human);
   if (prompts.length === 0) return null;
   const replies = {};
@@ -145,9 +181,6 @@ function sessionInfo(records, sessionId) {
   }
   if (turns === 0) return null;
 
-  const last = (a, f) => { for (let i = a.length - 1; i >= 0; i--) if (f(a[i])) return i; return -1; };
-  const costAt = last(records, r => r.type === 'cost-state' && (!sessionId || r.sessionId === sessionId));
-  const own = costAt >= 0 && last(records, r => r.type === 'assistant') < costAt ? records[costAt].totalCostUSD : null;
   const titled = records.filter(r => r.type === 'custom-title' && typeof r.customTitle === 'string' && r.customTitle.trim());
   const first = prompts.map(promptText).find(t => t && !t.startsWith('<') && !t.startsWith('/')) || '';
   const started = records.map(ms).find(Number.isFinite);
@@ -155,13 +188,12 @@ function sessionInfo(records, sessionId) {
     startedMs: started,
     name: (titled.length ? titled[titled.length - 1].customTitle.trim() : first.split('\n')[0]).slice(0, 60),
     model: models.sort((a, b) => replies[b] - replies[a])[0],
-    own,
     turns,
     agentMs,
   };
 }
 
-function withUsage(info, messages) {
+function withUsage(info, messages, own) {
   let tokens = 0;
   let output = 0;
   let estimate = 0;
@@ -175,17 +207,17 @@ function withUsage(info, messages) {
   // process run (a reopened session can say $0), the estimate misses side calls the transcript
   // does not log (titles, compaction, internal Haiku). So the larger one wins.
   // shortcut: without an own total the estimate runs 0-15% low in real sessions; nothing better is logged.
-  const known = [info.own, estimate].filter(v => typeof v === 'number' && Number.isFinite(v) && v > 0);
-  return { ...info, tokens, output, estimate, cost: known.length ? Math.max(...known) : null };
+  const known = [own, estimate].filter(v => typeof v === 'number' && Number.isFinite(v) && v > 0);
+  return { ...info, tokens, output, own, estimate, cost: known.length ? Math.max(...known) : null };
 }
 
 function sessionStats(records, subagentRecords = [], sessionId = '') {
-  const info = sessionInfo(records, sessionId);
+  const info = sessionInfo(records);
   if (!info) return null;
   const messages = new Map();
   collectUsage(messages, records);
   collectUsage(messages, subagentRecords);
-  return withUsage(info, messages);
+  return withUsage(info, messages, finalCost(records, sessionId));
 }
 
 // Same stamp and quoting as the band (hooks/band/metrics.ts), so the board reads both alike.
@@ -219,6 +251,7 @@ function mergeRows(existing, rows, have = new Set()) {
 }
 
 const TEMP = [os.tmpdir(), '/tmp/', '/private/tmp/', '/var/folders/', '/private/var/folders/'];
+const temporary = cwd => typeof cwd === 'string' && (TEMP.some(t => cwd.startsWith(t)) || cwd === '/tmp');
 // A worktree counts for its main repo: the desktop app's <repo>/.claude/worktrees/<name> even
 // after it is gone, and any git worktree through its common .git dir.
 function projectOf(cwd, cache) {
@@ -249,13 +282,19 @@ function run() {
     try { files = fs.readdirSync(path.join(root, dir)).filter(f => f.endsWith('.jsonl')); } catch (e) { continue; }
     for (const file of files) {
       const p = path.join(root, dir, file);
-      // The working dir sits in the first records; scratch and temp dirs are never real projects.
       let head = '';
-      try { const fd = fs.openSync(p, 'r'); const b = Buffer.alloc(65536); head = b.toString('utf8', 0, fs.readSync(fd, b, 0, b.length, 0)); fs.closeSync(fd); } catch (e) { continue; }
-      const m = /"cwd":"((?:[^"\\]|\\.)*)"/.exec(head);
-      if (!m) continue;
-      const cwd = JSON.parse(`"${m[1]}"`);
-      if (TEMP.some(t => cwd.startsWith(t)) || cwd === '/tmp') continue;
+      let fd;
+      try {
+        fd = fs.openSync(p, 'r');
+        const buf = Buffer.alloc(65536);
+        head = buf.toString('utf8', 0, fs.readSync(fd, buf, 0, buf.length, 0));
+      } catch (e) { continue; } finally { if (fd !== undefined) fs.closeSync(fd); }
+      let cwd;
+      try {
+        const first = JSON.parse(head.split('\n', 1)[0]);
+        if (typeof first.cwd === 'string') cwd = first.cwd;
+      } catch (e) {}
+      if (temporary(cwd)) continue;
       const id = file.slice(0, -'.jsonl'.length);
       // A partial worktree copy may only have tool results. Check eligibility for the whole session.
       const mayBeHuman = !head.includes('"type":"user"') || /"turnOrigin":"human"|"origin":\{"kind":"human"/.test(head);
@@ -265,17 +304,21 @@ function run() {
   }
   let sessions = 0;
   for (const [id, copies] of sources) {
-    if (!copies.some(copy => copy.mayBeHuman)) continue;
+    if (copies.length === 1 && !copies[0].mayBeHuman) continue;
     let info;
     let longest = 0;
+    let own = null;
     let cwd;
     const messages = new Map();
     for (const copy of copies) {
       let records;
-      try { records = readRecords(copy.p); } catch (e) { records = []; }
+      try { records = readRecords(copy.p, copy); } catch (e) { records = []; }
+      if (temporary(copy.cwd)) continue;
+      const cost = finalCost(records, id);
+      if (cost !== null && (own === null || cost > own)) own = cost;
       collectUsage(messages, records);
-      if (records.length > longest) {
-        const candidate = sessionInfo(records, id);
+      if (copy.cwd && records.length > longest) {
+        const candidate = sessionInfo(records);
         if (candidate && Number.isFinite(candidate.startedMs)) {
           info = candidate;
           longest = records.length;
@@ -291,7 +334,7 @@ function run() {
       }
     }
     if (!info) continue;
-    const stats = withUsage(info, messages);
+    const stats = withUsage(info, messages, own);
     sessions++;
     const project = projectOf(cwd, roots);
     if (!byProject.has(project)) byProject.set(project, []);
