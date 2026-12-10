@@ -3,7 +3,7 @@
 // via PowerShell, so the shared `command` field must be cross-platform (plain
 // `node`, no bash-only syntax). commandWindows is not part of the supported
 // hooks schema on the Claude.ai plugin marketplace validator, so it is omitted
-// — plain `node -e '...'` works everywhere without relying on shell-specific
+// because the shared launcher reads the root without relying on shell-specific
 // variable syntax (see #824: the command text used to embed a
 // ${CLAUDE_PLUGIN_ROOT} placeholder that the *host* substitutes textually
 // before the shell parses the command, which is unsafe if the substituted
@@ -18,7 +18,7 @@ const assert = require('node:assert/strict');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawn, execFileSync } = require('child_process');
+const { spawn, execFileSync, execSync } = require('child_process');
 
 const root = path.join(__dirname, '..');
 const HOOKS_JSON = 'hooks/claude-codex-hooks.json';
@@ -54,7 +54,7 @@ function copilotCommands() {
 
 // commandWindows is not part of the supported hooks schema on the Claude.ai
 // plugin marketplace validator (#593). Since the shared `command` field
-// already runs cross-platform (plain `node -e '...'`, no shell-specific
+// already runs cross-platform (plain Node, no shell-specific
 // syntax, and VS Code Copilot ignores commandWindows and runs `command`
 // through PowerShell on Windows anyway), it is omitted.
 test('hooks.json omits commandWindows for marketplace validation (#593)', () => {
@@ -165,45 +165,49 @@ test('copilot-hooks.json commands contain no plugin-root placeholder', () => {
   }
 });
 
-function copilotPowershellCommands() {
-  const config = JSON.parse(fs.readFileSync(path.join(root, COPILOT_HOOKS_JSON), 'utf8'));
-  return Object.values(config.hooks)
-    .flat()
-    .map((entry) => entry.powershell)
-    .filter(Boolean);
-}
-
-// #1452: Windows PowerShell 5.1 strips unescaped double quotes when passing
-// arguments to native commands (including `powershell -NoProfile -Command`
-// and `node -e`). Single quotes with template literals avoid `"` altogether
-// so the command survives PowerShell 5.1 and POSIX sh unchanged.
-test('PowerShell-executed hook commands avoid double quotes (#1452)', () => {
-  const sharedCommands = commandHooks().map((h) => h.command).filter(Boolean);
-  const psCommands = [...sharedCommands, ...copilotPowershellCommands()];
-  assert.ok(psCommands.length > 0, 'expected at least one PowerShell-executed hook command');
-
-  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'ponytail-ps-quotes-'));
+// When PowerShell 5.1 forwards a command string it can drop its double quotes.
+// The apostrophes inside /*'*/ keep the JavaScript together on that second parse.
+// When cmd.exe keeps the apostrophes, Node ignores them inside the comments.
+test('configured launchers deliver the event to the expected hook (#1452)', () => {
+  const plugin = fs.mkdtempSync(path.join(os.tmpdir(), 'ponytail hook '));
+  const scripts = path.join(plugin, 'hooks');
+  const shared = JSON.parse(fs.readFileSync(path.join(root, HOOKS_JSON), 'utf8')).hooks;
+  const copilot = JSON.parse(fs.readFileSync(path.join(root, COPILOT_HOOKS_JSON), 'utf8')).hooks;
+  const windows = process.platform === 'win32';
+  const env = { ...process.env, CLAUDE_PLUGIN_ROOT: plugin, PLUGIN_ROOT: plugin };
+  const events = [
+    ['SessionStart', 'ponytail-activate.js', copilot.sessionStart[0]],
+    ['SubagentStart', 'ponytail-subagent.js'],
+    ['UserPromptSubmit', 'ponytail-mode-tracker.js', copilot.userPromptSubmitted[0]],
+  ];
   try {
-    const env = {
-      ...process.env,
-      HOME: home,
-      USERPROFILE: home,
-      CLAUDE_PLUGIN_ROOT: root,
-      PLUGIN_ROOT: root,
-      PONYTAIL_MAP: '0',
-    };
-    for (const cmd of psCommands) {
-      assert.equal(cmd.includes('"'), false, `PowerShell 5.1 strips double quotes in: ${cmd}`);
-      const match = cmd.match(/\bnode\s+-e\s+'([^']+)'/);
-      assert.ok(match, `expected single-quoted node -e script in: ${cmd}`);
-      assert.doesNotMatch(match[1], /\s/, `avoid whitespace inside node -e script so PS 5.1 needs no re-quoting: ${cmd}`);
-      execFileSync(process.execPath, ['-e', match[1]], { env, input: '{}', stdio: 'pipe' });
-      if (process.platform === 'win32') {
-        execFileSync('powershell', ['-NoProfile', '-Command', cmd], { env, input: '{}', stdio: 'pipe' });
+    fs.mkdirSync(scripts);
+    for (const [, file] of events) {
+      fs.writeFileSync(path.join(scripts, file), [
+        "const input = JSON.parse(require('fs').readFileSync(0, 'utf8').trim());",
+        "console.log(require('path').basename(__filename), input.hook_event_name);",
+      ].join('\n'));
+    }
+    for (const [event, file, copilotHook] of events) {
+      const expected = file + ' ' + event;
+      const options = { env, input: JSON.stringify({ hook_event_name: event }), encoding: 'utf8', timeout: 15000 };
+      const command = shared[event][0].hooks[0].command;
+      // Node's default shell on Windows is cmd.exe. It can exit 0 for a no-op.
+      assert.equal(execSync(command, options).trim(), expected, command);
+      if (!windows) {
+        if (copilotHook) assert.equal(execSync(copilotHook.bash, options).trim(), expected, copilotHook.bash);
+        continue;
+      }
+      const psArgs = ['-NoProfile', '-NonInteractive', '-Command'];
+      for (const psCommand of copilotHook ? [command, copilotHook.powershell] : [command]) {
+        assert.equal(execFileSync('powershell.exe', [...psArgs, psCommand], options).trim(), expected, psCommand);
+        const nested = '[Console]::In.ReadToEnd() | powershell.exe -NoProfile -Command $env:PONYTAIL_TEST_COMMAND; exit $LASTEXITCODE';
+        const nestedOptions = { ...options, env: { ...env, PONYTAIL_TEST_COMMAND: psCommand } };
+        assert.equal(execFileSync('powershell.exe', [...psArgs, nested], nestedOptions).trim(), expected, psCommand);
       }
     }
   } finally {
-    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(plugin, { recursive: true, force: true });
   }
 });
 
