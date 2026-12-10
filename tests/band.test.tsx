@@ -499,18 +499,31 @@ async function ledgerTurn(engine: Engine, on: On, opts: { usd: number; tokens?: 
   return { written, status, get localRow() { return localRow } }
 }
 
-test('the live band shows 310 seconds, 44 tokens and one main turn after a subagent finishes', async ($, on) => {
-  const ledger = await ledgerTurn($, on, { usd: 0, tokens: 22, durationMs: 10_000 })
-  await $.turn.complete({ answer: '', agentId: 'worker', durationMs: 300_000, usage: {
-    input_tokens: 20, output_tokens: 2, cache_read_input_tokens: 0, cache_creation_input_tokens: 0,
-  } } as never)
-  const [task] = tasksFrom(CSV_HEADER + '\n' + ledger.localRow)
-  expect([task?.agentMinutes, task?.tokens, task?.turns]).toEqual([5.2, 44, 1])
-  const ui = await $.ui.mount({ plugin: 'ponytail', surface: 'terminal', ...BAND })
-  await ui.press({ key: 'details' })
-  for (const text of [/^5m 10s$/, /^44$/, /^1 turn$/]) expect(await ui.find({ type: 'Text', text })).toBeDefined()
-  await ui.unmount()
-})
+for (const enabled of [true, false]) {
+  const options = { ledger: enabled, webhookUrl: 'https://board.example.test/tasks' }
+  test(`the live band shows 310 seconds, 44 tokens and one main turn (ledger: ${enabled})`, { options }, async ($, on) => {
+    const sent: { key: string; agentMs: number; turns: number; tokens: Band['tokens'] }[] = []
+    on('http.fetch', ($, e) => {
+      sent.push(JSON.parse(e.init!.body as string))
+      return { value: { ok: true, status: 200, headers: {}, body: '' } } as never
+    })
+    const ledger = await ledgerTurn($, on, { usd: 0, tokens: 22, durationMs: 10_000 })
+    await $.turn.complete({ answer: '', agentId: 'worker', durationMs: 300_000, usage: {
+      input_tokens: 20, output_tokens: 2, cache_read_input_tokens: 0, cache_creation_input_tokens: 0,
+    } } as never)
+    expect(sent.map(row => [row.key, row.agentMs, totalTokens(row.tokens), row.turns])).toEqual([
+      ['s1-0', 10000, 22, 1], ['s1-0', 310000, 44, 1],
+    ])
+    if (enabled) {
+      const [task] = tasksFrom(CSV_HEADER + '\n' + ledger.localRow)
+      expect([task?.agentMinutes, task?.tokens, task?.turns]).toEqual([5.2, 44, 1])
+    } else expect(ledger.written).toEqual([])
+    const ui = await $.ui.mount({ plugin: 'ponytail', surface: 'terminal', ...BAND })
+    await ui.press({ key: 'details' })
+    for (const text of [/^5m 10s$/, /^44$/, /^1 turn$/]) expect(await ui.find({ type: 'Text', text })).toBeDefined()
+    await ui.unmount()
+  })
+}
 
 test('a session that used no tokens and cost nothing writes no ledger row or board', async ($, on) => {
   const { written, status } = await ledgerTurn($, on, { usd: 0 })

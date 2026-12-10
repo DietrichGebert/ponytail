@@ -352,8 +352,8 @@ export const register: Register = (on, options) => {
           tokens: used ? addTokens(b.tokens ?? NO_TOKENS, used) : (b.tokens ?? NO_TOKENS),
           busyMs: (b.busyMs ?? 0) + durationMs,
         }))
-        if (b.turns > 0 && options.ledger !== false) {
-          await save(() => record($, b.session, { ...options, webhookUrl: '' }))
+        if (b.turns > 0 && (options.ledger !== false || options.webhookUrl)) {
+          await save(() => record($, b.session, options))
             .catch(() => $.ui.status('ponytail band: could not write the task ledger. Reopen the session to retry.'))
         }
       }

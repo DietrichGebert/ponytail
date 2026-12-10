@@ -84,6 +84,37 @@ test('the owner gets a tool result only present in the fork and synthetic time c
   assert.deepEqual(rows().map(r => [r.agent_minutes, +r.turns]), [['5.2', 1], ['0.2', 1]]);
 });
 
+for (const incremental of [false, true]) {
+  test(`an agent's partial fork fills only missing seconds (incremental: ${incremental})`, t => {
+    const { write, rows, csv } = fixture(t);
+    const started = prompt('00:06', 'Investigate');
+    const first = priced('01:40', 'worker-1', 11), last = priced('05:06', 'worker-2', 11);
+    write('aaaa', parent);
+    write('aaaa/subagents/agent-worker', incremental ? [started, first] : [started, first, last]);
+    if (incremental) run();
+    const saved = incremental && csv();
+    write('bbbb', child);
+    const tail = { type: 'user', timestamp: at('05:06'), message: { content: [{ type: 'tool_result' }] } };
+    write('bbbb/subagents/agent-copy', incremental ? [started, first, tail] : [started, last]);
+    run();
+    assert.deepEqual(rows().map(r => r.agent_minutes), incremental ? ['1.7', '3.6'] : ['5.2', '0.2']);
+    if (incremental) assert.ok(csv().startsWith(saved));
+    assert.equal(run().added, 0);
+  });
+}
+
+test('a later fork cannot charge the middle of an interval already saved under another reply', t => {
+  const { write, rows } = fixture(t);
+  const started = prompt('00:06', 'Work'), last = priced('05:06', 'last', 11);
+  write('aaaa', parent);
+  write('aaaa/subagents/agent-worker', [started, last]);
+  run();
+  write('bbbb', child);
+  write('bbbb/subagents/agent-worker', [started, priced('01:40', 'middle', 11), last]);
+  run();
+  assert.deepEqual(rows().map(r => r.agent_minutes), ['5.2', '0.2']);
+});
+
 test('parent and fork keep three replies, two turns and their own work', t => {
   const { write, rows, csv } = fixture(t);
   write('aaaa-parent', parent);
