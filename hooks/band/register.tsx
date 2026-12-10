@@ -174,9 +174,10 @@ async function record($: EngineInterface, b: Band, options: Options) {
     const file = ledgerFile(dir, b.project)
     // The engine's fs has no exclusive create. The shared Node writer takes the same
     // lock as the other band adapters and replaces the ledger atomically.
-    const stdin = JSON.stringify({ file, header: CSV_HEADER, key: row.key, legacyKey: legacyTaskKey(row.key), row: csvRow(row) })
+    const stdin = JSON.stringify({ file, header: CSV_HEADER, key: row.key, legacyKey: legacyTaskKey(row.key), restoredKey: b.ledgerKey ?? null, row: csvRow(row) })
     const written = await $.process.run(['node', ledgerWriter], { stdin })
     if (written.exitCode !== 0) throw new Error(written.stderr || 'ledger writer failed')
+    if (b.ledgerKey !== row.key) await update($, band, current => current.session === b.session ? { ...current, ledgerKey: row.key } : current)
     // The board is a plain file a refresh rereads, so it is rebuilt with every row.
     try {
       await writeBoard($, dir)
@@ -237,9 +238,15 @@ async function start($: EngineInterface): Promise<Map<string, string>> {
   const session = await $.session.id()
   // The cost so far is the baseline for the last turn's own cost.
   const usage = await $.session.usage().catch(() => undefined)
-  const csv = usage ? await $.fs.read(ledgerFile(await ledgerDir($), project)).catch(() => '') : ''
+  const file = ledgerFile(await ledgerDir($), project)
   const key = usage ? taskKey(session, usage.startedAt) : ''
-  await update($, band, b => resume({ ...EMPTY, ...b, level, details, project, session, cost: usage?.cost?.usd ?? b.cost }, csv, key))
+  const csv = usage ? await $.fs.read(file).catch(async () => {
+    if (!(await $.fs.exists(file))) return ''
+    const stdin = JSON.stringify({ read: true, file, key, legacyKey: legacyTaskKey(key) })
+    const found = await $.process.run(['node', ledgerWriter], { stdin })
+    return found.exitCode === 0 ? found.stdout : ''
+  }).catch(() => '') : ''
+  await update($, band, b => resume({ ...EMPTY, ...b, ledgerKey: undefined, level, details, project, session, cost: usage?.cost?.usd ?? b.cost }, csv, key))
   return grep?.exitCode === 0 ? parseDefs(grep.stdout) : new Map()
 }
 
@@ -376,7 +383,7 @@ export const register: Register = (on, options) => {
         openCallers: open,
       }
     })
-    await record($, b, options).catch(() => $.ui.status('ponytail band: could not write the task ledger'))
+    await record($, b, options).catch(() => $.ui.status('ponytail band: could not write the task ledger. Reopen the session to retry.'))
 
     return next(e)
   }).catch(($, e, next) => next(e))

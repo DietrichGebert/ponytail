@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { spawn, execFileSync } = require('node:child_process');
 const test = require('node:test');
 
 const { atomicWrite, updateLedger, upsertLedger } = require('../hooks/band/ledger');
@@ -59,17 +59,22 @@ test('a resumed legacy row migrates once and colliding full IDs keep separate ro
   const legacyKey = 'abcd1234-7';
   const first = 'abcd1234-1111-4111-8111-111111111111-7';
   const second = 'abcd1234-2222-4222-8222-222222222222-7';
-  const old = `${legacyKey},"previous\nname"`;
+  const old = `${legacyKey},previous\rname`;
   const other = 'abcd1234-8,"other task\nwith a second line"';
   fs.writeFileSync(file, [HEADER, old, other, ''].join('\n'));
-  const save = (key, name) => runWriter({ file, header: HEADER, key, legacyKey, row: `${key},${name}` });
-  await save(first, '"previous\nname"');
+  const save = (key, name, restoredKey = null) => runWriter({ file, header: HEADER, key, legacyKey, restoredKey, row: `${key},${name}` });
+  const before = fs.readFileSync(file, 'utf8');
+  await assert.rejects(save(first, 'new turn only'), /reopen the session/);
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+  const restored = execFileSync(process.execPath, [helper], { input: JSON.stringify({ read: true, file, key: first, legacyKey }), encoding: 'utf8' });
+  assert.equal(restored, HEADER + '\n' + old);
+  await save(first, '"previous\rname"', legacyKey);
   await save(second, 'second');
-  assert.equal(fs.readFileSync(file, 'utf8'), [HEADER, other, `${first},"previous\nname"`, `${second},second`, ''].join('\n'));
+  assert.equal(fs.readFileSync(file, 'utf8'), [HEADER, other, `${first},"previous\rname"`, `${second},second`, ''].join('\n'));
 
   // If both formats exist, a full-ID update must leave the ambiguous short row alone.
   fs.appendFileSync(file, old + '\n');
-  await save(first, 'updated');
+  await save(first, 'updated', first);
   assert.equal(fs.readFileSync(file, 'utf8'), [HEADER, other, `${second},second`, old, `${first},updated`, ''].join('\n'));
 });
 

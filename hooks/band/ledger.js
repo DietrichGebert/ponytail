@@ -244,8 +244,10 @@ function ledgerRows(csv) {
   for (let i = 0; i <= csv.length; i++) {
     const c = csv[i];
     if (c === '"') quoted = !quoted;
-    if (i !== csv.length && (quoted || (c !== '\n' && c !== '\r'))) continue;
-    const row = csv.slice(start, i);
+    if (i !== csv.length && (quoted || c !== '\n')) continue;
+    // Old writers left bare CRs in titles. Only CRLF is a record terminator.
+    const end = c === '\n' && csv[i - 1] === '\r' ? i - 1 : i;
+    const row = csv.slice(start, end);
     if (row && !row.startsWith('key,')) rows.push(row);
     start = i + 1;
   }
@@ -257,19 +259,35 @@ function rowKey(row) {
   return row.split(',', 1)[0];
 }
 
-function upsertLedger(file, header, key, row, legacyKey = key) {
+function matchingRow(rows, key, legacyKey) {
+  return rows.find(r => rowKey(r) === key)
+    ?? (legacyKey !== key ? rows.find(r => rowKey(r) === legacyKey) : undefined);
+}
+
+function upsertLedger(file, header, key, row, legacyKey = key, restoredKey) {
   updateLedger(file, existing => {
     const rows = ledgerRows(existing);
-    // An exact match owns its row even if an older task shares its prefix and timestamp.
-    const replace = legacyKey !== key && !rows.some(r => rowKey(r) === key) ? legacyKey : key;
+    const match = matchingRow(rows, key, legacyKey);
+    const replace = match && rowKey(match);
+    if (match && restoredKey !== undefined && restoredKey !== replace) {
+      throw new Error('the task row changed before it could be restored; reopen the session to retry');
+    }
     return [header, ...rows.filter(r => rowKey(r) !== replace), row].join('\n') + '\n';
   });
+}
+
+// The engine caps fs.read. Return just the one row needed to resume a large ledger.
+function readTask(input) {
+  const csv = fs.readFileSync(input.file, 'utf8');
+  const row = matchingRow(ledgerRows(csv), input.key, input.legacyKey);
+  return row ? csv.split('\n', 1)[0] + '\n' + row : '';
 }
 
 if (require.main === module) {
   try {
     const input = JSON.parse(fs.readFileSync(0, 'utf8'));
-    upsertLedger(input.file, input.header, input.key, input.row, input.legacyKey);
+    if (input.read) process.stdout.write(readTask(input));
+    else upsertLedger(input.file, input.header, input.key, input.row, input.legacyKey, input.restoredKey);
   } catch (e) {
     process.stderr.write(`${e.message}\n`);
     process.exitCode = 1;

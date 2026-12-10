@@ -214,6 +214,7 @@ export function resume(b: Band, csv: string, key: string): Band {
   const output = Number(at('tokens_output')) || 0
   return {
     ...b,
+    ledgerKey: row[keyColumn],
     name: b.name || at('name'),
     busyMs: Math.max(b.busyMs, (Number(at('agent_minutes')) || 0) * 60000),
     tokens: total > totalTokens(b.tokens) ? { input: total - output, output, cacheRead: 0, cacheWrite: 0 } : b.tokens,
@@ -269,7 +270,7 @@ export const CSV_HEADER = 'key,started,project,name,cost_usd,turns,agent_minutes
 
 const csvField = (v: string | number | null) => {
   const s = v === null ? '' : String(v)
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
 }
 
 export const csvRow = (s: Snapshot) =>

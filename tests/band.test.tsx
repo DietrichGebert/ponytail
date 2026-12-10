@@ -131,7 +131,7 @@ describe('metrics', () => {
     expect(b.tokens.output).toBe(250_000)
     // A band that already counted more keeps its own numbers and name.
     const ahead: Band = { ...BASE, busyMs: 4_000_000, tokens: { input: 0, output: 1, cacheRead: 200_000_000, cacheWrite: 0 } }
-    expect(resume(ahead, csv, '4c69e3db-7')).toEqual(ahead)
+    expect(resume(ahead, csv, '4c69e3db-7')).toEqual({ ...ahead, ledgerKey: '4c69e3db-7' })
     expect(resume(fresh, csv, 'missing-1')).toEqual(fresh)
     expect(resume(fresh, '', '4c69e3db-7')).toEqual(fresh)
   })
@@ -373,18 +373,24 @@ test('a resumed Windows session sends its old totals and both keys to the locked
   on('session.id', () => ({ value: session }))
   on('session.turns', () => ({ value: 1 }))
   on('session.usage', () => ({ value: { startedAt: 0, cost: { usd: 0.5 } } }) as never)
-  let ledger: { file: string; key: string; legacyKey: string; row: string } | undefined
+  let ledger: { file: string; key: string; legacyKey: string; restoredKey: string; row: string } | undefined
+  const old = CSV_HEADER + '\nabcd1234-0,1970-01-01 00:00,shop,Previous\rtask,0.40,1,1.5,120,20,,,,,,full,model\n'
   on('process.run', ($, e) => {
     if (e.argv[0] === 'mkdir') return { deny: 'mkdir: not found' }
     if (e.argv[0] === 'node') {
       expect(e.argv).toEqual(['node', ledgerWriterPath(new URL('../hooks/band/register.tsx', import.meta.url).href)])
-      ledger = JSON.parse(e.init!.stdin!)
+      const input = JSON.parse(e.init!.stdin!)
+      if (input.read) {
+        expect(input.key).toBe(session + '-0')
+        return { value: { exitCode: 0, stdout: old, stderr: '' } } as never
+      }
+      ledger = input
       return { value: { exitCode: 0, stdout: '', stderr: '' } } as never
     }
     return { value: { exitCode: 1, stdout: '', stderr: '' } } as never
   })
-  const old = CSV_HEADER + '\nabcd1234-0,1970-01-01 00:00,shop,"Previous, task",0.40,1,1.5,120,20,,,,,,full,model\n'
-  on('fs.read', ($, e) => e.path.replace(/\\/g, '/').endsWith('/shop.csv') ? { value: old } : { deny: 'missing' } as never)
+  on('fs.exists', ($, e) => ({ value: e.path.replace(/\\/g, '/').endsWith('/shop.csv') }))
+  on('fs.read', () => ({ deny: 'file too large' }) as never)
   on('fs.list', () => ({ value: [] }))
   const written: string[] = []
   on('fs.write', ($, e) => {
@@ -406,9 +412,10 @@ test('a resumed Windows session sends its old totals and both keys to the locked
   expect(ledger?.file.endsWith('C:/Users/u/.config/ponytail/band/shop.csv')).toBe(true)
   expect(ledger?.key).toBe(session + '-0')
   expect(ledger?.legacyKey).toBe('abcd1234-0')
+  expect(ledger?.restoredKey).toBe('abcd1234-0')
   const [values] = parseCsv(ledger!.row)
   expect(values[0]).toBe(session + '-0')
-  expect(values[3]).toBe('Previous, task')
+  expect(values[3]).toBe('Previous\rtask')
   expect(values.slice(6, 9)).toEqual(['1.6', '132', '22'])
   expect(written.length).toBe(1)
   expect(written[0]?.endsWith('C:/Users/u/.config/ponytail/band/board.html')).toBe(true)
@@ -477,7 +484,7 @@ test('a zero-cost session with tokens still updates the ledger and board', async
 test('a failed ledger write reports the ledger error and skips the board', async ($, on) => {
   const { written, status } = await ledgerTurn($, on, { usd: 0.5, fail: 'ledger' })
   expect(written).toEqual([])
-  expect(status).toContain('ponytail band: could not write the task ledger')
+  expect(status).toContain('ponytail band: could not write the task ledger. Reopen the session to retry.')
 })
 
 for (const fail of ['list', 'read', 'board'] as const) {
@@ -485,7 +492,7 @@ for (const fail of ['list', 'read', 'board'] as const) {
     const { written, status } = await ledgerTurn($, on, { usd: 0.5, fail })
     expect(written).toEqual(['shop.csv'])
     expect(status).toContain('ponytail band: could not write the board')
-    expect(status).not.toContain('ponytail band: could not write the task ledger')
+    expect(status).not.toContain('ponytail band: could not write the task ledger. Reopen the session to retry.')
   })
 }
 
