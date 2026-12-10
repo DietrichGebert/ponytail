@@ -255,20 +255,29 @@ function run() {
   }
   const dir = ledgerDir();
   fs.mkdirSync(dir, { recursive: true });
-  const have = new Set();
-  for (const f of fs.readdirSync(dir).filter(f => f.endsWith('.csv'))) {
-    try { fs.readFileSync(path.join(dir, f), 'utf8').split('\n').forEach(l => l && !l.startsWith('key,') && have.add(sessionOf(l))); } catch (e) {}
-  }
   let added = 0;
   for (const [project, rows] of byProject) {
     const file = path.join(dir, `${project.replace(/[^\w.-]/g, '_')}.csv`);
-    let merged;
+    let inserted = 0;
     updateLedger(file, existing => {
-      // Read and merge under the same lock as the live band and other adapters.
-      merged = mergeRows(existing, rows, have);
-      return merged.added > 0 ? merged.text : null;
+      const have = new Set(existing.split('\n').map(sessionOf));
+      inserted = 0;
+      if (rows.every(row => have.has(sessionOf(row)))) return null;
+      // A live worktree can record the session in a sibling project before we acquire the lock.
+      for (const name of fs.readdirSync(dir)) {
+        const sibling = path.join(dir, name);
+        if (!name.endsWith('.csv') || sibling === file) continue;
+        let text;
+        try { text = fs.readFileSync(sibling, 'utf8'); } catch { continue; }
+        for (const line of text.split('\n')) {
+          if (line && !line.startsWith('key,')) have.add(sessionOf(line));
+        }
+      }
+      const merged = mergeRows(existing, rows, have);
+      inserted = merged.added;
+      return inserted ? merged.text : null;
     });
-    added += merged.added;
+    added += inserted;
   }
   return { sessions, added };
 }
