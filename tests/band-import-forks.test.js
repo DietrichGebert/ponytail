@@ -115,6 +115,23 @@ test('a later fork cannot charge the middle of an interval already saved under a
   assert.deepEqual(rows().map(r => r.agent_minutes), ['5.2', '0.2']);
 });
 
+for (const incremental of [false, true]) {
+  test(`two partial copies of the same agent cover one shared prefix (incremental: ${incremental})`, t => {
+    const { write, rows } = fixture(t);
+    const start = prompt('00:00', 'Agent'), end = priced('00:30', 'c', 1);
+    const file = write('aaaa', parent);
+    write('aaaa/subagents/agent-worker', [start, priced('00:10', 'a', 1), end]);
+    if (incremental) {
+      run();
+      fs.unlinkSync(file);
+    }
+    write('bbbb', child);
+    write('bbbb/subagents/agent-copy', [start, priced('00:20', 'b', 1), end]);
+    run();
+    assert.deepEqual(rows().map(r => r.agent_minutes), ['0.7', '0.2']);
+  });
+}
+
 test('parent and fork keep three replies, two turns and their own work', t => {
   const { write, rows, csv } = fixture(t);
   write('aaaa-parent', parent);

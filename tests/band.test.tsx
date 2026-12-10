@@ -525,6 +525,30 @@ for (const enabled of [true, false]) {
   })
 }
 
+test('a slow team board receives the main snapshot before the final subagent totals', {
+  options: { webhookUrl: 'https://board.example.test/tasks' },
+}, async ($, on) => {
+  let release!: () => void, delivered!: () => void
+  const wait = new Promise<void>(resolve => { release = resolve })
+  const finished = new Promise<void>(resolve => { delivered = resolve })
+  const sent: number[] = [], applied: number[] = []
+  on('http.fetch', async ($, e) => {
+    const { agentMs } = JSON.parse(e.init!.body as string)
+    sent.push(agentMs)
+    if (agentMs === 10000) await wait
+    applied.push(agentMs)
+    if (agentMs === 310000) delivered()
+    return { value: { ok: true, status: 200, headers: {}, body: '' } } as never
+  })
+  const ledger = await ledgerTurn($, on, { usd: 0, tokens: 22, durationMs: 10000 })
+  await $.turn.complete({ answer: '', agentId: 'worker', durationMs: 300000 } as never)
+  expect(tasksFrom(CSV_HEADER + '\n' + ledger.localRow)[0]?.agentMinutes).toBe(5.2)
+  expect(sent).toEqual([10000])
+  release()
+  await finished
+  expect(applied).toEqual([10000, 310000])
+})
+
 test('a session that used no tokens and cost nothing writes no ledger row or board', async ($, on) => {
   const { written, status } = await ledgerTurn($, on, { usd: 0 })
   expect(written).toEqual([])

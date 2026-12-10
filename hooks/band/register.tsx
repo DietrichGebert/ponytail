@@ -162,7 +162,7 @@ export function ledgerWriterPath(moduleUrl: string) {
 const ledgerWriter = ledgerWriterPath(import.meta.url)
 
 // After every turn: the task's row in a CSV per project, and the same row to a webhook if one is set.
-async function record($: EngineInterface, session: string, options: Options) {
+async function record($: EngineInterface, session: string, options: Options, send: (post: () => Promise<void>) => void) {
   const b = await load($)
   if (b.session !== session) return
   const startedAt = (await $.session.usage()).startedAt
@@ -197,13 +197,11 @@ async function record($: EngineInterface, session: string, options: Options) {
       $.ui.status(`ponytail band: ${request.refused}`)
       return
     }
-    // Not awaited: a slow endpoint must never hold up the turn.
-    void $.http
-      .fetch(request.url, request.init)
-      .then(r => {
-        if (!r.ok) return $.ui.status(`ponytail band: webhook answered ${r.status}`)
-      })
-      .catch(() => $.ui.status('ponytail band: webhook unreachable'))
+    send(async () => {
+      const response = await $.http.fetch(request.url, request.init).catch(() => undefined)
+      if (!response) await $.ui.status('ponytail band: webhook unreachable')
+      else if (!response.ok) await $.ui.status(`ponytail band: webhook answered ${response.status}`)
+    })
   }
 }
 
@@ -267,6 +265,12 @@ export const register: Register = (on, options) => {
   const save = (write: () => Promise<void>) => {
     pendingSave = pendingSave.then(write, write)
     return pendingSave
+  }
+
+  // A slow receiver must apply snapshots in order without holding up local saves or turns.
+  let pendingPost = Promise.resolve()
+  const send = (post: () => Promise<void>) => {
+    pendingPost = pendingPost.then(post, post).catch(() => {})
   }
 
   on('session.start', async ($, e, next) => {
@@ -353,7 +357,7 @@ export const register: Register = (on, options) => {
           busyMs: (b.busyMs ?? 0) + durationMs,
         }))
         if (b.turns > 0 && (options.ledger !== false || options.webhookUrl)) {
-          await save(() => record($, b.session, options))
+          await save(() => record($, b.session, options, send))
             .catch(() => $.ui.status('ponytail band: could not write the task ledger. Reopen the session to retry.'))
         }
       }
@@ -409,7 +413,7 @@ export const register: Register = (on, options) => {
         openCallers: open,
       }
     })
-    await save(() => record($, b.session, options))
+    await save(() => record($, b.session, options, send))
       .catch(() => $.ui.status('ponytail band: could not write the task ledger. Reopen the session to retry.'))
 
     return next(e)
