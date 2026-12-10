@@ -98,6 +98,14 @@ const sdk = legacy.map(record => ({ ...record, entrypoint: 'sdk-cli' }));
 assert.equal(sessionStats(sdk), null);
 assert.deepEqual(sessionStats(legacy, sub), sessionStats(records, sub));
 assert.equal(sessionStats([...legacy, { type: 'system', entrypoint: 'sdk-cli' }]), null);
+const cliPrompt = { ...legacy[1], entrypoint: 'cli' };
+const sdkPrompt = { ...legacy[1], entrypoint: 'sdk-cli', message: { content: 'SDK follow-up' } };
+for (const mixed of [[cliPrompt, records[2], sdkPrompt, records[5]], [sdkPrompt, records[5], cliPrompt, records[2]]]) {
+  const stats = sessionStats(mixed);
+  assert.equal(stats?.name, 'Fix the cart totals', 'resuming through the SDK preserves the interactive session');
+  assert.equal(stats.tokens, 3300, 'usage covers the whole imported session');
+}
+
 assert.equal(sessionStats([...legacy, { type: 'user', origin: { kind: 'automation' } }]), null);
 for (const ignored of [tool('00:00'), { ...legacy[1], isMeta: true }, { ...legacy[1], isSidechain: true }]) {
   assert.equal(sessionStats([ignored, records[2]]), null);
@@ -203,6 +211,19 @@ try {
   fs.writeFileSync(path.join(worktree, legacyFile), jsonl(legacy.map(r => ({ ...r, cwd: treeCwd }))));
   assert.deepEqual(run(), { sessions: 3, added: 0 }, 'adding a worktree copy does not duplicate the legacy session');
   assert.equal(fs.readFileSync(ledger, 'utf8'), all);
+
+  for (const [cli, automated] of [[projects, worktree], [worktree, projects]]) {
+    const id = cli === projects ? 'cafe0001-1111' : 'cafe0002-1111';
+    fs.writeFileSync(path.join(cli, id + '.jsonl'), jsonl([withCwd(cliPrompt), records[2]]));
+    fs.writeFileSync(path.join(automated, id + '.jsonl'), jsonl([withCwd(sdkPrompt), records[5]]));
+  }
+  assert.deepEqual(run(), { sessions: 5, added: 2 }, 'an explicit CLI prompt survives SDK evidence in either copy');
+  const mixedRows = fs.readFileSync(ledger, 'utf8').slice(all.length).trimEnd().split('\n');
+  for (const row of mixedRows) {
+    const cells = row.split(',');
+    assert.equal(cells[3], 'Fix the cart totals');
+    assert.equal(Number(cells[7]), 3300);
+  }
 } finally {
   for (const [k, v] of Object.entries(env)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
   fs.rmSync(temp, { recursive: true, force: true });

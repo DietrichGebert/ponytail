@@ -64,7 +64,7 @@ function replyCost(model, u) {
 
 const human = r => r.type === 'user' && (r.turnOrigin === 'human' || (r.origin && r.origin.kind === 'human'));
 const hasOrigin = r => r.type === 'user' && Boolean(r.turnOrigin || r.origin?.kind);
-const needsHumanMarker = records => records.some(r => hasOrigin(r) || (typeof r.entrypoint === 'string' && r.entrypoint.startsWith('sdk')));
+const fromSdk = r => typeof r.entrypoint === 'string' && r.entrypoint.startsWith('sdk');
 const promptText = r => {
   const c = r.message && r.message.content;
   const t = typeof c === 'string' ? c : Array.isArray(c) ? (c.find(b => b && b.type === 'text') || {}).text || '' : '';
@@ -75,7 +75,15 @@ const toolResult = r => (r.toolResult !== undefined ? r.toolResult
   : Array.isArray(r.message && r.message.content) && r.message.content.some(b => b && b.type === 'tool_result'));
 
 const startsTurn = r => r.type === 'user' && !r.isMeta && !toolResult(r);
-const legacyPrompt = r => startsTurn(r) && !r.isSidechain;
+const legacyTurn = r => startsTurn(r) && !r.isSidechain;
+const legacyPrompt = r => legacyTurn(r) && !fromSdk(r);
+const interactivePrompt = r => typeof r.entrypoint === 'string' && r.entrypoint !== '' && legacyPrompt(r);
+
+// User origins take precedence. SDK evidence requires an explicit interactive entrypoint in older logs.
+function promptRule(records, current = legacyPrompt) {
+  if (current === human || records.some(hasOrigin)) return human;
+  return current === interactivePrompt || records.some(fromSdk) ? interactivePrompt : legacyPrompt;
+}
 
 // Only what the numbers need from one record: a long session's transcript can pass 500 MB.
 function slim(r) {
@@ -163,8 +171,8 @@ function finalCost(records, sessionId) {
   return null;
 }
 
-function sessionInfo(records, marked = needsHumanMarker(records)) {
-  const prompts = records.filter(marked ? human : legacyPrompt);
+function sessionInfo(records, accepts = promptRule(records)) {
+  const prompts = records.filter(accepts);
   if (prompts.length === 0) return null;
   const replies = {};
   for (const r of records) if (reply(r)) replies[r.message.model] = (replies[r.message.model] || 0) + 1;
@@ -176,7 +184,7 @@ function sessionInfo(records, marked = needsHumanMarker(records)) {
   // one, so time waiting between messages, even days before a session is reopened, never counts.
   let turns = 0;
   let agentMs = 0;
-  const starts = marked ? startsTurn : legacyPrompt;
+  const starts = accepts === human ? startsTurn : legacyTurn;
   const at = records.map((r, i) => (starts(r) ? i : -1)).filter(i => i >= 0);
   for (let k = 0; k < at.length; k++) {
     const work = records.slice(at[k] + 1, k + 1 < at.length ? at[k + 1] : records.length)
@@ -314,31 +322,23 @@ function run() {
   }
   let sessions = 0;
   for (const [id, copies] of sources) {
-    let marked = false;
-    let info;
-    let longest = 0;
+    let accepts = legacyPrompt;
+    const best = new Map();
     let own = null;
-    let cwd;
     const messages = new Map();
     for (const copy of copies) {
       let records;
       try { records = readRecords(copy.p, copy); } catch (e) { records = []; }
       if (temporary(copy.cwd)) continue;
-      // An origin marker in any copy rules out guessing from older, unmarked copies.
-      if (!marked && needsHumanMarker(records)) {
-        marked = true;
-        info = undefined;
-        longest = 0;
+      accepts = promptRule(records, accepts);
+      // A later copy can supply SDK evidence. Keep the longest explicitly interactive candidate too.
+      const rules = copies.length > 1 && accepts === legacyPrompt ? [legacyPrompt, interactivePrompt] : [accepts];
+      for (const rule of rules) {
+        if (!copy.cwd || records.length <= (best.get(rule)?.length || 0)) continue;
+        const info = sessionInfo(records, rule);
+        if (info && Number.isFinite(info.startedMs)) best.set(rule, { info, cwd: copy.cwd, length: records.length });
       }
-      if (copy.cwd && records.length > longest) {
-        const candidate = sessionInfo(records, marked);
-        if (candidate && Number.isFinite(candidate.startedMs)) {
-          info = candidate;
-          longest = records.length;
-          cwd = copy.cwd;
-        }
-      }
-      if (copies.length === 1 && !info) continue;
+      if (copies.length === 1 && !best.size) continue;
       const cost = finalCost(records, id);
       if (cost !== null && (own === null || cost > own)) own = cost;
       collectUsage(messages, records);
@@ -350,7 +350,9 @@ function run() {
         collectUsage(messages, agent);
       }
     }
-    if (!info) continue;
+    const selected = best.get(accepts);
+    if (!selected) continue;
+    const { info, cwd } = selected;
     const stats = withUsage(info, messages, own);
     sessions++;
     const project = projectOf(cwd, roots);
