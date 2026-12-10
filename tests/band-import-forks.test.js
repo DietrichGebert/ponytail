@@ -1,0 +1,114 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+const { CSV_HEADER, run } = require('../hooks/ponytail-band-import');
+
+const at = time => '2026-10-01T10:' + time + 'Z';
+const prompt = (time, content) => ({ type: 'user', timestamp: at(time), origin: { kind: 'human' }, message: { content } });
+const reply = (time, id, output = 110, model = 'claude-opus-5-5') => ({
+  type: 'assistant', timestamp: at(time), message: { id, model, usage: { input_tokens: 1000, output_tokens: output } },
+});
+const parent = [prompt('00:00', 'Parent'), reply('00:05', 'a1'), reply('00:10', 'a2')];
+const child = [...parent, prompt('01:00', 'Child'), reply('01:10', 'b1')];
+
+function fixture(t) {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'ponytail-fork-'));
+  const env = { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME };
+  const claude = process.env.CLAUDE_CONFIG_DIR = path.join(temp, 'claude');
+  const config = process.env.XDG_CONFIG_HOME = path.join(temp, 'config');
+  t.after(() => {
+    for (const [k, v] of Object.entries(env)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    fs.rmSync(temp, { recursive: true, force: true });
+  });
+  const dir = path.join(config, 'ponytail', 'band');
+  function write(id, records, project = 'shop') {
+    const file = path.join(claude, 'projects', project, id + '.jsonl');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, records.map(r => JSON.stringify({ ...r, cwd: '/work/' + project })).join('\n') + '\n');
+    return file;
+  }
+  const csv = (project = 'shop') => fs.readFileSync(path.join(dir, project + '.csv'), 'utf8');
+  function rows(project) {
+    const header = CSV_HEADER.split(',');
+    return csv(project).trimEnd().split('\n').slice(1).map(row =>
+      Object.fromEntries(row.split(',').map((v, i) => [header[i], v])));
+  }
+  return { write, rows, csv, dir };
+}
+
+test('parent and fork keep three replies, two turns and their own work', t => {
+  const { write, rows, csv } = fixture(t);
+  write('aaaa-parent', parent);
+  write('bbbb-child', child);
+  assert.deepEqual(run(), { sessions: 2, added: 2 });
+  const [a, b] = rows();
+  assert.deepEqual([a.name, b.name], ['Parent', 'Child']);
+  assert.deepEqual([+a.tokens_total, +b.tokens_total], [2220, 1110]);
+  assert.equal(+a.tokens_total + +b.tokens_total, 3330);
+  assert.deepEqual([+a.turns, +b.turns], [1, 1]);
+  assert.deepEqual([a.agent_minutes, b.agent_minutes], ['0.2', '0.2']);
+  assert.equal(b.key, `bbbb-child-${Date.parse(at('01:10'))}`);
+  const original = csv();
+  assert.deepEqual(run(), { sessions: 2, added: 0 });
+  assert.equal(csv(), original);
+
+  write('0000-new-fork', [...parent, prompt('02:00', 'New fork'), reply('02:10', 'c1')]);
+  assert.deepEqual(run(), { sessions: 3, added: 1 });
+  assert.ok(csv().startsWith(original));
+  assert.equal(+rows()[2].tokens_total, 1110, 'a new fork cannot reclaim the recorded parent replies');
+});
+
+test('out-of-order copies keep the new tool time, task name and verified fork cost', t => {
+  const { write, rows } = fixture(t);
+  write('zzzz-parent', parent);
+  const slash = prompt('01:00', '/help');
+  const first = reply('01:10', 'child-help', 110, 'unpriced-model');
+  const tool = { type: 'user', timestamp: at('01:40'), message: { content: [{ type: 'tool_result', tool_use_id: 'tool1' }] } };
+  write('aaaa-child', [slash, first, parent[1], tool, prompt('02:00', 'Fix checkout'),
+    reply('02:10', 'child-fix', 110, 'unpriced-model'), { type: 'cost-state', sessionId: 'aaaa-child', totalCostUSD: 1.50 }]);
+  write('zzzz-parent/subagents/agent-copy', [reply('00:11', 'shared-agent', 1)]);
+  write('aaaa-child/subagents/agent-copy', [reply('00:11', 'shared-agent')]);
+  assert.deepEqual(run(), { sessions: 2, added: 2 });
+  const [a, b] = rows();
+  assert.deepEqual([+a.tokens_total, +b.tokens_total], [3330, 2220], 'the earlier session gets the best subagent snapshot');
+  assert.equal(b.key, `aaaa-child-${Date.parse(at('01:10'))}`);
+  assert.equal(b.turns, '2');
+  assert.equal(b.agent_minutes, '0.8', '40 seconds for the first turn and 10 for the second');
+  assert.equal(b.name, 'Fix checkout');
+  assert.equal(b.cost_usd, '1.50');
+});
+
+test('a failed parent or fork write can be retried across projects', t => {
+  const { write, rows, dir } = fixture(t);
+  write('bbbb-fork', child, 'a-fork');
+  write('aaaa-parent', parent, 'z-parent');
+  const rename = fs.renameSync;
+  let failProject = 'z-parent';
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === path.join(dir, failProject + '.csv')) throw new Error('test write failure');
+    return rename(from, to);
+  });
+  assert.throws(run, /test write failure/);
+  assert.ok(!fs.existsSync(path.join(dir, 'a-fork.csv')));
+  failProject = 'a-fork';
+  assert.throws(run, /test write failure/);
+  failProject = null;
+  assert.deepEqual(run(), { sessions: 2, added: 1 });
+  assert.equal(+rows('z-parent')[0].tokens_total + +rows('a-fork')[0].tokens_total, 3330);
+});
+
+test('an append between the scan and ledger write keeps turns and usage on one snapshot', t => {
+  const { write, rows } = fixture(t);
+  write('aaaa-parent', parent);
+  const file = write('bbbb-child', child);
+  const mkdtemp = fs.mkdtempSync;
+  t.mock.method(fs, 'mkdtempSync', (...args) => {
+    fs.mkdtempSync = mkdtemp;
+    fs.appendFileSync(file, [prompt('02:00', 'Later'), reply('02:10', 'later')].map(r => JSON.stringify(r)).join('\n') + '\n');
+    return mkdtemp(...args);
+  });
+  run();
+  assert.deepEqual(rows().map(r => [+r.tokens_total, +r.turns]), [[2220, 1], [1110, 1]]);
+});

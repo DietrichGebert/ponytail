@@ -7,6 +7,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { createHash } = require('node:crypto');
 const { StringDecoder } = require('string_decoder');
 const { getClaudeDir } = require('./ponytail-config');
 const { updateLedger, ledgerRows, rowKey, csvField } = require('./band/ledger');
@@ -70,6 +71,7 @@ const promptText = r => {
   const t = typeof c === 'string' ? c : Array.isArray(c) ? (c.find(b => b && b.type === 'text') || {}).text || '' : '';
   return t.trim();
 };
+const readableTitle = text => text && !text.startsWith('<') && !text.startsWith('/');
 const ms = r => (r.timestamp ? Date.parse(r.timestamp) : NaN);
 const toolResult = r => (r.toolResult !== undefined ? r.toolResult
   : Array.isArray(r.message && r.message.content) && r.message.content.some(b => b && b.type === 'tool_result'));
@@ -115,12 +117,26 @@ function readRecords(file, source) {
   const dec = new StringDecoder('utf8');
   let rest = '';
   try {
-    for (let n; (n = fs.readSync(fd, buf, 0, buf.length, null)) > 0;) {
+    // Fork timing may need a second pass. Read exactly the same bytes even if Claude appends more.
+    const limit = source?.bytes ?? fs.fstatSync(fd).size;
+    const hash = source && createHash('sha256');
+    let bytes = 0;
+    while (bytes < limit) {
+      const n = fs.readSync(fd, buf, 0, Math.min(buf.length, limit - bytes), null);
+      if (!n) break;
+      bytes += n;
+      if (hash) hash.update(buf.subarray(0, n));
       const parts = (rest + dec.write(buf.subarray(0, n))).split('\n');
       rest = parts.pop();
       parts.forEach(take);
     }
     take(rest + dec.end());
+    if (source) {
+      const digest = hash.digest('hex');
+      if (source.digest && source.digest !== digest) throw new Error(`Transcript changed during import: ${file}`);
+      source.bytes = bytes;
+      source.digest = digest;
+    }
   } finally {
     fs.closeSync(fd);
   }
@@ -156,7 +172,7 @@ function collectUsage(messages, records) {
     const { id, model, usage } = r.message;
     const prior = messages.get(id);
     messages.set(id, { model, usage: prior?.usage && usage ? combineUsage(prior.usage, usage) : usage || prior?.usage,
-      time: prior?.time ?? ms(r) });
+      time: Number.isFinite(prior?.time) ? prior.time : ms(r) });
   }
 }
 
@@ -201,14 +217,17 @@ function sessionInfo(records, accepts = promptRule(records), dropped) {
     if (!work.some(r => r.type === 'assistant' && !dropped?.has(r.message?.id) && (!copiedMain || reply(r)))) continue;
     turns++;
     const prompt = records[at[k]];
-    if (!firstOwnedPrompt && accepts(prompt)) firstOwnedPrompt = promptText(prompt);
+    if (copiedMain && !firstOwnedPrompt && accepts(prompt)) {
+      const text = promptText(prompt);
+      if (readableTitle(text)) firstOwnedPrompt = text;
+    }
     // A copied reply is still a time boundary within a partly copied turn.
     let prev = ms(prompt);
     let owned = true;
     for (const r of work) {
-      if (r.type === 'assistant') owned = !dropped?.has(r.message?.id);
       const t = ms(r);
       if (!Number.isFinite(t)) continue;
+      if (r.type === 'assistant' && (!Number.isFinite(prev) || t >= prev)) owned = !dropped?.has(r.message?.id);
       if (owned && Number.isFinite(prev) && t > prev && t - prev <= IDLE_MS) agentMs += t - prev;
       prev = Math.max(Number.isFinite(prev) ? prev : t, t);
     }
@@ -216,7 +235,7 @@ function sessionInfo(records, accepts = promptRule(records), dropped) {
   if (turns === 0) return null;
 
   const titled = records.filter(r => r.type === 'custom-title' && typeof r.customTitle === 'string' && r.customTitle.trim());
-  const first = copiedMain ? firstOwnedPrompt || '' : prompts.map(promptText).find(t => t && !t.startsWith('<') && !t.startsWith('/')) || '';
+  const first = copiedMain ? firstOwnedPrompt || '' : prompts.map(promptText).find(readableTitle) || '';
   const started = copiedMain && Number.isFinite(firstOwned) ? firstOwned : records.map(ms).find(Number.isFinite);
   return {
     startedMs: started,
@@ -345,35 +364,40 @@ function readSession(id, copies) {
 
 // Only reply IDs and usage survive the scan. Reread main transcripts for timing only when a fork lost replies.
 function forkInfo(session, dropped) {
+  let own = null;
   let longest = 0;
   let info;
   for (const copy of session.copies) {
-    if (!copy.cwd || temporary(copy.cwd)) continue;
-    const records = readRecords(copy.p);
-    if (records.length <= longest) continue;
+    if (!copy.digest || temporary(copy.cwd)) continue;
+    const records = readRecords(copy.p, copy);
+    const cost = finalCost(records, session.id);
+    if (cost !== null) {
+      const last = records.findLast(reply);
+      if (last && !dropped.has(last.message.id)) own = Math.max(own ?? 0, cost);
+    }
+    if (!copy.cwd || records.length <= longest) continue;
     const candidate = sessionInfo(records, session.accepts, dropped);
     if (candidate && Number.isFinite(candidate.startedMs)) {
       longest = records.length;
       info = candidate;
     }
   }
-  return info;
+  return { info, own };
 }
 
-function sharedReplies(sessions) {
+function groupSharedReplies(sessions) {
   const first = new Map();
-  const shared = new Map();
-  // Stable ownership for new sessions: earliest record, then session ID.
-  for (const session of [...sessions].sort((a, b) => a.start - b.start || (a.id < b.id ? -1 : 1))) {
+  for (const session of sessions) {
     for (const [id, message] of session.messages) {
-      const previous = first.get(id);
-      if (!previous) { first.set(id, session); continue; }
-      let copies = shared.get(id);
+      const owner = first.get(id);
+      if (!owner) { first.set(id, session); continue; }
+      let copies = owner.shared.get(id);
       if (!copies) {
-        copies = { ids: [previous.id], message: previous.messages.get(id) };
-        shared.set(id, copies);
+        copies = { owner, ids: [owner.id], message: owner.messages.get(id) };
+        owner.shared.set(id, copies);
       }
       copies.ids.push(session.id);
+      session.shared.set(id, copies);
       // The best recorded usage can be in a different session from the one that owns the reply.
       if (message.usage) {
         copies.message = copies.message.usage
@@ -382,33 +406,34 @@ function sharedReplies(sessions) {
       }
     }
   }
-  return shared;
 }
 
-function sessionRow(session, shared, recorded, project) {
+function droppedReplies(session, recorded) {
   const dropped = new Set();
+  for (const [id, copies] of session.shared) {
+    // A recorded session has already been billed, even if a newly discovered fork sorts before it.
+    if (copies.owner !== session || copies.ids.some(s => alreadyRecorded(recorded, s))) dropped.add(id);
+  }
+  return dropped;
+}
+
+function sessionRow(session, dropped) {
   const kept = [];
   for (const [id, message] of session.messages) {
-    const copies = shared.get(id);
-    if (!copies) { kept.push(message); continue; }
-    // A recorded session has already been billed, even if a newly discovered fork sorts before it.
-    const owner = copies.ids.find(s => alreadyRecorded(recorded, s)) || copies.ids[0];
-    if (owner === session.id) kept.push(copies.message);
-    else dropped.add(id);
+    if (!dropped.has(id)) kept.push(session.shared.get(id)?.message || message);
   }
-  if (!dropped.size) return csvRow(session.id, project, withUsage(session.info, kept, session.own));
-  const info = forkInfo(session, dropped);
-  if (info) return csvRow(session.id, project, withUsage(info, kept, null));
+  if (!dropped.size) return csvRow(session.id, session.project, withUsage(session.info, kept, session.own));
+  const { info, own } = forkInfo(session, dropped);
+  if (info) return csvRow(session.id, session.project, withUsage(info, kept, own));
   if (!kept.length) return null;
   // A fork can have new subagent usage even when every main reply was copied.
   const startedMs = kept.reduce((t, m) => Number.isFinite(m.time) ? Math.min(t, m.time) : t, Infinity);
-  return csvRow(session.id, project, withUsage({ ...session.info, startedMs: Number.isFinite(startedMs) ? startedMs : session.info.startedMs,
+  return csvRow(session.id, session.project, withUsage({ ...session.info, startedMs: Number.isFinite(startedMs) ? startedMs : session.info.startedMs,
     turns: 0, agentMs: 0 }, kept, null));
 }
 
 function run() {
   const root = path.join(getClaudeDir(), 'projects');
-  const byProject = new Map();
   const roots = new Map();
   let dirs = [];
   try { dirs = fs.readdirSync(root); } catch (e) { return { sessions: 0, added: 0 }; }
@@ -440,50 +465,81 @@ function run() {
   for (const [id, copies] of sources) {
     const session = readSession(id, copies);
     if (!session) continue;
+    session.project = projectOf(session.cwd, roots);
+    session.file = session.project.replace(/[^\w.-]/g, '_') + '.csv';
+    session.shared = new Map();
     loaded.push(session);
-    const project = projectOf(session.cwd, roots);
-    if (!byProject.has(project)) byProject.set(project, []);
-    byProject.get(project).push(session);
   }
-  const shared = sharedReplies(loaded);
-  const addedThisRun = new Set();
+  // Commit owners before any fork that depends on them, including across project files.
+  loaded.sort((a, b) => a.start - b.start || (a.id < b.id ? -1 : 1));
+  groupSharedReplies(loaded);
+  // Batch independent sessions by file. A fork that drops replies is published after all its owners.
+  const stages = [];
+  for (const session of loaded) {
+    session.stage = 0;
+    for (const { owner } of session.shared.values()) {
+      if (owner !== session) session.stage = Math.max(session.stage, owner.stage + 1);
+    }
+    const projects = stages[session.stage] ??= new Map();
+    if (!projects.has(session.file)) projects.set(session.file, []);
+    projects.get(session.file).push(session);
+  }
   const dir = ledgerDir();
   fs.mkdirSync(dir, { recursive: true });
   let added = 0;
-  for (const [project, candidates] of byProject) {
-    const file = path.join(dir, `${project.replace(/[^\w.-]/g, '_')}.csv`);
-    let inserted = [];
+  for (const projects of stages) {
+    for (const batch of projects.values()) added += writeSessions(dir, batch);
+  }
+  return { sessions: loaded.length, added };
+}
+
+function writeSessions(dir, batch) {
+  const file = path.join(dir, batch[0].file);
+  const prepared = new Map();
+  let pending;
+  let inserted;
+  do {
     updateLedger(file, existing => {
+      pending = [];
+      inserted = 0;
       const have = new Set(ledgerRows(existing).map(sessionOf));
-      inserted = [];
-      if (candidates.every(s => alreadyRecorded(have, s.id))) return null;
-      // A live worktree can record the session in a sibling project before we acquire the lock.
+      if (batch.every(s => alreadyRecorded(have, s.id))) return null;
+      // The live hook may have recorded the session under another project.
       for (const name of fs.readdirSync(dir)) {
         const sibling = path.join(dir, name);
         if (!name.endsWith('.csv') || sibling === file) continue;
-        let text;
         try {
           if (!fs.statSync(sibling).isFile()) continue;
-          text = fs.readFileSync(sibling, 'utf8');
+          for (const row of ledgerRows(fs.readFileSync(sibling, 'utf8'))) have.add(sessionOf(row));
         } catch (e) {
-          if (e.code === 'ENOENT') continue;
-          throw e;
+          if (e.code !== 'ENOENT') throw e;
         }
-        for (const row of ledgerRows(text)) have.add(sessionOf(row));
       }
-      const recorded = new Set([...have].filter(id => !addedThisRun.has(id)));
       const rows = [];
-      for (const session of candidates) {
+      for (const session of batch) {
         if (alreadyRecorded(have, session.id)) continue;
-        const row = sessionRow(session, shared, recorded, project);
-        if (row) { rows.push(row); inserted.push(session.id); }
+        const dropped = droppedReplies(session, have);
+        let row;
+        if (!dropped.size) row = sessionRow(session, dropped);
+        else {
+          const prior = prepared.get(session);
+          if (!prior || prior.dropped.size !== dropped.size || [...dropped].some(id => !prior.dropped.has(id))) {
+            pending.push({ session, dropped });
+            continue;
+          }
+          row = prior.row;
+        }
+        if (row) rows.push(row);
       }
-      return rows.length ? mergeRows(existing, rows, have).text : null;
+      if (pending.length || !rows.length) return null;
+      const merged = mergeRows(existing, rows, have);
+      inserted = merged.added;
+      return merged.text;
     });
-    added += inserted.length;
-    for (const id of inserted) addedThisRun.add(id);
-  }
-  return { sessions: loaded.length, added };
+    // Read fork snapshots outside the writer lock, then recheck ownership against the live ledger.
+    for (const { session, dropped } of pending) prepared.set(session, { dropped, row: sessionRow(session, dropped) });
+  } while (pending.length);
+  return inserted;
 }
 
 if (require.main === module) {
