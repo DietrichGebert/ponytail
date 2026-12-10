@@ -1,9 +1,11 @@
 #!/usr/bin/env node
-// Serializes every writer of a project ledger, including ponytail-codex-band and
-// ponytail-agy-band, and publishes complete files so readers never see a partial CSV.
+// Live turns and imports share a writer lock. The public claims also coordinate
+// with ponytail-codex-band and ponytail-agy-band, which may evict paused writers.
 
 const fs = require('fs');
 const path = require('path');
+const os = require('node:os');
+const { execFileSync } = require('node:child_process');
 
 const LOCK = '.agy-band.lock';
 const STALE_MS = 15 * 1000;
@@ -12,14 +14,39 @@ let sequence = 0;
 
 const sleep = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
-function pidAlive(pid) {
-  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+// A retired claim is immediately stale to both external adapters, even if its PID is alive.
+const RETIRED = 315532800; // 1980-01-01, representable on FAT.
+
+function ownerGone(pid, issued, starts) {
+  if (!Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff) return true;
   try {
     process.kill(pid, 0);
-    return true;
   } catch (e) {
-    return e.code === 'EPERM';
+    if (e.code !== 'EPERM') return e.code === 'ESRCH';
   }
+  if (Date.now() - issued < STALE_MS) return false;
+  // Compare wall-clock process start times with a margin for whole-second clocks.
+  if (!starts.has(pid)) {
+    let start;
+    try {
+      const options = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 1500 };
+      if (process.platform === 'win32') {
+        start = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+          `(Get-Process -Id ${pid}).StartTime.ToUniversalTime().ToString("o")`], options).trim();
+      } else {
+        start = execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], {
+          ...options, env: { ...process.env, TZ: 'UTC', LC_ALL: 'C' },
+        }).trim() + ' GMT';
+      }
+    } catch { /* A restricted process table may only expose the current boot. */ }
+    starts.set(pid, Date.parse(start) || Date.now() - os.uptime() * 1000);
+  }
+  return issued + 2000 < starts.get(pid);
+}
+
+function waitFor(lock, deadline) {
+  if (Date.now() >= deadline) throw new Error(`timed out waiting for ${lock}`);
+  sleep(10);
 }
 
 function readLock(lock) {
@@ -31,61 +58,91 @@ function readLock(lock) {
   }
 }
 
-function abandoned(lock) {
-  const text = readLock(lock);
-  if (text === null) return null;
-  const match = /^(\d+):(\d+):(\d+)\n?$/.exec(text);
-  if (match) return pidAlive(Number(match[1])) ? null : text;
-  // Older adapters create empty recovery guards and can die before filling a lock.
-  const stat = fs.statSync(lock, { throwIfNoEntry: false });
-  return stat && Date.now() - stat.mtimeMs > STALE_MS ? text : null;
-}
-
-function claim(lock, token) {
-  let fd;
+// Only local writers reuse retired inodes. Peers always unlink and create a new one.
+// Publish a nonempty directory so a delayed cleanup can only remove its own marker.
+function withLocalWriter(dir, deadline, starts, fn) {
+  const lock = path.join(dir, '.ponytail-writer');
+  const stage = fs.mkdtempSync(`${lock}.${process.pid}_${Date.now()}_`);
+  const owner = path.basename(stage).slice('.ponytail-writer.'.length);
+  let held = false;
   try {
-    fd = fs.openSync(lock, 'wx', 0o600);
-  } catch (e) {
-    if (e.code === 'EEXIST') return false;
-    throw e;
-  }
-  try {
-    fs.writeFileSync(fd, token);
-  } catch (e) {
-    // A reaper may have replaced a partially initialized lock while we were paused.
-    const mine = fs.fstatSync(fd);
-    const current = fs.statSync(lock, { throwIfNoEntry: false });
-    if (current && mine.dev === current.dev && mine.ino === current.ino) fs.unlinkSync(lock);
-    throw e;
-  } finally {
-    fs.closeSync(fd);
-  }
-  return true;
-}
-
-function withLock(lock, deadline, fn) {
-  const token = `${process.pid}:${Date.now()}:${++sequence}\n`;
-  const guard = lock + '.reap';
-  for (;;) {
-    if (claim(lock, token)) {
+    fs.writeFileSync(path.join(stage, owner), '', { flag: 'wx' });
+    for (;;) {
       try {
-        // A reaper may already have seen the empty file before claim wrote the PID.
-        if (fs.existsSync(guard)) withLock(guard, deadline, () => {});
-        if (readLock(lock) === token) return fn(token);
-      } finally {
-        if (readLock(lock) === token) fs.unlinkSync(lock);
+        fs.renameSync(stage, lock);
+        held = true;
+        break;
+      } catch (e) {
+        if (!['EEXIST', 'ENOTEMPTY', 'EACCES', 'EPERM'].includes(e.code)) throw e;
+        try {
+          const [name] = fs.readdirSync(lock);
+          const parts = name && /^(\d+)_(\d+)_\w+$/.exec(name);
+          if (!name) fs.rmdirSync(lock);
+          if (parts && ownerGone(Number(parts[1]), Number(parts[2]), starts)) {
+            fs.unlinkSync(path.join(lock, name));
+            fs.rmdirSync(lock);
+          }
+        } catch (err) {
+          if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(err.code)) throw err;
+        }
+      }
+      waitFor(lock, deadline);
+    }
+    return fn();
+  } finally {
+    if (held) {
+      fs.unlinkSync(path.join(lock, owner));
+      // A successor can atomically replace our empty directory before rmdir.
+      try { fs.rmdirSync(lock); } catch (e) {
+        if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(e.code)) throw e;
       }
     } else {
-      const dead = abandoned(lock);
-      if (dead !== null) {
-        // A crashed reaper is another dead owner. Its own guard serializes cleanup.
-        withLock(guard, deadline, () => {
-          if (abandoned(lock) === dead) fs.unlinkSync(lock);
-        });
+      fs.rmSync(stage, { recursive: true, force: true });
+    }
+  }
+}
+
+function withSharedLock(lock, deadline, starts, fn) {
+  const token = `${process.pid}:${Date.now()}:${++sequence}\n`;
+  for (;;) {
+    let fd;
+    let owned = false;
+    try {
+      try {
+        fd = fs.openSync(lock, 'wx+', 0o600);
+        owned = true;
+      } catch (e) {
+        if (e.code !== 'EEXIST') throw e;
+        try { fd = fs.openSync(lock, 'r+'); } catch (err) {
+          if (err.code !== 'ENOENT') throw err;
+        }
+      }
+      if (fd !== undefined && !owned) {
+        const mtime = fs.fstatSync(fd).mtimeMs;
+        const match = /^(\d+):(\d+):(\d+)\n?$/.exec(fs.readFileSync(fd, 'utf8'));
+        owned = mtime === RETIRED * 1000 || (match
+          ? ownerGone(Number(match[1]), Number(match[2]), starts)
+          : Date.now() - mtime > STALE_MS);
+      }
+      if (owned) {
+        // Read and replace through one descriptor. A peer can replace the pathname at any time.
+        const claim = () => {
+          fs.writeSync(fd, token, 0, 'utf8');
+          fs.ftruncateSync(fd, Buffer.byteLength(token));
+          return readLock(lock) === token;
+        };
+        const claimed = lock.endsWith('.reap') ? claim()
+          : withSharedLock(lock + '.reap', deadline, starts, claim);
+        if (claimed) return fn(token);
+      }
+    } finally {
+      if (fd !== undefined) {
+        try {
+          if (owned) fs.futimesSync(fd, RETIRED, RETIRED);
+        } finally { fs.closeSync(fd); }
       }
     }
-    if (Date.now() >= deadline) throw new Error(`timed out waiting for ${lock}`);
-    sleep(10);
+    waitFor(lock, deadline);
   }
 }
 
@@ -110,10 +167,16 @@ function atomicWrite(file, text, publish = fs.renameSync) {
 
 // A peer can die after evicting an expired writer but before sweeping its temp.
 // Cancel such a writer before reading its last committed CSV, as both adapters do.
-function discardStaleWrites(file) {
+function discardStaleWrites(file, starts) {
   const dir = path.dirname(file);
   const prefix = path.basename(file) + '.tmp.';
   for (const name of fs.readdirSync(dir)) {
+    const stage = /^\.ponytail-writer\.((\d+)_(\d+)_\w+)$/.exec(name);
+    if (stage && ownerGone(Number(stage[2]), Number(stage[3]), starts)) {
+      const dirPath = path.join(dir, name);
+      fs.rmSync(path.join(dirPath, stage[1]), { force: true });
+      fs.rmdirSync(dirPath);
+    }
     if (!name.startsWith(prefix) || !/^\d+\.\d+\.\d+$/.test(name.slice(prefix.length))) continue;
     const temp = path.join(dir, name);
     const stat = fs.statSync(temp, { throwIfNoEntry: false });
@@ -126,8 +189,9 @@ function updateLedger(file, update) {
   fs.mkdirSync(dir, { recursive: true });
   const lock = path.join(dir, LOCK);
   const displaced = new Error(`lost ledger lock: ${lock}`);
-  const write = () => withLock(lock, Date.now() + TIMEOUT_MS, token => {
-    discardStaleWrites(file);
+  const starts = new Map();
+  const write = () => withSharedLock(lock, Date.now() + TIMEOUT_MS, starts, token => {
+    discardStaleWrites(file, starts);
     let existing = '';
     try {
       existing = fs.readFileSync(file, 'utf8');
@@ -139,7 +203,7 @@ function updateLedger(file, update) {
     atomicWrite(file, result, temp => {
       // Peers must take .reap to evict a writer. Stage first so a peer expiring
       // even this guard sweeps the older temp before reading the ledger.
-      withLock(lock + '.reap', Date.now() + TIMEOUT_MS, () => {
+      withSharedLock(lock + '.reap', Date.now() + TIMEOUT_MS, starts, () => {
         if (readLock(lock) !== token) throw displaced;
         try {
           fs.renameSync(temp, file);
@@ -150,12 +214,14 @@ function updateLedger(file, update) {
       });
     });
   });
-  try {
-    write();
-  } catch (e) {
-    if (e !== displaced) throw e;
-    write(); // Merge once more from the CSV actually published by the peer.
-  }
+  withLocalWriter(dir, Date.now() + TIMEOUT_MS, starts, () => {
+    try {
+      write();
+    } catch (e) {
+      if (e !== displaced) throw e;
+      write(); // Merge once more from the CSV actually published by the peer.
+    }
+  });
 }
 
 function upsertLedger(file, header, key, row) {
