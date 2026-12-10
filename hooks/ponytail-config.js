@@ -185,6 +185,21 @@ function stageExistingConfig(source, staged, prior) {
   }
 }
 
+function replaceableConfigStat(file) {
+  let stat;
+  try { stat = fs.statSync(file); }
+  catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+  if (stat.isFile() && stat.nlink > 1) {
+    const error = new Error('Cannot save the default mode because config.json has multiple hard links. Replacing it would separate the linked names.');
+    error.code = 'PONYTAIL_CONFIG_HARDLINK';
+    throw error;
+  }
+  return stat;
+}
+
 function writeDefaultMode(mode) {
   // ponytail: only a runtime level can be a default; review is session-only (#377).
   const normalized = normalizeMode(mode);
@@ -193,6 +208,7 @@ function writeDefaultMode(mode) {
   const configPath = getConfigPath();
   fs.mkdirSync(path.dirname(configPath), { recursive: true });
   const targetPath = configWriteTarget(configPath);
+  const existing = replaceableConfigStat(targetPath);
   let config = {};
   try {
     config = JSON.parse(fs.readFileSync(targetPath, 'utf8').replace(/^\uFEFF/, ''));
@@ -201,9 +217,6 @@ function writeDefaultMode(mode) {
     if (!(error instanceof SyntaxError) && error.code !== 'ENOENT') throw error;
   }
   config.defaultMode = normalized;
-  let existing;
-  try { existing = fs.statSync(targetPath); }
-  catch (error) { if (error.code !== 'ENOENT') throw error; }
   if (existing) fs.accessSync(targetPath, fs.constants.W_OK);
   // Write beside the target so a partial write or failed rename cannot truncate it.
   const temporaryDir = fs.mkdtempSync(path.join(path.dirname(targetPath), '.ponytail-config-'));
@@ -211,6 +224,8 @@ function writeDefaultMode(mode) {
   try {
     if (existing) stageExistingConfig(targetPath, temporaryFile, existing);
     fs.writeFileSync(temporaryFile, JSON.stringify(config, null, 2), { encoding: 'utf8', flag: existing ? 'w' : 'wx' });
+    // Another process may have added a link while the replacement was being prepared.
+    replaceableConfigStat(targetPath);
     fs.renameSync(temporaryFile, targetPath);
   } catch (error) {
     try { fs.unlinkSync(temporaryFile); } catch (_) { /* Preserve the save error. */ }

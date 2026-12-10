@@ -118,6 +118,38 @@ test('a symlink ending in a separator cannot publish a regular file', {
   assert.equal(fs.existsSync(path.join(root, 'missing.json')), false);
 });
 
+test('a default-mode save refuses hard links and keeps both names intact', (t) => {
+  const { root, file } = fixture(t);
+  const original = '{"defaultMode":"lite","customSetting":42}\n';
+  fs.writeFileSync(file, original);
+  const alias = path.join(root, 'managed.json');
+  fs.linkSync(file, alias);
+  assert.throws(() => writeDefaultMode('ultra'), /config\.json has multiple hard links/i);
+  for (const name of [file, alias]) {
+    assert.equal(fs.readFileSync(name, 'utf8'), original);
+    assert.equal(fs.statSync(name).nlink, 2);
+  }
+  fs.unlinkSync(alias);
+  assert.equal(writeDefaultMode('ultra'), 'ultra');
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { defaultMode: 'ultra', customSetting: 42 });
+});
+
+test('a hard link added while staging also prevents publication', (t) => {
+  const { root, file } = fixture(t);
+  const original = '{"defaultMode":"lite"}';
+  const alias = path.join(root, 'managed.json');
+  fs.writeFileSync(file, original);
+  const write = fs.writeFileSync;
+  t.mock.method(fs, 'writeFileSync', (...args) => {
+    write(...args);
+    fs.linkSync(file, alias);
+  });
+  assert.throws(() => writeDefaultMode('ultra'), { code: 'PONYTAIL_CONFIG_HARDLINK' });
+  assert.equal(fs.readFileSync(file, 'utf8'), original);
+  assert.equal(fs.statSync(alias).nlink, 2);
+  assert.deepEqual(fs.readdirSync(path.dirname(file)), ['config.json']);
+});
+
 test('a cleanup error does not change the result of a committed or failed save', (t) => {
   const { file } = fixture(t);
   t.mock.method(fs, 'rmdirSync', () => { throw Object.assign(new Error('busy stage'), { code: 'EBUSY' }); });
