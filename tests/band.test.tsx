@@ -3,7 +3,7 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
 import { ledgerWriterPath } from '../hooks/band/register'
-import { boardHtml, parseCsv, tasksFrom } from '../hooks/band/board'
+import { boardHtml, costSummary, parseCsv, tasksFrom } from '../hooks/band/board'
 import type { Band } from '../hooks/band/types'
 import {
   NO_TOKENS,
@@ -76,6 +76,34 @@ describe('board', () => {
     expect(tasks[0]).toEqual({ started: '2026-10-15 12:00', project: 'shop', name: 'Fix "cart", totals\nand tax', cost: 3.1, turns: 6, agentMinutes: 26, tokens: 1_200_000, reuse: 83, tests: '14 passed', level: 'full', model: '' })
     expect(tasks[1]?.reuse).toBeNull()
     expect(tasksFrom('not,a,ledger\n1,2,3')).toEqual([])
+  })
+
+  test('skips damaged rows between valid sessions and preserves zero and unknown costs', () => {
+    const csv = [
+      CSV_HEADER,
+      'a,2026-10-19 10:00,shop,Free,0,0,0,0,0,,0,0,0,not run,full',
+      '\0',
+      'b,2026-10-20 10:00,shop,Bad cost,oops,2,1,500',
+      'c,2026-10-21 10:00,shop,Truncated',
+      'd,2026-10-22 10:00,shop,Missing turns,0, ,1,500',
+      'negative,2026-10-23 10:00,shop,Negative tokens,0,2,1,-500',
+      'fraction,2026-10-23 10:00,shop,Fractional turns,0,1.5,1,500',
+      'percent,2026-10-23 10:00,shop,Invalid percentage,0,1,1,500,50,101',
+      'e,,shop,Missing start,0,1,1,500',
+      'bad-day,!,shop,Invalid start,0,1,1,500',
+      'bad-date,2026-02-30 10:00,shop,Invalid day,0,1,1,500',
+      'f,2026-10-24 10:00,shop,Unknown price,,2,1,500,50,,,,,,import,unpriced-model',
+    ].join('\n')
+    const tasks = tasksFrom(csv)
+    expect(tasks.map(t => [t.name, t.cost, t.tokens])).toEqual([['Free', 0, 0], ['Unknown price', null, 500]])
+    expect(dataOf(boardHtml(tasks, Date.UTC(2026, 9, 25))).tasks).toEqual(tasks)
+  })
+
+  test('cost totals and averages use only sessions with a known price', () => {
+    const unknown = { cost: null }
+    expect(costSummary([{ cost: 4 }, unknown, { cost: 0 }])).toEqual({ total: 4, average: 2 })
+    expect(costSummary([unknown])).toEqual({ total: null, average: null })
+    expect(costSummary([{ cost: 0 }])).toEqual({ total: 0, average: 0 })
   })
 
   const dataOf = (html: string) => JSON.parse(/<script type="application\/json" id="board-data">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? 'null')
