@@ -94,7 +94,7 @@ test('a copied reply cannot make a fork cost stale, but new owned work does', t 
       { type: 'cost-state', sessionId: costId, totalCostUSD: 1.50 }, ...tail]);
   }
   run();
-  assert.deepEqual(rows().slice(1).map(r => [r.name, r.cost_usd]), [
+  assert.deepEqual(rows().slice(1).map(r => [r.name, r.cost_usd]).sort(([a], [b]) => a.localeCompare(b)), [
     ['bbbb-final', '1.50'], ['cccc-stale', ''], ['dddd-wrong', ''],
   ]);
 });
@@ -110,6 +110,31 @@ test('a subagent-only fork uses its own model and only a cost covering its last 
   assert.deepEqual(rows().slice(1).map(r => [r.cost_usd, r.model, +r.tokens_total, +r.turns]), [
     ['1.50', 'unpriced-model', 1110, 0], ['', 'unpriced-model', 1110, 0],
   ]);
+});
+
+for (const [parentId, forkId] of [['aaaa', 'zzzz'], ['zzzz', 'aaaa']]) {
+  test(`verified parent and fork bills survive ID order ${parentId}/${forkId}`, t => {
+    const { write, rows } = fixture(t);
+    const history = [prompt('00:00', 'Parent'), reply('00:05', 'a1', 110, 'unpriced'), reply('00:10', 'a2', 110, 'unpriced')];
+    write(parentId, [...history, { type: 'cost-state', sessionId: parentId, totalCostUSD: 1.50 }]);
+    write(forkId, [...history, prompt('01:00', 'Fork'), reply('01:10', 'b1', 110, 'unpriced'),
+      { type: 'cost-state', sessionId: forkId, totalCostUSD: 2.50 }]);
+    run();
+    assert.deepEqual(rows().map(r => [r.name, +r.tokens_total, +r.turns, r.cost_usd]), [
+      ['Parent', 2220, 1, '1.50'], ['Fork', 1110, 1, '2.50'],
+    ]);
+  });
+}
+
+test('a distinct process charge survives even when every reply was copied', t => {
+  const { write, rows } = fixture(t);
+  write('aaaa-original', [...parent, { type: 'cost-state', sessionId: 'aaaa-original', totalCostUSD: 1.50 }]);
+  write('bbbb-copy', [...parent, { type: 'cost-state', sessionId: 'bbbb-copy', timestamp: at('02:00'), totalCostUSD: 0.75 }]);
+  write('cccc-copy', [...parent, { type: 'cost-state', sessionId: 'aaaa-original', totalCostUSD: 1.50 }]);
+  run();
+  assert.deepEqual(rows().map(r => [+r.tokens_total, +r.turns, r.cost_usd]), [[2220, 1, '1.50'], [0, 0, '0.75']]);
+  assert.equal(rows()[1].key, `bbbb-copy-${Date.parse(at('02:00'))}`);
+  assert.equal(rows()[1].model, '');
 });
 
 test('a failed parent or fork write can be retried across projects', t => {

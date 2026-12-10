@@ -367,8 +367,9 @@ function readSession(id, copies) {
 }
 
 // Only reply IDs and usage survive the scan. Reread main transcripts for timing only when a fork lost replies.
-function forkInfo(session, dropped, lastWorkMs) {
+function forkInfo(session, dropped, lastWorkMs, onlyCharge) {
   let own = null;
+  let costTime = NaN;
   let longest = 0;
   let info;
   for (const copy of session.copies) {
@@ -380,7 +381,10 @@ function forkInfo(session, dropped, lastWorkMs) {
       const costMs = ms(cost);
       const coversWork = Number.isFinite(costMs) && Number.isFinite(lastWorkMs)
         ? costMs >= lastWorkMs : records.some(r => reply(r) && !dropped.has(r.message.id));
-      if (coversWork) own = Math.max(own ?? 0, cost.totalCostUSD);
+      if ((onlyCharge || coversWork) && (own === null || cost.totalCostUSD > own)) {
+        own = cost.totalCostUSD;
+        costTime = costMs;
+      }
     }
     if (!copy.cwd || records.length <= longest) continue;
     const candidate = sessionInfo(records, session.accepts, dropped);
@@ -389,7 +393,7 @@ function forkInfo(session, dropped, lastWorkMs) {
       info = candidate;
     }
   }
-  return { info, own };
+  return { info, own, costTime };
 }
 
 function groupSharedReplies(sessions) {
@@ -434,14 +438,14 @@ function sessionRow(session, dropped) {
     lastWorkMs = Math.max(lastWorkMs, message.lastMs);
   }
   if (!dropped.size) return csvRow(session.id, session.project, withUsage(session.info, kept, session.own));
-  const { info, own } = forkInfo(session, dropped, lastWorkMs);
+  const { info, own, costTime } = forkInfo(session, dropped, lastWorkMs, !kept.length);
   if (info) return csvRow(session.id, session.project, withUsage(info, kept, own));
-  if (!kept.length) return null;
-  // A fork can have new subagent usage even when every main reply was copied.
+  if (!kept.length && !(own > 0)) return null;
+  // All main replies were copied. Retain any new subagent work or separately reported process charge.
   const models = new Map();
   for (const { model } of kept) models.set(model, (models.get(model) || 0) + 1);
-  const model = [...models.keys()].sort((a, b) => models.get(b) - models.get(a))[0];
-  const startedMs = Number.isFinite(firstWorkMs) ? firstWorkMs : session.info.startedMs;
+  const model = [...models.keys()].sort((a, b) => models.get(b) - models.get(a))[0] || '';
+  const startedMs = [firstWorkMs, costTime, session.info.startedMs].find(Number.isFinite);
   return csvRow(session.id, session.project, withUsage({ ...session.info, model, startedMs, turns: 0, agentMs: 0 }, kept, own));
 }
 
@@ -484,7 +488,8 @@ function run() {
     loaded.push(session);
   }
   // Commit owners before any fork that depends on them, including across project files.
-  loaded.sort((a, b) => a.start - b.start || (a.id < b.id ? -1 : 1));
+  // A fork can copy the parent's first timestamp too. A strict subset of its replies belongs first.
+  loaded.sort((a, b) => a.start - b.start || a.messages.size - b.messages.size || (a.id < b.id ? -1 : 1));
   groupSharedReplies(loaded);
   // Batch independent sessions by file. A fork that drops replies is published after all its owners.
   const stages = [];
