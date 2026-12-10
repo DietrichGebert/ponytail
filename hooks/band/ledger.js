@@ -302,10 +302,32 @@ function readTask({ file, key, legacyKey, claimLegacy }) {
   return selected;
 }
 
+// A session keeps its key when its folder, and so its project, changes (#1611): its row is then
+// in another project's ledger. Move it into this one. Own file first: a failure between the two
+// writes leaves the row twice, never nowhere; a row changed meanwhile is left where it was.
+function adoptTask({ file, from, key, legacyKey }) {
+  const source = fs.readFileSync(from, 'utf8');
+  const row = matchingRow(ledgerRows(source), key, legacyKey);
+  if (!row) return '';
+  const header = source.split('\n', 1)[0].replace(/\r$/, '');
+  updateLedger(file, csv => {
+    const rows = ledgerRows(csv);
+    if (matchingRow(rows, key, legacyKey)) return null;
+    return [csv ? csv.split('\n', 1)[0].replace(/\r$/, '') : header, ...rows, row].join('\n') + '\n';
+  });
+  updateLedger(from, csv => {
+    const rows = ledgerRows(csv);
+    const kept = rows.filter(r => r !== row);
+    return kept.length === rows.length ? null : [header, ...kept].join('\n') + '\n';
+  });
+  return header + '\n' + row;
+}
+
 if (require.main === module) {
   try {
     const input = JSON.parse(fs.readFileSync(0, 'utf8'));
-    if (input.read) process.stdout.write(readTask(input));
+    if (input.adopt) process.stdout.write(adoptTask(input));
+    else if (input.read) process.stdout.write(readTask(input));
     else upsertLedger(input.file, input.header, input.key, input.row, input.legacyKey, input.restoredKey);
   } catch (e) {
     process.stderr.write(`${e.message}\n`);
@@ -313,4 +335,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { atomicWrite, updateLedger, upsertLedger, ledgerRows, rowKey, csvField };
+module.exports = { adoptTask, atomicWrite, updateLedger, upsertLedger, ledgerRows, rowKey, csvField };

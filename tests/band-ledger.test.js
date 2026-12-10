@@ -5,7 +5,7 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const test = require('node:test');
 
-const { atomicWrite, updateLedger, upsertLedger } = require('../hooks/band/ledger');
+const { adoptTask, atomicWrite, updateLedger, upsertLedger } = require('../hooks/band/ledger');
 
 const HEADER = 'key,value';
 const helper = path.join(__dirname, '../hooks/band/ledger.js');
@@ -332,4 +332,34 @@ test('a late token in an empty primary claim belongs to the adapter that created
   });
   assert.equal(fs.readFileSync(file, 'utf8'), 'original\npeer\nlocal\n');
   assert.equal(attempts, 2);
+});
+
+test("a task row left in another project's ledger moves into this one, once, and the other rows stay", async t => {
+  const dir = tempDir(t);
+  const own = path.join(dir, 'shop.csv');
+  const old = path.join(dir, 'old.csv');
+  const row = 's1-0,1970-01-01 00:00,old,"Fix the cart,\nagain",0.50,3,12.0,9000,100';
+  fs.writeFileSync(own, `${HEADER}\nmine-1,keep\n`);
+  fs.writeFileSync(old, `${HEADER}\nother-1,stay\n${row}\n`);
+
+  const moved = await runWriter({ adopt: true, file: own, from: old, key: 's1-0', legacyKey: 's1-0' });
+  assert.equal(moved, `${HEADER}\n${row}`);
+  assert.equal(fs.readFileSync(own, 'utf8'), `${HEADER}\nmine-1,keep\n${row}\n`);
+  assert.equal(fs.readFileSync(old, 'utf8'), `${HEADER}\nother-1,stay\n`);
+  assertReleased(dir, ['old.csv', 'shop.csv']);
+
+  // Nothing left to move: the second call changes nothing.
+  assert.equal(adoptTask({ file: own, from: old, key: 's1-0', legacyKey: 's1-0' }), '');
+  assert.equal(fs.readFileSync(old, 'utf8'), `${HEADER}\nother-1,stay\n`);
+});
+
+test('a moved task row lands in a project that has no ledger yet, and an old short key still matches', t => {
+  const dir = tempDir(t);
+  const own = path.join(dir, 'new.csv');
+  const old = path.join(dir, 'old.csv');
+  fs.writeFileSync(old, `${HEADER}\nabcdefgh-0,legacy\n`);
+  const moved = adoptTask({ file: own, from: old, key: 'abcdefgh-1234-0', legacyKey: 'abcdefgh-0' });
+  assert.equal(moved, `${HEADER}\nabcdefgh-0,legacy`);
+  assert.equal(fs.readFileSync(own, 'utf8'), `${HEADER}\nabcdefgh-0,legacy\n`);
+  assert.equal(fs.readFileSync(old, 'utf8'), `${HEADER}\n`);
 });

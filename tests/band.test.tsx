@@ -557,6 +557,39 @@ for (const sendNames of [undefined, false, true]) {
   })
 }
 
+test("a session that restarts in another folder brings its row over from the old project's ledger", async ($, on) => {
+  mock.clock(on)
+  mock.store(on)
+  const dir = '/home/u/.config/ponytail/band'
+  const row = 's1-0,1970-01-01 00:00,old,Fix the cart,0.50,3,12.0,9000,100,,0,0,0,not run,full'
+  const files: Record<string, string> = { [`${dir}/old.csv`]: `${CSV_HEADER}\n${row}\n`, [`${dir}/misc.csv`]: `${CSV_HEADER}\n` }
+  const adopted: unknown[] = []
+  on('env.get', ($, e) => ({ value: e.name === 'XDG_CONFIG_HOME' ? '/home/u/.config' : undefined }))
+  on('session.repo', () => ({ value: { root: '/repo/shop' } }) as never)
+  on('session.id', () => ({ value: 's1' }))
+  on('session.usage', () => ({ value: { startedAt: 0, cost: { usd: 0.5 } } }) as never)
+  on('process.run', ($, e) => {
+    if (e.argv[0] === 'node') {
+      adopted.push(JSON.parse(e.init!.stdin!))
+      return { value: { exitCode: 0, stdout: `${CSV_HEADER}\n${row}`, stderr: '' } } as never
+    }
+    return { value: { exitCode: 1, stdout: '', stderr: '' } } as never
+  })
+  on('fs.exists', ($, e) => ({ value: e.path in files }))
+  on('fs.read', ($, e) => (e.path in files ? { value: files[e.path] } : { deny: 'missing' }) as never)
+  on('fs.list', () => ({ value: Object.keys(files).map(p => ({ name: p.slice(dir.length + 1), kind: 'file' })) }) as never)
+  on('fs.write', () => ({ value: undefined }))
+  on('session.start', ($, e) => ({ cwd: e.cwd }))
+  await $.session.start({ cwd: '/repo/shop', surface: null } as never)
+  // Only the ledger that holds the row goes to the writer, which moves it into this project's file.
+  expect(adopted).toEqual([{ adopt: true, file: `${dir}/shop.csv`, from: `${dir}/old.csv`, key: 's1-0', legacyKey: 's1-0' }])
+  const ui = await $.ui.mount({ plugin: 'ponytail', surface: 'terminal', ...BAND })
+  await ui.press({ key: 'details' })
+  // The counters go on from the row (12 minutes of agent time), not from zero.
+  expect(await ui.find({ type: 'Text', text: /12m/ })).toBeDefined()
+  await ui.unmount()
+})
+
 test('the transcript is found with no classic hook, in its named folder or any other', async ($, on) => {
   mock.clock(on)
   mock.store(on)

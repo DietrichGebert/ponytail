@@ -225,9 +225,28 @@ async function openBoard($: EngineInterface) {
   await $.process.run(windows ? ['cmd', '/c', 'start', '', file] : [mac ? 'open' : 'xdg-open', file])
 }
 
+// A session keeps its key when its folder, and so its project, changes (#1611): its row is then in another project's
+// ledger. Plain reads find it; the writer moves it under the lock only when there is one.
+async function adoptedTask($: EngineInterface, file: string, key: string, legacyKey: string) {
+  const dir = await ledgerDir($)
+  for (const f of await $.fs.list(dir).catch(() => [])) {
+    const from = `${dir}/${f.name}`
+    if (f.kind !== 'file' || !f.name.endsWith('.csv') || from === file) continue
+    const text = await $.fs.read(from).catch(() => '')
+    if (!text.includes(key) && !text.includes(legacyKey)) continue
+    const moved = await $.process.run(['node', ledgerWriter], { stdin: JSON.stringify({ adopt: true, file, from, key, legacyKey }) })
+    if (moved.exitCode === 0 && moved.stdout !== '') return moved.stdout
+  }
+  return undefined
+}
+
 async function taskToResume($: EngineInterface, file: string, key: string, claimLegacy: boolean) {
   const legacyKey = legacyTaskKey(key)
   const csv = await $.fs.read(file).catch(() => undefined)
+  if (claimLegacy && !(csv?.includes(key) || csv?.includes(legacyKey))) {
+    const adopted = await adoptedTask($, file, key, legacyKey)
+    if (adopted !== undefined) return adopted
+  }
   // Ordinary reads stay in the engine. Only a possible legacy match needs a locked lookup.
   if (csv !== undefined && (!claimLegacy || key === legacyKey || !csv.includes(legacyKey.replace(/"/g, '""')))) return csv
   if (csv === undefined && !(await $.fs.exists(file))) return ''
