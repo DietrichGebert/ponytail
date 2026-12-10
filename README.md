@@ -135,6 +135,8 @@ In Claude Code, ponytail now shows a band above the prompt: what the current tas
 
 **Board** opens a local page with every task across your projects: cost, agent time and tokens over time, every session with its tests, and the days you worked. By default, everything stays on your machine, in `~/.config/ponytail/band/`. `/ponytail band import` adds your past Claude Code sessions to it, with their cost, agent time and tokens.
 
+The local board uses full session IDs for new entries. When local recording is on, resuming an older entry matches its eight-character prefix and start time and claims it under the full ID before restoring its totals. During history import, an old prefix can still hide another session with the same prefix. Older plugin versions can display full-ID entries but need the old key to resume them.
+
 ## How it works
 
 <p align="center">

@@ -17,6 +17,7 @@ export type Band = {
   busyMs: number
   name: string
   project: string
+  ledgerKey?: string
   session: string
   transcript: string
   reused: string[]
