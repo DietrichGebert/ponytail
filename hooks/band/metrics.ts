@@ -1,45 +1,25 @@
 // Pure helpers for the band: no `$`, so the tests call them directly.
 
+import { definitionRules } from './definition-search.mjs'
 import { duration, elapsed, fmtTokens, parseCsv } from './board'
 import type { Band, Tokens } from './types'
 
+export { DEF_PATHS, GREP_DEFS } from './definition-search.mjs'
 export { duration, elapsed, fmtTokens }
 
 // Same skip rules as ponytail-map.js: tests, vendored and generated code are not "reuse".
 const SKIP_DIR = /(^|\/)(node_modules|\.git|dist|build|out|vendor|venv|\.venv|__pycache__|coverage|\.next|target|migrations|fixtures|tests?|__tests__|spec)(\/|$)/
 const SKIP_FILE = /(^|\/)(test_[^/]*|[^/]*(_test|\.test|\.spec|\.gen|\.min|\.d)\.[a-z]+)$/
 
-// Top-level definitions per language, close to ponytail-map.js, plus plain JS functions.
-// shortcut: regex, not a parser; nested and dynamic definitions are missed. Use tree-sitter if it matters.
-const DEFS: [RegExp, RegExp[]][] = [
-  [/\.py$/, [/^(?:async\s+)?def\s+([A-Za-z]\w*)/gm, /^class\s+([A-Za-z]\w*)/gm]],
-  [/\.[cm]?[jt]sx?$/, [
-    /^export\s+(?:default\s+)?(?:async\s+)?(?:function\*?|class|const|let|var)\s+([A-Za-z_$][\w$]*)/gm,
-    /^(?:async\s+)?function\*?\s+([A-Za-z_$][\w$]*)/gm,
-  ]],
-  [/\.go$/, [/^func\s+(?:\([^)]*\)\s*)?([A-Za-z]\w*)/gm]],
-  [/\.rs$/, [/^(?:pub\s+)?(?:async\s+)?fn\s+(\w+)/gm]],
-  [/\.rb$/, [/^\s*def\s+(?:self\.)?([A-Za-z]\w*[?!]?)/gm]],
-]
-
-// Lines worth a closer look; the per-language regexes above decide.
-export const GREP_DEFS = '^[[:space:]]*(export|async|def|class|function|func|pub|fn)[[:space:]]'
-
-// Pathspecs for that grep: only the files DEFS reads, so saved HTML and minified bundles are never scanned (#1443).
-export const DEF_PATHS = [
-  '*.py', '*.js', '*.jsx', '*.ts', '*.tsx', '*.mjs', '*.cjs', '*.mts', '*.cts', '*.go', '*.rs', '*.rb',
-  ':(exclude)*.min.*', ':(exclude,glob)**/node_modules/**', ':(exclude,glob)**/vendor/**', ':(exclude,glob)**/dist/**',
-]
-
 // Names too generic to say anything about reuse.
 const GENERIC = new Set(['main', 'init', 'run', 'get', 'set', 'test', 'setup', 'open', 'close', 'read', 'write', 'start', 'stop', 'load', 'save', 'update', 'create', 'delete', 'handle', 'render', 'index', 'new', 'call', 'apply'])
 
-export const isCode = (file: string) => DEFS.some(([ext]) => ext.test(file))
+export const isCode = (file: string) => definitionRules(file) !== undefined
 
 export const isSource = (file: string) => isCode(file) && !SKIP_DIR.test(file) && !SKIP_FILE.test(file)
 
 export function defsIn(file: string, text: string): string[] {
-  const rules = DEFS.find(([ext]) => ext.test(file))?.[1] ?? []
+  const rules = definitionRules(file) ?? []
   const names = new Set<string>()
   for (const re of rules) for (const m of text.matchAll(re)) if (m[1]) names.add(m[1])
   return [...names]
@@ -288,12 +268,6 @@ export const csvRow = (s: Snapshot) =>
   [s.key, s.started, s.project, s.name, s.cost.toFixed(2), s.turns, (s.agentMs / 60000).toFixed(1), totalTokens(s.tokens), s.tokens.output, s.reuse, s.reused, s.created, s.callersOpen, s.tests, s.level, s.model]
     .map(csvField)
     .join(',')
-
-// One row per session, replaced on every turn, so the file stays a table of tasks.
-export function upsertCsv(existing: string, s: Snapshot): string {
-  const rows = existing.split('\n').filter(line => line !== '' && !line.startsWith('key,') && !line.startsWith(`${s.key},`))
-  return [CSV_HEADER, ...rows, csvRow(s)].join('\n') + '\n'
-}
 
 // shortcut: no share below 3 functions, where one new helper would read as "0% reuse"; tune the 3 if it shows too late.
 export const percent = (reused: number, created: number) =>
