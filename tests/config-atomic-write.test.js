@@ -6,7 +6,7 @@ const { test } = require('node:test');
 const { getConfigPath, writeDefaultMode } = require('../hooks/ponytail-config');
 
 function fixture(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ponytail-config-write-'));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'ponytail-config-write-')));
   const previous = process.env.XDG_CONFIG_HOME;
   process.env.XDG_CONFIG_HOME = root;
   t.after(() => {
@@ -93,6 +93,64 @@ test('updating a symlinked config preserves the link and private target permissi
   });
   assert.equal(fs.statSync(target).mode & 0o777, 0o600);
   assert.deepEqual(fs.readdirSync(root).sort(), ['managed-config.json', 'ponytail']);
+});
+
+test('first save follows relative links to a missing configuration file', {
+  skip: process.platform === 'win32',
+}, (t) => {
+  const { root, file } = fixture(t);
+  const target = path.join(root, 'managed.json');
+  fs.symlinkSync('alias.json', file);
+  fs.symlinkSync('../managed.json', path.join(path.dirname(file), 'alias.json'));
+  assert.equal(writeDefaultMode('lite'), 'lite');
+  assert.equal(fs.readlinkSync(file), 'alias.json');
+  assert.equal(fs.readlinkSync(path.join(path.dirname(file), 'alias.json')), '../managed.json');
+  assert.deepEqual(JSON.parse(fs.readFileSync(target, 'utf8')), { defaultMode: 'lite' });
+});
+
+test('a cleanup error does not change the result of a committed or failed save', (t) => {
+  const { file } = fixture(t);
+  t.mock.method(fs, 'rmdirSync', () => { throw Object.assign(new Error('busy stage'), { code: 'EBUSY' }); });
+  assert.equal(writeDefaultMode('lite'), 'lite');
+  const failure = new Error('could not write stage');
+  t.mock.method(fs, 'writeFileSync', () => { throw failure; });
+  assert.throws(() => writeDefaultMode('full'), (error) => error === failure);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { defaultMode: 'lite' });
+});
+
+test('macOS config keeps its explicit ACL and group on replacement', {
+  skip: process.platform !== 'darwin',
+}, (t) => {
+  const { file } = fixture(t);
+  fs.writeFileSync(file, '{}', { mode: 0o640 });
+  const stat = fs.statSync(file);
+  const group = process.getgroups().find(gid => gid !== stat.gid);
+  if (group !== undefined) fs.chownSync(file, stat.uid, group);
+  const { execFileSync } = require('node:child_process');
+  execFileSync('/bin/chmod', ['+a', 'everyone deny execute', file]);
+  const acl = () => execFileSync('/bin/ls', ['-le', file], { encoding: 'utf8' }).split('\n').slice(1).join('\n');
+  const before = acl();
+  assert.match(before, /deny execute/);
+  assert.equal(writeDefaultMode('ultra'), 'ultra');
+  assert.equal(acl(), before);
+  assert.equal(fs.statSync(file).gid, group === undefined ? stat.gid : group);
+});
+
+test('a Windows config keeps its protected access rules on replacement', {
+  skip: process.platform !== 'win32',
+}, (t) => {
+  const { file } = fixture(t);
+  fs.writeFileSync(file, '{}');
+  const { execFileSync } = require('node:child_process');
+  execFileSync('icacls.exe', [file, '/inheritance:d']);
+  const descriptor = () => execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    '(Get-Acl -LiteralPath $env:PONYTAIL_TEST_CONFIG).Sddl'], {
+    env: { ...process.env, PONYTAIL_TEST_CONFIG: file }, encoding: 'utf8',
+  }).trim();
+  const before = descriptor();
+  assert.match(before, /D:P/);
+  assert.equal(writeDefaultMode('lite'), 'lite');
+  assert.equal(descriptor(), before);
 });
 
 for (const code of ['EACCES', 'EIO', 'EMFILE']) {

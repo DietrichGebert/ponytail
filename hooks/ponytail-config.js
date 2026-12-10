@@ -138,6 +138,48 @@ function getHideStatus() {
   }
 }
 
+// realpath also detects link loops. For a first save, follow links to the missing leaf.
+function configWriteTarget(file) {
+  try { return fs.realpathSync.native(file); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+  let link;
+  try { link = fs.readlinkSync(file); }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return path.join(fs.realpathSync.native(path.dirname(file)), path.basename(file));
+  }
+  // Keep ".." for the OS to resolve after any symlink in the containing path.
+  return configWriteTarget(path.isAbsolute(link) ? link : path.dirname(file) + path.sep + link);
+}
+
+function stageExistingConfig(source, staged, prior) {
+  const { execFileSync } = require('child_process');
+  if (process.platform === 'win32') {
+    fs.closeSync(fs.openSync(staged, 'wx'));
+    // Access rules can be explicit or inherited. Verify the staged descriptor before publication.
+    const script = [
+      "$ErrorActionPreference = 'Stop'",
+      "$sections = [Security.AccessControl.AccessControlSections]'Owner,Group,Access'",
+      "$acl = Get-Acl -LiteralPath $env:PONYTAIL_CONFIG_SOURCE",
+      "Set-Acl -LiteralPath $env:PONYTAIL_CONFIG_STAGE -AclObject $acl",
+      "$copy = Get-Acl -LiteralPath $env:PONYTAIL_CONFIG_STAGE",
+      "if ($copy.GetSecurityDescriptorSddlForm($sections) -cne $acl.GetSecurityDescriptorSddlForm($sections)) { throw 'Config access rules could not be preserved' }",
+    ].join('\n');
+    const powershell = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', script], {
+      env: { ...process.env, PONYTAIL_CONFIG_SOURCE: source, PONYTAIL_CONFIG_STAGE: staged },
+      windowsHide: true, stdio: 'pipe',
+    });
+  } else {
+    // cp -p preserves POSIX ACLs. Some systems silently skip an owner or group they cannot set.
+    execFileSync('/bin/cp', ['-p', source, staged], { stdio: 'pipe' });
+    const copy = fs.statSync(staged);
+    if (copy.uid !== prior.uid || copy.gid !== prior.gid || copy.mode !== prior.mode) {
+      throw new Error('Cannot preserve config file ownership or permissions');
+    }
+  }
+}
+
 function writeDefaultMode(mode) {
   // ponytail: only a runtime level can be a default; review is session-only (#377).
   const normalized = normalizeMode(mode);
@@ -145,30 +187,32 @@ function writeDefaultMode(mode) {
 
   const configPath = getConfigPath();
   fs.mkdirSync(path.dirname(configPath), { recursive: true });
+  const targetPath = configWriteTarget(configPath);
   let config = {};
   try {
-    config = JSON.parse(fs.readFileSync(configPath, 'utf8').replace(/^\uFEFF/, ''));
+    config = JSON.parse(fs.readFileSync(targetPath, 'utf8').replace(/^\uFEFF/, ''));
     if (!config || typeof config !== 'object' || Array.isArray(config)) config = {};
   } catch (error) {
     if (!(error instanceof SyntaxError) && error.code !== 'ENOENT') throw error;
   }
   config.defaultMode = normalized;
   let existing;
-  try { existing = fs.lstatSync(configPath); }
+  try { existing = fs.statSync(targetPath); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
-  // Follow an existing managed config link instead of replacing the link itself.
-  const targetPath = existing && existing.isSymbolicLink() ? fs.realpathSync(configPath) : configPath;
-  const permissions = existing ? fs.statSync(targetPath).mode & 0o777 : 0o666;
   if (existing) fs.accessSync(targetPath, fs.constants.W_OK);
   // Write beside the target so a partial write or failed rename cannot truncate it.
   const temporaryDir = fs.mkdtempSync(path.join(path.dirname(targetPath), '.ponytail-config-'));
   const temporaryFile = path.join(temporaryDir, 'config.json');
   try {
-    fs.writeFileSync(temporaryFile, JSON.stringify(config, null, 2), { encoding: 'utf8', flag: 'wx', mode: permissions });
-    if (existing) fs.chmodSync(temporaryFile, permissions);
+    if (existing) stageExistingConfig(targetPath, temporaryFile, existing);
+    fs.writeFileSync(temporaryFile, JSON.stringify(config, null, 2), { encoding: 'utf8', flag: existing ? 'w' : 'wx' });
     fs.renameSync(temporaryFile, targetPath);
+  } catch (error) {
+    try { fs.unlinkSync(temporaryFile); } catch (_) { /* Preserve the save error. */ }
+    throw error;
   } finally {
-    fs.rmSync(temporaryDir, { recursive: true, force: true });
+    // A failed cleanup after rename must not turn a committed save into a reported failure.
+    try { fs.rmdirSync(temporaryDir); } catch (_) { /* An empty stage may remain. */ }
   }
   return normalized;
 }
