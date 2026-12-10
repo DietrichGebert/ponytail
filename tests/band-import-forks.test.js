@@ -142,6 +142,23 @@ for (const [parentCost, expectedChild] of [[4.10, '0.10'], [1.08, '3.04']]) {
   });
 }
 
+for (const [both, one] of [['aaaa', 'zzzz'], ['zzzz', 'aaaa']]) {
+  test(`shared prices fit overlapping process charges in either fork ID order ${both}/${one}`, t => {
+    const { write, rows } = fixture(t);
+    const priced = (time, id, input) => ({
+      type: 'assistant', timestamp: at(time), message: { id, model: 'claude-opus-5-5', usage: { input_tokens: input } },
+    });
+    const [a, b] = [priced('00:05', 'a', 250000), priced('00:10', 'b', 250000)];
+    write('parent', [prompt('00:00', 'Parent'), a, b]);
+    write(both, [prompt('01:00', 'Both'), a, b, priced('01:10', 'extra-both', 10000),
+      { type: 'cost-state', sessionId: both, totalCostUSD: 1.04 }]);
+    write(one, [prompt('01:00', 'One'), a, priced('01:10', 'extra-one-1', 10000), priced('01:20', 'extra-one-2', 10000),
+      { type: 'cost-state', sessionId: one, totalCostUSD: 1.08 }]);
+    run();
+    assert.deepEqual(Object.fromEntries(rows().map(r => [r.name, r.cost_usd])), { Parent: '0.00', Both: '1.04', One: '1.08' });
+  });
+}
+
 test('a distinct process charge survives even when every reply was copied', t => {
   const { write, rows } = fixture(t);
   write('aaaa-original', [...parent, { type: 'cost-state', sessionId: 'aaaa-original', totalCostUSD: 1.50 }]);

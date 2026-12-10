@@ -449,6 +449,88 @@ function retainedStats(session, dropped) {
   return withUsage({ ...session.info, model, startedMs, turns: 0, agentMs: 0 }, kept, own);
 }
 
+// Match shared estimates to reported charges. Reverse edges let a bill move from one reply
+// to another when a second bill covers only the first (a capacitated bipartite matching).
+function coverSharedPrices(sessions, pricing) {
+  const source = [], sink = [];
+  function connect(from, to, capacity) {
+    const back = { to: from, capacity: 0 };
+    const edge = { to, capacity, back };
+    back.back = edge;
+    from.push(edge);
+    to.push(back);
+    return edge;
+  }
+  const bills = new Map();
+  for (const [id, { stats }] of pricing) {
+    if (stats.estimate === null || !(stats.own > stats.estimate)) continue;
+    const bill = [];
+    bills.set(id, bill);
+    connect(source, bill, stats.own - stats.estimate);
+  }
+  if (!bills.size) return;
+  const groups = [];
+  for (const session of sessions) {
+    const row = pricing.get(session.id);
+    if (!row || !(row.stats.estimate > (row.stats.own || 0))) continue;
+    const owner = [];
+    const byBills = new Map();
+    for (const [id, copies] of session.shared) {
+      if (copies.owner !== session || !copies.message.usage) continue;
+      const price = replyCost(copies.message.model, copies.message.usage);
+      const eligible = copies.ids.filter(s => bills.has(s));
+      if (!(price > 0) || !eligible.length) continue;
+      // Replies seen by exactly the same processes share one edge, even for long copied histories.
+      const key = eligible.join('\0');
+      let group = byBills.get(key);
+      if (!group) {
+        const node = [];
+        for (const bill of eligible) connect(bills.get(bill), node, Infinity);
+        group = { row, edge: connect(node, owner, 0), replies: [] };
+        byBills.set(key, group);
+        groups.push(group);
+      }
+      group.edge.capacity += price;
+      group.replies.push([id, price]);
+    }
+    if (byBills.size) connect(owner, sink, row.stats.estimate - (row.stats.own || 0));
+  }
+  for (;;) {
+    const via = new Map([[source, null]]);
+    const queue = [source];
+    for (let i = 0; i < queue.length && !via.has(sink); i++) {
+      for (const edge of queue[i]) {
+        if (edge.capacity <= 0 || via.has(edge.to)) continue;
+        via.set(edge.to, edge);
+        queue.push(edge.to);
+      }
+    }
+    if (!via.has(sink)) break;
+    const path = [];
+    let amount = Infinity;
+    for (let at = sink; at !== source;) {
+      const edge = via.get(at);
+      path.push(edge);
+      amount = Math.min(amount, edge.capacity);
+      at = edge.back.to;
+    }
+    for (const edge of path) {
+      edge.capacity -= amount;
+      edge.back.capacity += amount;
+    }
+  }
+  for (const { row, edge, replies } of groups) {
+    let covered = edge.back.capacity;
+    row.stats.cost = Math.max(row.stats.own || 0, row.stats.cost - covered);
+    for (const [id, price] of replies) {
+      if (covered <= 0) break;
+      const credit = Math.min(price, covered);
+      row.credits.set(id, credit);
+      covered -= credit;
+    }
+  }
+}
+
 // A shared reply can belong to one row while its price is already in another process's final charge.
 function planRows(sessions, recorded) {
   const pending = sessions.filter(s => !alreadyRecorded(recorded, s.id));
@@ -461,27 +543,9 @@ function planRows(sessions, recorded) {
     const dropped = droppedReplies(session, empty);
     const stats = retainedStats(session, dropped);
     if (!stats) continue;
-    const spare = stats.estimate === null ? 0 : Math.max(0, (stats.own || 0) - stats.estimate);
-    pricing.set(session.id, { stats, dropped, spare, credits: new Map() });
+    pricing.set(session.id, { stats, dropped, credits: new Map() });
   }
-  for (const session of sessions) {
-    const row = pricing.get(session.id);
-    if (!row || !(row.stats.estimate > (row.stats.own || 0))) continue;
-    for (const [id, copies] of session.shared) {
-      if (copies.owner !== session || row.dropped.has(id) || !copies.message.usage) continue;
-      let price = replyCost(copies.message.model, copies.message.usage);
-      for (const otherId of copies.ids) {
-        const other = pricing.get(otherId);
-        if (!other || !(other.spare > 0) || !(price > 0)) continue;
-        const covered = Math.min(price, other.spare, row.stats.cost - (row.stats.own || 0));
-        if (covered <= 0) break;
-        row.credits.set(id, (row.credits.get(id) || 0) + covered);
-        row.stats.cost -= covered;
-        other.spare -= covered;
-        price -= covered;
-      }
-    }
-  }
+  coverSharedPrices(sessions, pricing);
   // Retries must allocate the same reported dollars, including amounts used by an earlier ledger write.
   const planned = new Map();
   for (const session of pending) {
