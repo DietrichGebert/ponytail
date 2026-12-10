@@ -407,11 +407,12 @@ test('the locked ledger writer runs on Windows, where there is no mkdir', async 
   expect(written[0]?.endsWith('C:/Users/u/.config/ponytail/band/board.html')).toBe(true)
 })
 
-async function ledgerTurn(engine: Engine, on: On, opts: { usd: number; tokens?: number; fail?: 'ledger' | 'list' | 'read' | 'board' }) {
+async function ledgerTurn(engine: Engine, on: On, opts: { usd: number; tokens?: number; prompt?: string; fail?: 'ledger' | 'list' | 'read' | 'board' }) {
   mock.clock(on)
   mock.store(on)
   const basename = (file: string) => file.split(/[\\/]/).pop() ?? ''
   const written: string[] = []
+  let localRow = ''
   on('env.get', ($, e) => ({ value: e.name === 'XDG_CONFIG_HOME' ? '/cfg' : undefined }))
   on('session.repo', () => ({ value: { root: '/repo/shop' } }) as never)
   on('session.id', () => ({ value: 's1' }))
@@ -419,7 +420,9 @@ async function ledgerTurn(engine: Engine, on: On, opts: { usd: number; tokens?: 
   on('session.usage', () => ({ value: { startedAt: 0, cost: { usd: opts.usd } } }) as never)
   on('process.run', ($, e) => {
     if (e.argv[0] === 'node' && opts.fail !== 'ledger') {
-      written.push(basename(JSON.parse(e.init!.stdin!).file))
+      const ledger = JSON.parse(e.init!.stdin!)
+      localRow = ledger.row
+      written.push(basename(ledger.file))
       return { value: { exitCode: 0, stdout: '', stderr: '' } } as never
     }
     return { value: { exitCode: 1, stdout: '', stderr: '' } } as never
@@ -446,10 +449,11 @@ async function ledgerTurn(engine: Engine, on: On, opts: { usd: number; tokens?: 
   on('session.start', ($, e) => ({ cwd: e.cwd }))
   on('turn.complete', () => ({ text: '' }))
   await engine.session.start({ cwd: '/repo/shop', surface: null } as never)
+  if (opts.prompt) await engine.prompt.submit({ text: opts.prompt, wait: false, origin: { kind: 'composer' } })
   await engine.turn.complete({ answer: '', durationMs: 1000, usage: opts.tokens === undefined ? undefined : {
     input_tokens: opts.tokens, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0,
   } } as never)
-  return { written, status }
+  return { written, status, localRow }
 }
 
 test('a session that used no tokens and cost nothing writes no ledger row or board', async ($, on) => {
@@ -491,6 +495,22 @@ for (const [scenario, opts, warning] of [
     const { status } = await ledgerTurn($, on, opts)
     expect(sent).toBe(1)
     expect(status.at(-1)).toBe(warning)
+  })
+}
+
+for (const sendNames of [undefined, false, true]) {
+  const options = { webhookUrl: 'https://board.example.test/tasks', ...(sendNames === undefined ? {} : { sendNames }) }
+  test(`webhook task name with sendNames ${sendNames ?? 'unset'}`, { options }, async ($, on) => {
+    on('prompt.submit', ($, e) => ({ text: e.text }))
+    const sentNames: string[] = []
+    on('http.fetch', ($, e) => {
+      sentNames.push(JSON.parse(e.init!.body as string).name)
+      return { value: { ok: true, status: 200, headers: {}, body: '' } } as never
+    })
+    const name = 'Check cart totals'
+    const { localRow } = await ledgerTurn($, on, { usd: 0.5, prompt: name + '\nUse the sample order.' })
+    expect(tasksFrom(CSV_HEADER + '\n' + localRow).map(task => task.name)).toEqual([name])
+    expect(sentNames).toEqual([sendNames ? name : ''])
   })
 }
 
