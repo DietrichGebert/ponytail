@@ -60,6 +60,24 @@ const early = sessionStats([records[1], { type: 'cost-state', sessionId: 'abcd12
 assert.ok(Math.abs(early.cost - est) < 1e-9, 'a total written before later replies is not final');
 assert.equal(sessionStats([...records, { type: 'custom-title', customTitle: 'Cart totals' }]).name, 'Cart totals', 'the sidebar name wins');
 
+// A copied reply counts once regardless of which transcript supplies the complete counters or billing details.
+const splitUsage = { ...u(10, 5), cache_creation_input_tokens: 100, cache_creation: { ephemeral_1h_input_tokens: 100 } };
+const searchUsage = { ...u(10, 5), cache_creation_input_tokens: 100, server_tool_use: { web_search_requests: 3 } };
+const allWrites = { cache_creation_input_tokens: 10000 };
+const partialWrites = { ...allWrites, cache_creation: { ephemeral_5m_input_tokens: 1000 } };
+const lateOutput = { cache_creation: { ephemeral_5m_input_tokens: 10000 }, output_tokens: 100 };
+for (const [a, b, tokens, output, cost] of [
+  [splitUsage, searchUsage, 115, 5, replyCost('claude-opus-5-5', { ...splitUsage, server_tool_use: searchUsage.server_tool_use })],
+  [allWrites, partialWrites, 10000, 0, 0.05],
+  [{ ...allWrites, output_tokens: 1 }, lateOutput, 10100, 100, 0.052],
+  [u(12, 1), u(10, 3), 13, 3, replyCost('claude-opus-5-5', u(10, 3))],
+]) {
+  for (const [main, copy] of [[a, b], [b, a]]) {
+    const stats = sessionStats([prompt('00:00', 'Cache'), reply('00:10', 'one', main)], [reply('00:10', 'one', copy)]);
+    assert.deepEqual([stats.tokens, stats.output, stats.cost], [tokens, output, cost]);
+  }
+}
+
 // A session reopened a day later with a slash command: a new turn, and the day between is not work.
 const later = sessionStats([...records,
   { type: 'user', timestamp: '2026-10-02T10:00:00Z', message: { content: '<command-name>/ponytail</command-name>' } },
@@ -93,12 +111,20 @@ const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'ponytail-import-'));
 const projects = path.join(temp, 'claude', 'projects', '-work-shop');
 const firstId = 'abcd1234-1111-4111-8111-111111111111';
 fs.mkdirSync(path.join(projects, firstId, 'subagents'), { recursive: true });
-const withCwd = r => ({ ...r, cwd: '/work/shop/.claude/worktrees/brave-otter' });
-fs.writeFileSync(path.join(projects, firstId + '.jsonl'), records.map(withCwd).map(r => JSON.stringify(r)).join('\n') + '\n');
-fs.writeFileSync(path.join(projects, firstId, 'subagents', 'agent-1.jsonl'), sub.map(r => JSON.stringify(r)).join('\n'));
-fs.mkdirSync(path.join(projects, firstId, 'subagents', 'agent-unreadable.jsonl'));
-fs.writeFileSync(path.join(projects, firstId, 'subagents', 'agent-z.jsonl'),
-  JSON.stringify(reply('00:25', 's2', u(7000, 700))));
+const withCwd = r => ({ ...r, cwd: '/work/shop' });
+const worktree = path.join(path.dirname(projects), '-work-shop--claude-worktrees-brave-otter');
+const projectAgents = path.join(projects, firstId, 'subagents');
+const treeAgents = path.join(worktree, firstId, 'subagents');
+fs.mkdirSync(treeAgents, { recursive: true });
+const jsonl = rows => rows.map(r => JSON.stringify(r)).join('\n') + '\n';
+fs.writeFileSync(path.join(projects, firstId + '.jsonl'), jsonl(records.map(withCwd)));
+const treeCwd = '/work/shop/.claude/worktrees/brave-otter';
+const largeResult = { ...tool('00:20'), toolResult: 'x'.repeat(70000), cwd: treeCwd };
+fs.writeFileSync(path.join(worktree, firstId + '.jsonl'), jsonl([largeResult, records[2], reply('00:25', 'tree-main', u(10, 1))]));
+fs.mkdirSync(path.join(projectAgents, 'agent-unreadable.jsonl'));
+fs.writeFileSync(path.join(projectAgents, 'agent-shared.jsonl'), jsonl([reply('00:15', 's1', u(500, 1), 'claude-haiku-5-5'), reply('00:20', 'project-only', u(20, 2))]));
+fs.writeFileSync(path.join(treeAgents, 'agent-shared.jsonl'), jsonl([sub[0], reply('00:25', 'tree-only', u(30, 3))]));
+fs.writeFileSync(path.join(treeAgents, 'agent-z.jsonl'), jsonl([reply('00:25', 's2', u(7000, 700))]));
 fs.writeFileSync(path.join(projects, 'beef0000-1111.jsonl'), records.filter(r => !r.origin).map(withCwd).map(r => JSON.stringify(r)).join('\n'));
 const env = { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME };
 process.env.CLAUDE_CONFIG_DIR = path.join(temp, 'claude');
@@ -110,20 +136,28 @@ try {
   assert.equal(csv.split('\n')[0], CSV_HEADER, 'a desktop worktree counts for its repo');
   assert.ok(csv.includes(',shop,Fix the cart totals,'));
   const row = csv.split('\n')[1].split(',');
-  assert.equal(Number(row[CSV_HEADER.split(',').indexOf('tokens_total')]), s.tokens + 7700,
-    'one unreadable subagent transcript does not discard the other subagents');
-  assert.equal(Number(row[CSV_HEADER.split(',').indexOf('tokens_output')]), s.output + 700);
+  // The main copies share m1 and the agent copies share s1. Each also has unique replies.
+  assert.equal(csv.trimEnd().split('\n').length, 2, 'one row for the full session ID');
+  assert.equal(Number(row[CSV_HEADER.split(',').indexOf('tokens_total')]), s.tokens + 11 + 22 + 33 + 7700);
+  assert.equal(Number(row[CSV_HEADER.split(',').indexOf('tokens_output')]), s.output + 1 + 2 + 3 + 700);
   assert.equal(Number(row[CSV_HEADER.split(',').indexOf('cost_usd')]),
-    Number((s.cost + replyCost('claude-opus-5-5', u(7000, 700))).toFixed(2)));
+    Number((s.cost + replyCost('claude-opus-5-5', u(7060, 706))).toFixed(2)));
   assert.deepEqual(run(), { sessions: 1, added: 0 }, 'a second import adds nothing');
+  assert.equal(fs.readFileSync(ledger, 'utf8'), csv);
 
   // A second UUID with the same prefix and start time is its own session.
   const secondId = 'abcd1234-2222-4222-8222-222222222222';
-  fs.copyFileSync(path.join(projects, firstId + '.jsonl'), path.join(projects, secondId + '.jsonl'));
+  fs.writeFileSync(path.join(worktree, secondId + '.jsonl'), jsonl(records.map(r => ({ ...r, cwd: treeCwd }))));
+  fs.writeFileSync(path.join(projects, secondId + '.jsonl'), jsonl([withCwd(records[1]), records[2],
+    { type: 'cost-state', sessionId: secondId, totalCostUSD: 1.5 }]));
+
   assert.deepEqual(run(), { sessions: 2, added: 1 });
   const both = fs.readFileSync(ledger, 'utf8');
   assert.ok(both.startsWith(csv));
-  assert.ok(both.includes(`\n${secondId}-${s.startedMs},`));
+  const secondRow = both.slice(csv.length).trimEnd().split(',');
+  assert.equal(secondRow[0], `${secondId}-${s.startedMs}`);
+  assert.equal(secondRow[2], 'shop', 'a desktop worktree is filed under its project');
+  assert.equal(Number(secondRow[4]), 1.5, 'the shorter copy can have the only final cost');
   assert.deepEqual(run(), { sessions: 2, added: 0 });
   assert.equal(fs.readFileSync(ledger, 'utf8'), both);
 
