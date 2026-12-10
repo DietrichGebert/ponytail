@@ -99,6 +99,19 @@ test('a copied reply cannot make a fork cost stale, but new owned work does', t 
   ]);
 });
 
+test('a subagent-only fork uses its own model and only a cost covering its last work', t => {
+  const { write, rows } = fixture(t);
+  write('aaaa-parent', parent);
+  for (const [id, costTime] of [['bbbb-final', '00:30'], ['cccc-stale', '00:20']]) {
+    write(id, [...parent, { type: 'cost-state', timestamp: at(costTime), sessionId: id, totalCostUSD: 1.50 }]);
+    write(id + '/subagents/agent-own', [reply('00:15', id, 100, 'unpriced-model'), reply('00:25', id, 110, 'unpriced-model')]);
+  }
+  run();
+  assert.deepEqual(rows().slice(1).map(r => [r.cost_usd, r.model, +r.tokens_total, +r.turns]), [
+    ['1.50', 'unpriced-model', 1110, 0], ['', 'unpriced-model', 1110, 0],
+  ]);
+});
+
 test('a failed parent or fork write can be retried across projects', t => {
   const { write, rows, dir } = fixture(t);
   write('bbbb-fork', child, 'a-fork');

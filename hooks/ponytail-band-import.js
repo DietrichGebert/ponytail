@@ -171,17 +171,21 @@ function collectUsage(messages, records) {
     if (!reply(r) || !r.message.id) continue;
     const { id, model, usage } = r.message;
     const prior = messages.get(id);
-    messages.set(id, { model, usage: prior?.usage && usage ? combineUsage(prior.usage, usage) : usage || prior?.usage,
-      time: Number.isFinite(prior?.time) ? prior.time : ms(r) });
+    const t = ms(r);
+    messages.set(id, {
+      model, usage: prior?.usage && usage ? combineUsage(prior.usage, usage) : usage || prior?.usage,
+      firstMs: Math.min(prior?.firstMs ?? Infinity, Number.isFinite(t) ? t : Infinity),
+      lastMs: Math.max(prior?.lastMs ?? -Infinity, Number.isFinite(t) ? t : -Infinity),
+    });
   }
 }
 
-function finalCost(records, sessionId, dropped) {
+function finalCostRecord(records, sessionId, dropped) {
   for (let i = records.length - 1; i >= 0; i--) {
     const r = records[i];
     if (r.type === 'assistant' && !(reply(r) && dropped?.has(r.message.id))) break;
     if (r.type === 'cost-state' && (!sessionId || r.sessionId === sessionId)) {
-      return Number.isFinite(r.totalCostUSD) ? r.totalCostUSD : null;
+      return Number.isFinite(r.totalCostUSD) ? r : null;
     }
   }
   return null;
@@ -271,7 +275,7 @@ function sessionStats(records, subagentRecords = [], sessionId = '') {
   const messages = new Map();
   collectUsage(messages, records);
   collectUsage(messages, subagentRecords);
-  return withUsage(info, messages, finalCost(records, sessionId));
+  return withUsage(info, messages, finalCostRecord(records, sessionId)?.totalCostUSD ?? null);
 }
 
 // Same stamp and quoting as the band (hooks/band/metrics.ts), so the board reads both alike.
@@ -347,7 +351,7 @@ function readSession(id, copies) {
       if (info && Number.isFinite(info.startedMs)) best.set(rule, { info, cwd: copy.cwd, length: records.length });
     }
     if (copies.length === 1 && !best.size) continue;
-    const cost = finalCost(records, id);
+    const cost = finalCostRecord(records, id)?.totalCostUSD ?? null;
     if (cost !== null && (own === null || cost > own)) own = cost;
     collectUsage(messages, records);
     let files;
@@ -363,16 +367,20 @@ function readSession(id, copies) {
 }
 
 // Only reply IDs and usage survive the scan. Reread main transcripts for timing only when a fork lost replies.
-function forkInfo(session, dropped) {
+function forkInfo(session, dropped, lastWorkMs) {
   let own = null;
   let longest = 0;
   let info;
   for (const copy of session.copies) {
     if (!copy.digest || temporary(copy.cwd)) continue;
     const records = readRecords(copy.p, copy);
-    const cost = finalCost(records, session.id, dropped);
-    if (cost !== null && records.some(r => reply(r) && !dropped.has(r.message.id))) {
-      own = Math.max(own ?? 0, cost);
+    const cost = finalCostRecord(records, session.id, dropped);
+    if (cost) {
+      // Subagent work can appear only in a separate file. Its timestamp relates it to the main cost.
+      const costMs = ms(cost);
+      const coversWork = Number.isFinite(costMs) && Number.isFinite(lastWorkMs)
+        ? costMs >= lastWorkMs : records.some(r => reply(r) && !dropped.has(r.message.id));
+      if (coversWork) own = Math.max(own ?? 0, cost.totalCostUSD);
     }
     if (!copy.cwd || records.length <= longest) continue;
     const candidate = sessionInfo(records, session.accepts, dropped);
@@ -418,17 +426,23 @@ function droppedReplies(session, recorded) {
 
 function sessionRow(session, dropped) {
   const kept = [];
+  let firstWorkMs = Infinity, lastWorkMs = -Infinity;
   for (const [id, message] of session.messages) {
-    if (!dropped.has(id)) kept.push(session.shared.get(id)?.message || message);
+    if (dropped.has(id)) continue;
+    kept.push(session.shared.get(id)?.message || message);
+    firstWorkMs = Math.min(firstWorkMs, message.firstMs);
+    lastWorkMs = Math.max(lastWorkMs, message.lastMs);
   }
   if (!dropped.size) return csvRow(session.id, session.project, withUsage(session.info, kept, session.own));
-  const { info, own } = forkInfo(session, dropped);
+  const { info, own } = forkInfo(session, dropped, lastWorkMs);
   if (info) return csvRow(session.id, session.project, withUsage(info, kept, own));
   if (!kept.length) return null;
   // A fork can have new subagent usage even when every main reply was copied.
-  const startedMs = kept.reduce((t, m) => Number.isFinite(m.time) ? Math.min(t, m.time) : t, Infinity);
-  return csvRow(session.id, session.project, withUsage({ ...session.info, startedMs: Number.isFinite(startedMs) ? startedMs : session.info.startedMs,
-    turns: 0, agentMs: 0 }, kept, null));
+  const models = new Map();
+  for (const { model } of kept) models.set(model, (models.get(model) || 0) + 1);
+  const model = [...models.keys()].sort((a, b) => models.get(b) - models.get(a))[0];
+  const startedMs = Number.isFinite(firstWorkMs) ? firstWorkMs : session.info.startedMs;
+  return csvRow(session.id, session.project, withUsage({ ...session.info, model, startedMs, turns: 0, agentMs: 0 }, kept, own));
 }
 
 function run() {
