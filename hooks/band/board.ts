@@ -78,10 +78,24 @@ export function tasksFrom(text: string): Task[] {
     const turns = num(row, 'turns'), agentMinutes = num(row, 'agent_minutes'), tokens = num(row, 'tokens_total')
     const reuse = at(row, 'reuse_pct') === '' ? null : num(row, 'reuse_pct')
     const started = at(row, 'started')
-    if (!at(row, 'key').trim() || !started.trim() || ![cost ?? 0, turns, agentMinutes, tokens, reuse ?? 0].every(Number.isFinite)) return []
+    const date = started.slice(0, 10)
+    const midnight = new Date(date + 'T00:00:00Z')
+    if (!Number.isFinite(midnight.getTime()) || midnight.toISOString().slice(0, 10) !== date) return []
+    if (!at(row, 'key').trim() || ![cost ?? 0, turns, agentMinutes, tokens, reuse ?? 0].every(Number.isFinite)) return []
     return [{ started, project: at(row, 'project'), name: at(row, 'name'), cost, turns, agentMinutes, tokens, reuse,
       tests: at(row, 'tests'), level: at(row, 'level'), model: at(row, 'model') }]
   })
+}
+
+// Also embedded in the standalone board, so this function only uses its arguments.
+export function costSummary(tasks: Pick<Task, 'cost'>[]) {
+  let total = 0, count = 0
+  for (const task of tasks) {
+    if (task.cost === null) continue
+    total += task.cost
+    count++
+  }
+  return { total: count || !tasks.length ? total : null, average: count ? total / count : null }
 }
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
@@ -213,9 +227,9 @@ const APP = `(function () {
     tokens: { label: 'Tokens', pick: function (t) { return t.tokens }, fmt: tok }
   }
   function total(list, pick) { return list.map(pick).reduce(add, 0) }
-  function priced(t) { return t.cost !== null }
+  var costSummary = ${costSummary.toString()}
   function metricTotal(list, metric) {
-    return metric === METRICS.cost && list.length && !list.some(priced) ? null : total(list, metric.pick)
+    return metric === METRICS.cost ? costSummary(list).total : total(list, metric.pick)
   }
   function latest(name) { return tasks.filter(function (t) { return t.project === name }).reduce(function (m, t) { return t.started > m ? t.started : m }, '') }
   var names = Array.from(new Set(tasks.map(function (t) { return t.project }))).sort(function (a, b) { return latest(b).localeCompare(latest(a)) })
@@ -303,13 +317,14 @@ const APP = `(function () {
   function chart() {
     var list = scope(), n = span(), keys = days(n), M = METRICS[state.metric], box = byId('stream'), tip = byId('tip'); tip.hidden = true
     var W = Math.max(320, Math.round(box.getBoundingClientRect().width) || 900), H = 340, top = 66, base = 282
-    box.setAttribute('viewBox', '0 0 ' + W + ' ' + H); box.textContent = ''
+    box.setAttribute('viewBox', '0 0 ' + W + ' ' + H); box.textContent = ''; box.onmousemove = box.onmouseleave = null
     var defs = svg('defs', {}, box); blur(defs, 'sglow', 10)
     var shown = names.filter(function (p) { return (!state.project || p === state.project) && list.some(function (t) { return t.project === p }) })
     var projects = shown.filter(function (p) { return !state.hidden[p] })
     var cur = inDays(list, keys).filter(function (t) { return !state.hidden[t.project] })
     byId('chart-sub').textContent = M.label + (state.period ? ', last ' + n + ' days' : ', all time')
-    byId('chart-total').textContent = M.fmt(metricTotal(cur, M))
+    var selectedTotal = metricTotal(cur, M)
+    byId('chart-total').textContent = M.fmt(selectedTotal)
     legend(shown)
     var x = function (i) { return n > 1 ? i * W / (n - 1) : W / 2 }
     svg('line', { x1: 0, x2: W, y1: base + 22, y2: base + 22, 'class': 'base' }, box)
@@ -319,11 +334,16 @@ const APP = `(function () {
     var layers = raw
     var totals = keys.map(function (_, i) { return layers.reduce(function (a, r) { return a + r[i] }, 0) })
     var max = Math.max.apply(null, totals.concat([0]))
-    if (max <= 0) { svg('text', { x: W / 2, y: (top + base) / 2, 'text-anchor': 'middle', 'class': 'empty-chart' }, box).textContent = cur.length ? 'No ' + M.label.toLowerCase() + ' recorded in this period' : 'No sessions in this period'; return }
+    if (max <= 0) {
+      var message = 'No sessions in this period'
+      if (cur.length) message = selectedTotal === null ? 'No known prices in this period' : M.label + ' totals ' + M.fmt(selectedTotal)
+      svg('text', { x: W / 2, y: (top + base) / 2, 'text-anchor': 'middle', 'class': 'empty-chart' }, box).textContent = message
+      return
+    }
     var dayHasPrice = new Map()
     if (M === METRICS.cost) cur.forEach(function (t) {
       var day = t.started.slice(0, 10)
-      dayHasPrice.set(day, dayHasPrice.get(day) || priced(t))
+      dayHasPrice.set(day, dayHasPrice.get(day) || t.cost !== null)
     })
     var y = function (v) { return base - v / max * (base - top) }, acc = keys.map(function () { return 0 }), shapes = []
     layers.forEach(function (r, li) {
@@ -436,11 +456,11 @@ const APP = `(function () {
     var cur = inDays(list, days(span())), byDay = {}, best = null
     cur.forEach(function (t) { var k = t.started.slice(0, 10); byDay[k] = (byDay[k] || 0) + t.agentMinutes; if (!best || t.agentMinutes > best.agentMinutes) best = t })
     var busiest = Object.keys(byDay).sort(function (a, b) { return byDay[b] - byDay[a] })[0], facts = byId('facts'); facts.textContent = ''
-    var pricedSessions = cur.filter(priced)
+    var averageCost = costSummary(cur).average
     ;[['Busiest day', busiest ? shortDate(busiest) + ' · ' + time(byDay[busiest] * 60000) : '–'],
       ['Longest session', best ? time(best.agentMinutes * 60000) : '–'],
       ['Average per session', cur.length ? time(total(cur, METRICS.time.pick) / cur.length) : '–'],
-      ['Average per priced session', pricedSessions.length ? money(total(pricedSessions, METRICS.cost.pick) / pricedSessions.length) : '–']].forEach(function (f) {
+      ['Average per priced session', averageCost === null ? '–' : money(averageCost)]].forEach(function (f) {
       var r = h('div', 'fact'); r.append(h('span', '', f[0]), h('span', 'num', f[1])); facts.append(r)
     })
   }

@@ -3,7 +3,7 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
 import { ledgerWriterPath } from '../hooks/band/register'
-import { boardHtml, parseCsv, tasksFrom } from '../hooks/band/board'
+import { boardHtml, costSummary, parseCsv, tasksFrom } from '../hooks/band/board'
 import type { Band } from '../hooks/band/types'
 import {
   NO_TOKENS,
@@ -87,11 +87,20 @@ describe('board', () => {
       'c,2026-10-21 10:00,shop,Truncated',
       'd,2026-10-22 10:00,shop,Missing turns,0, ,1,500',
       'e,,shop,Missing start,0,1,1,500',
+      'bad-day,!,shop,Invalid start,0,1,1,500',
+      'bad-date,2026-02-30 10:00,shop,Invalid day,0,1,1,500',
       'f,2026-10-24 10:00,shop,Unknown price,,2,1,500,50,,,,,,import,unpriced-model',
     ].join('\n')
     const tasks = tasksFrom(csv)
     expect(tasks.map(t => [t.name, t.cost, t.tokens])).toEqual([['Free', 0, 0], ['Unknown price', null, 500]])
     expect(dataOf(boardHtml(tasks, Date.UTC(2026, 9, 25))).tasks).toEqual(tasks)
+  })
+
+  test('cost totals and averages use only sessions with a known price', () => {
+    const unknown = { cost: null }
+    expect(costSummary([{ cost: 4 }, unknown, { cost: 0 }])).toEqual({ total: 4, average: 2 })
+    expect(costSummary([unknown])).toEqual({ total: null, average: null })
+    expect(costSummary([{ cost: 0 }])).toEqual({ total: 0, average: 0 })
   })
 
   const dataOf = (html: string) => JSON.parse(/<script type="application\/json" id="board-data">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? 'null')
