@@ -70,8 +70,11 @@ function finish() {
             try {
               writeDefaultMode(dmode);
               defaultNotice = 'PONYTAIL DEFAULT SET — new sessions start in ' + dmode + '.';
-            } catch (e) {
-              defaultNotice = 'PONYTAIL DEFAULT NOT SAVED — ' + e.message + ' Config left unchanged.';
+            } catch (error) {
+              if (error.code !== 'PONYTAIL_CONFIG_HARDLINK' && error.code !== 'PONYTAIL_CONFIG_INVALID') throw error;
+              defaultNotice = 'PONYTAIL DEFAULT NOT SAVED. ' + error.message;
+              // Copilot ignores the UserPromptSubmit context. Its hook log receives stderr.
+              if (isCopilot) fs.writeSync(2, defaultNotice + '\n');
             }
             if (!isQoder) writeHookOutput('UserPromptSubmit', dmode, defaultNotice);
           }
@@ -199,6 +202,7 @@ function finish() {
   }
 }
 
+process.stdin.setEncoding('utf8');
 process.stdin.on('data', chunk => { input += chunk; });
 // Exit on 'end', not just finish(): the fallback timer below must stay ref'd
 // (see #790) so it can actually fire when stdin is stuck, and a ref'd timer

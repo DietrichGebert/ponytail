@@ -1,5 +1,8 @@
+import type { On } from 'claude-code'
 import { describe, expect, mock, test } from 'claude-code/testing'
+import type { Engine } from 'claude-code/testing'
 
+import { ledgerWriterPath } from '../hooks/band/register'
 import { boardHtml, parseCsv, tasksFrom } from '../hooks/band/board'
 import type { Band } from '../hooks/band/types'
 import {
@@ -8,10 +11,10 @@ import {
   addedLines,
   callsIn,
   defsIn,
-  duplicateOf,
   duration,
   elapsed,
   fmtTokens,
+  inProject,
   isTestCommand,
   mainModel,
   markdown,
@@ -23,10 +26,35 @@ import {
   snapshot,
   testCounts,
   totalTokens,
-  upsertCsv,
+  csvRow,
   CSV_HEADER,
   webhookRequest,
 } from '../hooks/band/metrics'
+
+test('definition and caller searches skip binary files', async ($, on) => {
+  mock.clock(on)
+  mock.store(on)
+  on('env.get', ($, e) => ({ value: e.name === 'HOME' ? '/home/u' : undefined }))
+  on('session.repo', () => ({ value: { root: '/repo/shop' } }) as never)
+  on('session.id', () => ({ value: 's1' }))
+  on('session.turns', () => ({ value: 1 }))
+  on('session.usage', () => ({ value: { startedAt: 0, cost: { usd: 0 } } }) as never)
+  const searches: string[][] = []
+  on('process.run', ($, e) => {
+    if (e.argv[0] === 'git' && e.argv[1] === 'grep') searches.push(e.argv)
+    return { value: { exitCode: 1, stdout: '', stderr: '' } } as never
+  })
+  on('fs.read', () => ({ deny: 'missing' }) as never)
+  on('fs.list', () => ({ value: [] }))
+  on('fs.write', () => ({ value: undefined }))
+  on('tool.call', { tool: 'Edit' }, () => ({ result: {}, text: 'ok' }) as never)
+  on('session.start', ($, e) => ({ cwd: e.cwd }))
+  on('turn.complete', () => ({ text: '' }))
+  await $.session.start({ cwd: '/repo/shop', surface: null } as never)
+  await $.tool.call({ tool: 'Edit', file_path: '/repo/shop/cart.py', old_string: 'def total(items):\n    return sum(items)\n', new_string: '', replace_all: false } as never)
+  await $.turn.complete({ answer: '', durationMs: 1000 } as never)
+  expect(searches.map(argv => argv.includes('-I'))).toEqual([true, true])
+})
 
 describe('board', () => {
   const CSV = 'key,started,project,name,cost_usd,turns,agent_minutes,tokens_total,tokens_output,reuse_pct,reused,new,callers_open,tests,level\n' +
@@ -82,7 +110,7 @@ describe('metrics', () => {
 
   const BASE: Band = {
     level: 'full', model: 'claude-opus-5-5', cost: 31.9, spent: 3.1, turns: 6, turnCosts: [0.42], tokens: { input: 5000, output: 85_000, cacheRead: 1_100_000, cacheWrite: 10_000 },
-    busyMs: 1_560_000, name: 'Fix the cart | totals, again', project: 'shop', session: '4c69e3db-57a0', transcript: '', reused: ['to_cents'], created: [], dupes: [],
+    busyMs: 1_560_000, name: 'Fix the cart | totals, again', project: 'shop', session: '4c69e3db-57a0', transcript: '', reused: ['to_cents'], created: [],
     removed: [], openCallers: [], tests: { state: 'pass', passed: 14 }, details: false,
   }
 
@@ -101,15 +129,11 @@ describe('metrics', () => {
     expect(resume(fresh, '', '4c69e3db-7')).toEqual(fresh)
   })
 
-  test('the row names the model that wrote most replies, and an older ledger keeps its rows', () => {
+  test('the row names the model that wrote most replies', () => {
     expect(mainModel('"model":"claude-opus-5-5"\n"model":"claude-haiku-5-5"\n"model":"claude-opus-5-5"\n')).toBe('claude-opus-5-5')
     expect(mainModel('')).toBe('')
-    const old = 'key,started,project,name,cost_usd,turns,agent_minutes,tokens_total,tokens_output,reuse_pct,reused,new,callers_open,tests,level\n' +
-      'other-1,2026-10-14 09:00,shop,Other,1.00,2,3.0,500,50,,0,0,0,not run,full\n'
-    const csv = upsertCsv(old, snapshot(BASE, Date.UTC(2026, 9, 15, 12, 0)))
-    expect(csv.split('\n')[0]).toBe(CSV_HEADER)
-    expect(csv.split('\n').filter(line => line.startsWith('key,')).length).toBe(1)
-    expect(tasksFrom(csv).map(t => t.model)).toEqual(['', 'claude-opus-5-5'])
+    const csv = CSV_HEADER + '\n' + csvRow(snapshot(BASE, Date.UTC(2026, 9, 15, 12, 0)))
+    expect(tasksFrom(csv).map(t => t.model)).toEqual(['claude-opus-5-5'])
     expect(markdown(snapshot(BASE, Date.UTC(2026, 9, 15, 12, 0)))).toContain('| Model | claude-opus-5-5 |')
   })
 
@@ -158,17 +182,8 @@ describe('metrics', () => {
     expect(md).toContain('| Tests | 14 passed |')
   })
 
-  test('the CSV keeps one row per task and replaces it on every turn', () => {
-    const at = Date.UTC(2026, 9, 15, 12, 0)
-    const first = upsertCsv('', snapshot(BASE, at))
-    const lines = first.trim().split('\n')
-    expect(lines.length).toBe(2)
-    expect(lines[1]).toContain('"Fix the cart | totals, again"')
-    const again = upsertCsv(first, snapshot({ ...BASE, spent: 4.2, turns: 7 }, at))
-    expect(again.trim().split('\n').length).toBe(2)
-    expect(again).toContain(',4.20,7,')
-    const other = upsertCsv(again, snapshot({ ...BASE, session: 'ffff0000' }, at + 1))
-    expect(other.trim().split('\n').length).toBe(3)
+  test('the CSV quotes a task name containing punctuation', () => {
+    expect(csvRow(snapshot(BASE, Date.UTC(2026, 9, 15, 12, 0)))).toContain('"Fix the cart | totals, again"')
   })
 
   test('the desktop row is one SVG with real dividers, escaped and cut to fit', () => {
@@ -202,12 +217,12 @@ describe('metrics', () => {
     expect(callsIn(added, known, ['parse_price'])).toEqual(['to_cents'])
   })
 
-  test('flags a new helper whose name exists in another file', () => {
-    const known = new Map([['format_price', 'utils/money.py:9']])
-    expect(duplicateOf('formatPrice', '/repo/cart.py', known)).toBe('format_price (utils/money.py:9)')
-    expect(duplicateOf('format_price', '/repo/utils/money.py', known)).toBeUndefined()
-    // Names only: a helper rewritten under another name is not found.
-    expect(duplicateOf('parse_price', '/repo/cart.py', known)).toBeUndefined()
+  test('only files under the project root count, with either slash', () => {
+    expect(inProject('/repo/shop/cart.py', '/repo/shop')).toBe(true)
+    expect(inProject('/repo/shop/cart.py', '/repo/shop/')).toBe(true)
+    expect(inProject('/tmp/scratch/drive.py', '/repo/shop')).toBe(false)
+    expect(inProject('/repo/shop-old/cart.py', '/repo/shop')).toBe(false)
+    expect(inProject('C:\\Users\\a\\shop\\cart.py', 'C:/Users/a/shop')).toBe(true)
   })
 
   test('recognises test runs and their counts', () => {
@@ -254,6 +269,39 @@ test('the band switches between compact and details on terminal and desktop', as
   }
 })
 
+test('the row takes bodyColumns only in the terminal, where a Button is as wide as its cells', async ($, on) => {
+  mock.clock(on)
+  mock.store(on)
+  for (const [surface, width] of [['terminal', 100], ['vscode', undefined]] as const) {
+    const ui = await $.ui.mount({ plugin: 'ponytail', surface, ...BAND })
+    expect((await ui.find({ type: 'Box' }))?.props.width).toBe(width)
+    await ui.press({ key: 'details' })
+    expect((await ui.find({ type: 'Box' }))?.props.width).toBe(width)
+    await ui.unmount()
+  }
+})
+
+test('the details view has its line without empty rows, and off the terminal its columns share the row', async ($, on) => {
+  mock.clock(on)
+  mock.store(on)
+  for (const surface of ['terminal', 'vscode'] as const) {
+    const ui = await $.ui.mount({ plugin: 'ponytail', surface, ...BAND })
+    await ui.press({ key: 'details' })
+    expect(await ui.find({ type: 'Text', text: /─/ })).toBeDefined()
+    expect((await ui.find({ type: 'Box' }))?.props.gap).toBe(0)
+    const cost = (await ui.find({ key: 'cost' }))?.props
+    expect(surface === 'terminal' ? cost?.width : cost?.flexGrow).toBe(surface === 'terminal' ? 31 : 1)
+    // The view is stored, so the next surface would start in details: switch back.
+    await ui.press({ key: 'details' })
+    await ui.unmount()
+  }
+  // The desktop keeps a gap above its SVG, whose top line would otherwise touch the buttons.
+  const ui = await $.ui.mount({ plugin: 'ponytail', surface: 'desktop', ...BAND })
+  await ui.press({ key: 'details' })
+  expect((await ui.find({ type: 'Box' }))?.props.gap).toBe(1)
+  await ui.unmount()
+})
+
 test('after /ponytail band the band draws nothing', async ($, on) => {
   mock.clock(on)
   mock.store(on)
@@ -271,7 +319,7 @@ test('after /ponytail band the band draws nothing', async ($, on) => {
   await ui.unmount()
 })
 
-for (const command of ['clear', 'resume']) {
+for (const command of ['clear', 'resume', 'branch']) {
   test(`after /${command} the band shows the level again, with no session.start`, async ($, on) => {
     mock.clock(on)
     mock.store(on)
@@ -280,7 +328,7 @@ for (const command of ['clear', 'resume']) {
     on('fs.read', ($, e, next) => (e.path === '/home/u/.claude/.ponytail-active' ? { value: 'full' } : next(e)))
     on('session.repo', () => ({ value: { root: '/repo/shop' } }) as never)
     on('session.id', () => ({ value: session }))
-    // /clear and /resume go on under another session id; /help stays in this one.
+    // /clear, /resume and /branch go on under another session id; /help stays in this one.
     on('command.run', ($, e) => {
       if (e.command !== 'help') session = 's2'
       return { text: '' }
@@ -294,7 +342,20 @@ for (const command of ['clear', 'resume']) {
   })
 }
 
-test('the ledger is written on Windows, where there is no mkdir', async ($, on) => {
+test("another plugin's command runs without the band's hook, so its output is not labelled ponytail", async ($, on) => {
+  let reads = 0
+  on('session.id', () => (reads++, { value: 's1' }))
+  on('command.run', () => ({ text: '' }))
+  await $.command.run({ command: 'anymodel', args: '' })
+  expect(reads).toBe(0)
+})
+
+test('the Node helper path keeps the Windows drive or network share', () => {
+  expect(ledgerWriterPath('file:///C:/My%20Plugins/band/register.tsx')).toBe('C:/My Plugins/band/ledger.js')
+  expect(ledgerWriterPath('file://server/share/My%20Plugins/band/register.tsx')).toBe('//server/share/My Plugins/band/ledger.js')
+})
+
+test('the locked ledger writer runs on Windows, where there is no mkdir', async ($, on) => {
   mock.clock(on)
   mock.store(on)
   const env: Record<string, string> = { OS: 'Windows_NT', XDG_CONFIG_HOME: 'C:/Users/u/.config' }
@@ -303,7 +364,16 @@ test('the ledger is written on Windows, where there is no mkdir', async ($, on) 
   on('session.id', () => ({ value: 's1' }))
   on('session.turns', () => ({ value: 1 }))
   on('session.usage', () => ({ value: { startedAt: 0, cost: { usd: 0.5 } } }) as never)
-  on('process.run', ($, e) => (e.argv[0] === 'mkdir' ? { deny: 'mkdir: not found' } : ({ value: { exitCode: 1, stdout: '', stderr: '' } } as never)))
+  let ledger: { file: string; key: string; row: string } | undefined
+  on('process.run', ($, e) => {
+    if (e.argv[0] === 'mkdir') return { deny: 'mkdir: not found' }
+    if (e.argv[0] === 'node') {
+      expect(e.argv).toEqual(['node', ledgerWriterPath(new URL('../hooks/band/register.tsx', import.meta.url).href)])
+      ledger = JSON.parse(e.init!.stdin!)
+      return { value: { exitCode: 0, stdout: '', stderr: '' } } as never
+    }
+    return { value: { exitCode: 1, stdout: '', stderr: '' } } as never
+  })
   on('fs.read', () => ({ deny: 'missing' }) as never)
   on('fs.list', () => ({ value: [] }))
   const written: string[] = []
@@ -323,9 +393,145 @@ test('the ledger is written on Windows, where there is no mkdir', async ($, on) 
   await $.turn.complete({ answer: '', durationMs: 1000 } as never)
   expect(JSON.stringify(status)).not.toContain('could not write the task ledger')
   // Off Windows a C: path is relative, so the working dir comes in front of it: compare the end.
-  expect(written.length).toBe(2)
-  expect(written[0]?.endsWith('C:/Users/u/.config/ponytail/band/shop.csv')).toBe(true)
-  expect(written[1]?.endsWith('C:/Users/u/.config/ponytail/band/board.html')).toBe(true)
+  expect(ledger?.file.endsWith('C:/Users/u/.config/ponytail/band/shop.csv')).toBe(true)
+  expect(ledger?.key).toBe('s1-0')
+  expect(ledger?.row.startsWith('s1-0,')).toBe(true)
+  expect(written.length).toBe(1)
+  expect(written[0]?.endsWith('C:/Users/u/.config/ponytail/band/board.html')).toBe(true)
+})
+
+async function ledgerTurn(engine: Engine, on: On, opts: { usd: number; tokens?: number; fail?: 'ledger' | 'list' | 'read' | 'board' }) {
+  mock.clock(on)
+  mock.store(on)
+  const basename = (file: string) => file.split(/[\\/]/).pop() ?? ''
+  const written: string[] = []
+  on('env.get', ($, e) => ({ value: e.name === 'XDG_CONFIG_HOME' ? '/cfg' : undefined }))
+  on('session.repo', () => ({ value: { root: '/repo/shop' } }) as never)
+  on('session.id', () => ({ value: 's1' }))
+  on('session.turns', () => ({ value: 1 }))
+  on('session.usage', () => ({ value: { startedAt: 0, cost: { usd: opts.usd } } }) as never)
+  on('process.run', ($, e) => {
+    if (e.argv[0] === 'node' && opts.fail !== 'ledger') {
+      written.push(basename(JSON.parse(e.init!.stdin!).file))
+      return { value: { exitCode: 0, stdout: '', stderr: '' } } as never
+    }
+    return { value: { exitCode: 1, stdout: '', stderr: '' } } as never
+  })
+  on('fs.exists', ($, e) => ({ value: basename(e.path) === 'band' }))
+  on('fs.list', ($, e) => {
+    if (basename(e.path) !== 'band') return { value: [] }
+    if (opts.fail === 'list') return { deny: 'cannot list ledger directory' } as never
+    return { value: [{ kind: 'file', name: 'shop.csv' }] } as never
+  })
+  on('fs.read', ($, e) => basename(e.path) === 'shop.csv' && opts.fail !== 'read'
+    ? { value: CSV_HEADER }
+    : { deny: 'cannot read' } as never)
+  on('fs.write', ($, e) => {
+    if (opts.fail === 'board') return { deny: 'over 4 MiB' } as never
+    written.push(basename(e.path))
+    return { value: undefined }
+  })
+  const status: (string | undefined)[] = []
+  on('ui.status', ($, e) => {
+    status.push(e.text)
+    return { value: undefined }
+  })
+  on('session.start', ($, e) => ({ cwd: e.cwd }))
+  on('turn.complete', () => ({ text: '' }))
+  await engine.session.start({ cwd: '/repo/shop', surface: null } as never)
+  await engine.turn.complete({ answer: '', durationMs: 1000, usage: opts.tokens === undefined ? undefined : {
+    input_tokens: opts.tokens, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0,
+  } } as never)
+  return { written, status }
+}
+
+test('a session that used no tokens and cost nothing writes no ledger row or board', async ($, on) => {
+  const { written, status } = await ledgerTurn($, on, { usd: 0 })
+  expect(written).toEqual([])
+  expect(status).toEqual([])
+})
+
+test('a zero-cost session with tokens still updates the ledger and board', async ($, on) => {
+  const { written } = await ledgerTurn($, on, { usd: 0, tokens: 1 })
+  expect(written).toEqual(['shop.csv', 'board.html'])
+})
+
+test('a failed ledger write reports the ledger error and skips the board', async ($, on) => {
+  const { written, status } = await ledgerTurn($, on, { usd: 0.5, fail: 'ledger' })
+  expect(written).toEqual([])
+  expect(status).toContain('ponytail band: could not write the task ledger')
+})
+
+for (const fail of ['list', 'read', 'board'] as const) {
+  test(`a board failure at ${fail} keeps the row and reports the board error`, async ($, on) => {
+    const { written, status } = await ledgerTurn($, on, { usd: 0.5, fail })
+    expect(written).toEqual(['shop.csv'])
+    expect(status).toContain('ponytail band: could not write the board')
+    expect(status).not.toContain('ponytail band: could not write the task ledger')
+  })
+}
+
+for (const [scenario, opts, warning] of [
+  ['an empty session', { usd: 0 }, undefined],
+  ['a failed board write', { usd: 0.5, fail: 'board' }, 'ponytail band: could not write the board'],
+] as const) {
+  test(`the webhook receives ${scenario} and keeps its board status`, { options: { webhookUrl: 'https://board.example.test/tasks' } }, async ($, on) => {
+    let sent = 0
+    on('http.fetch', () => {
+      sent++
+      return { value: { ok: true, status: 200, headers: {}, body: '' } } as never
+    })
+    const { status } = await ledgerTurn($, on, opts)
+    expect(sent).toBe(1)
+    expect(status.at(-1)).toBe(warning)
+  })
+}
+
+test('the transcript is found with no classic hook, in its named folder or any other', async ($, on) => {
+  mock.clock(on)
+  mock.store(on)
+  let session = 's1'
+  const projects = '/home/u/.claude/projects'
+  let titles: Record<string, string> = { [`${projects}/-repo-shop-v2/s1.jsonl`]: 'Cart totals' }
+  on('env.get', ($, e) => ({ value: e.name === 'HOME' ? '/home/u' : undefined }))
+  on('session.repo', () => ({ value: { root: '/repo/shop' } }) as never)
+  on('session.root', () => ({ value: '/repo/shop.v2' }))
+  on('session.id', () => ({ value: session }))
+  on('session.turns', () => ({ value: 1 }))
+  on('session.usage', () => ({ value: { startedAt: 0, cost: { usd: 0.5 } } }) as never)
+  const listed: string[] = []
+  on('fs.list', ($, e) => {
+    listed.push(e.path)
+    return { value: e.path === projects ? [{ name: '-repo-shop-v2', kind: 'dir' }, { name: 'notes.txt', kind: 'file' }, { name: '-wt', kind: 'dir' }] : [] } as never
+  })
+  on('fs.exists', ($, e) => ({ value: e.path in titles }))
+  const rows: string[] = []
+  on('process.run', ($, e) => {
+    if (e.argv[0] === 'node') {
+      rows.push(JSON.parse(e.init!.stdin!).row)
+      return { value: { exitCode: 0, stdout: '', stderr: '' } } as never
+    }
+    const title = e.argv[0] === 'grep' && e.argv[1] === '-F' ? titles[e.argv.at(-1) ?? ''] : undefined
+    return { value: { exitCode: title ? 0 : 1, stdout: title ? `${JSON.stringify({ type: 'custom-title', customTitle: title })}\n` : '', stderr: '' } } as never
+  })
+  on('fs.read', () => ({ deny: 'missing' }) as never)
+  on('session.start', ($, e) => ({ cwd: e.cwd }))
+  on('turn.complete', () => ({ text: '' }))
+  // Only non-classic events fire, as when cc-plugin-sec-default skips every classic.* hook.
+  await $.session.start({ cwd: '/repo/shop.v2', surface: null } as never)
+  await $.turn.complete({ answer: '', durationMs: 1000 } as never)
+  expect(rows.at(-1)).toContain('Cart totals')
+  // The folder its rule names held the file, so no folder was listed.
+  expect(listed).not.toContain(projects)
+  // A worktree moves the file under the same id, and the session is renamed there.
+  titles = { [`${projects}/-wt/s1.jsonl`]: 'Cart totals, split' }
+  await $.turn.complete({ answer: '', durationMs: 1000 } as never)
+  expect(rows.at(-1)).toContain('Cart totals, split')
+  // /clear goes on under another id, in a folder the rule does not name (a hashed long name, say).
+  session = 's2'
+  titles = { ...titles, [`${projects}/-wt/s2.jsonl`]: 'Refunds' }
+  await $.turn.complete({ answer: '', durationMs: 1000 } as never)
+  expect(rows.at(-1)).toContain('Refunds')
 })
 
 test('without HOME (Windows) the band reads its flags under USERPROFILE', async ($, on) => {
@@ -412,13 +618,18 @@ test('copy hands the task to the clipboard as Markdown', async ($, on) => {
   await ui.unmount()
 })
 
-test('a test run shows its count, and an edit after it marks the tests stale', async ($, on) => {
+test('a test run shows its count, and an edit in the project after it marks the tests stale', async ($, on) => {
   mock.clock(on)
+  on('session.repo', () => ({ value: { root: '/repo' } }) as never)
   on('tool.call', { tool: 'Bash' }, () => ({ result: { stdout: 'ℹ pass 14', stderr: '', interrupted: false }, text: 'ℹ pass 14' }) as never)
   on('tool.call', { tool: 'Edit' }, () => ({ result: {}, text: 'ok' }) as never)
   const ui = await $.ui.mount({ plugin: 'ponytail', surface: 'terminal', ...BAND })
 
   await $.tool.call({ tool: 'Bash', command: 'npm test' } as never)
+  expect(await ui.find({ type: 'Text', text: /✓ 14 tests/ })).toBeDefined()
+
+  // A scratch script outside the project changes nothing (#1300).
+  await $.tool.call({ tool: 'Edit', file_path: '/tmp/scratch/drive.py', old_string: 'a = 1', new_string: 'def send():\n  pass', replace_all: false } as never)
   expect(await ui.find({ type: 'Text', text: /✓ 14 tests/ })).toBeDefined()
 
   await $.tool.call({ tool: 'Edit', file_path: '/repo/cart.py', old_string: 'a = 1', new_string: 'a = 2', replace_all: false } as never)
