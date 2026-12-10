@@ -7,6 +7,7 @@ import {
   addTokens,
   addedLines,
   callsIn,
+  countModels,
   defsIn,
   duration,
   elapsed,
@@ -127,8 +128,11 @@ describe('metrics', () => {
   })
 
   test('the row names the model that wrote most replies, and an older ledger keeps its rows', () => {
-    expect(mainModel('"model":"claude-opus-5-5"\n"model":"claude-haiku-5-5"\n"model":"claude-opus-5-5"\n')).toBe('claude-opus-5-5')
-    expect(mainModel('')).toBe('')
+    const first = countModels('{"model":"claude-opus-5-5"}\n{"model":"claude-haiku-5-5"}\n')
+    // Counts carry over, so a later read adds to them instead of starting again.
+    expect(mainModel(countModels('{"model":"claude-opus-5-5"}\n{"model":"claude-opus-5-5"}\n', first))).toBe('claude-opus-5-5')
+    expect(first).toEqual({ 'claude-opus-5-5': 1, 'claude-haiku-5-5': 1 })
+    expect(mainModel({})).toBe('')
     const old = 'key,started,project,name,cost_usd,turns,agent_minutes,tokens_total,tokens_output,reuse_pct,reused,new,callers_open,tests,level\n' +
       'other-1,2026-10-14 09:00,shop,Other,1.00,2,3.0,500,50,,0,0,0,not run,full\n'
     const csv = upsertCsv(old, snapshot(BASE, Date.UTC(2026, 9, 15, 12, 0)))
@@ -399,7 +403,8 @@ test('the transcript is found with no classic hook, in its named folder or any o
   mock.store(on)
   let session = 's1'
   const projects = '/home/u/.claude/projects'
-  let titles: Record<string, string> = { [`${projects}/-repo-shop-v2/s1.jsonl`]: 'Cart totals' }
+  const record = (title: string) => `${JSON.stringify({ type: 'custom-title', customTitle: title })}\n`
+  let titles: Record<string, string> = { [`${projects}/-repo-shop-v2/s1.jsonl`]: record('Cart totals') }
   on('env.get', ($, e) => ({ value: e.name === 'HOME' ? '/home/u' : undefined }))
   on('session.repo', () => ({ value: { root: '/repo/shop' } }) as never)
   on('session.root', () => ({ value: '/repo/shop.v2' }))
@@ -412,11 +417,8 @@ test('the transcript is found with no classic hook, in its named folder or any o
     return { value: e.path === projects ? [{ name: '-repo-shop-v2', kind: 'dir' }, { name: 'notes.txt', kind: 'file' }, { name: '-wt', kind: 'dir' }] : [] } as never
   })
   on('fs.exists', ($, e) => ({ value: e.path in titles }))
-  on('process.run', ($, e) => {
-    const title = e.argv[0] === 'grep' && e.argv[1] === '-F' ? titles[e.argv.at(-1) ?? ''] : undefined
-    return { value: { exitCode: title ? 0 : 1, stdout: title ? `${JSON.stringify({ type: 'custom-title', customTitle: title })}\n` : '', stderr: '' } } as never
-  })
-  on('fs.read', () => ({ deny: 'missing' }) as never)
+  on('fs.stat', ($, e) => ({ value: { kind: 'file', size: new TextEncoder().encode(titles[e.path] ?? '').length, mtimeMs: 0, isLink: false } }) as never)
+  on('fs.read', ($, e) => (titles[e.path] === undefined ? ({ deny: 'missing' } as never) : { value: new TextDecoder().decode(new TextEncoder().encode(titles[e.path]).slice(e.offset ?? 0, (e.offset ?? 0) + (e.length ?? Infinity))) }))
   const rows: string[] = []
   on('fs.write', ($, e) => {
     if (e.path.endsWith('shop.csv')) rows.push(e.text)
@@ -431,14 +433,73 @@ test('the transcript is found with no classic hook, in its named folder or any o
   // The folder its rule names held the file, so no folder was listed.
   expect(listed).not.toContain(projects)
   // A worktree moves the file under the same id, and the session is renamed there.
-  titles = { [`${projects}/-wt/s1.jsonl`]: 'Cart totals, split' }
+  titles = { [`${projects}/-wt/s1.jsonl`]: record('Cart totals, split') }
   await $.turn.complete({ answer: '', durationMs: 1000 } as never)
   expect(rows.at(-1)).toContain('Cart totals, split')
   // /clear goes on under another id, in a folder the rule does not name (a hashed long name, say).
   session = 's2'
-  titles = { ...titles, [`${projects}/-wt/s2.jsonl`]: 'Refunds' }
+  titles = { ...titles, [`${projects}/-wt/s2.jsonl`]: record('Refunds') }
   await $.turn.complete({ answer: '', durationMs: 1000 } as never)
   expect(rows.at(-1)).toContain('Refunds')
+})
+
+test('a turn reads only what the transcript gained, and still counts every reply and finds the newest name', async ($, on) => {
+  mock.clock(on)
+  mock.store(on)
+  const file = '/home/u/.claude/projects/-repo-shop/s1.jsonl'
+  const reply = (model: string) => `${JSON.stringify({ type: 'assistant', message: { model } })}\n`
+  const rename = (title: string) => `${JSON.stringify({ type: 'custom-title', customTitle: title })}\n`
+  let text = rename('First name') + reply('claude-opus-5-5') + reply('claude-haiku-5-5')
+  on('env.get', ($, e) => ({ value: e.name === 'HOME' ? '/home/u' : undefined }))
+  on('session.repo', () => ({ value: { root: '/repo/shop' } }) as never)
+  on('session.root', () => ({ value: '/repo/shop' }))
+  on('session.id', () => ({ value: 's1' }))
+  on('session.turns', () => ({ value: 1 }))
+  on('session.usage', () => ({ value: { startedAt: 0, cost: { usd: 0.5 } } }) as never)
+  on('fs.list', () => ({ value: [] }))
+  on('fs.exists', ($, e) => ({ value: e.path === file }))
+  on('fs.stat', () => ({ value: { kind: 'file', size: new TextEncoder().encode(text).length, mtimeMs: 0, isLink: false } }) as never)
+  const reads: { offset: number; length: number }[] = []
+  on('fs.read', ($, e) => {
+    if (e.path !== file) return { deny: 'missing' } as never
+    const offset = e.offset ?? 0
+    const length = e.length ?? Infinity
+    reads.push({ offset, length })
+    return { value: new TextDecoder().decode(new TextEncoder().encode(text).slice(offset, offset + length)) }
+  })
+  const rows: string[] = []
+  on('fs.write', ($, e) => {
+    if (e.path.endsWith('shop.csv')) rows.push(e.text)
+    return { value: undefined }
+  })
+  on('session.start', ($, e) => ({ cwd: e.cwd }))
+  on('turn.complete', () => ({ text: '' }))
+  await $.session.start({ cwd: '/repo/shop', surface: null } as never)
+  await $.turn.complete({ answer: '', durationMs: 1000 } as never)
+  expect(rows.at(-1)).toContain('First name')
+  const seen = new TextEncoder().encode(text).length
+  expect(reads).toEqual([{ offset: 0, length: seen }])
+
+  // Two more replies by opus, so it now wrote most, and a rename. The half-written record after them waits.
+  text += reply('claude-opus-5-5') + reply('claude-opus-5-5') + rename('Second name') + '{"type":"assistant","message":{"mod'
+  reads.length = 0
+  await $.turn.complete({ answer: '', durationMs: 1000 } as never)
+  expect(reads[0]?.offset).toBe(seen)
+  expect(rows.at(-1)).toContain('Second name')
+  expect(rows.at(-1)).toContain('claude-opus-5-5')
+
+  // The record is finished: it is read from its start, once.
+  const whole = new TextEncoder().encode(text).length - new TextEncoder().encode('{"type":"assistant","message":{"mod').length
+  text = text.slice(0, text.lastIndexOf('{"type":"assistant"')) + reply('claude-haiku-5-5')
+  reads.length = 0
+  await $.turn.complete({ answer: '', durationMs: 1000 } as never)
+  expect(reads[0]?.offset).toBe(whole)
+  // A shorter file is another file: read from the start again.
+  text = rename('Fresh')
+  reads.length = 0
+  await $.turn.complete({ answer: '', durationMs: 1000 } as never)
+  expect(reads[0]?.offset).toBe(0)
+  expect(rows.at(-1)).toContain('Fresh')
 })
 
 test('without HOME (Windows) the band reads its flags under USERPROFILE', async ($, on) => {

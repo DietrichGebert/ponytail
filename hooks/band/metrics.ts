@@ -158,15 +158,17 @@ export const testsLabel = (t: Band['tests']) =>
 
 // Claude Code writes the session's sidebar name into its transcript on every rename.
 export const TITLE_RECORD = '"type":"custom-title"'
-// grep -o pattern for the model of every reply in a transcript.
-export const MODEL_PATTERN = '"model":"claude-[^"]*"'
 
-// The model that wrote most replies, from grep -o lines like "model":"claude-opus-5-5". Empty when none.
-export function mainModel(grepOut: string): string {
-  const count = new Map<string, number>()
-  for (const m of grepOut.matchAll(/"model":"(claude-[^"]+)"/g)) count.set(m[1], (count.get(m[1]) ?? 0) + 1)
-  return [...count].sort((a, b) => b[1] - a[1])[0]?.[0] ?? ''
+// How many replies each model wrote in these transcript lines, added to `counts`.
+export function countModels(jsonl: string, counts: Readonly<Record<string, number>> = {}): Record<string, number> {
+  const next = { ...counts }
+  for (const m of jsonl.matchAll(/"model":"(claude-[^"]+)"/g)) next[m[1]] = (next[m[1]] ?? 0) + 1
+  return next
 }
+
+// The model that wrote most replies. Empty when none.
+export const mainModel = (counts: Readonly<Record<string, number>>): string =>
+  Object.entries(counts).sort((a, b) => b[1] - a[1])[0]?.[0] ?? ''
 
 // The newest sidebar name in transcript lines, or undefined when the session has none.
 export function sessionTitle(jsonl: string): string | undefined {

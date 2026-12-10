@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import { boardHtml, tasksFrom } from './board'
-import type { Band } from './types'
+import type { Band, Scan } from './types'
 import type { Col } from './metrics'
 import {
   GREP_DEFS,
@@ -10,6 +10,7 @@ import {
   addTokens,
   addedLines,
   callsIn,
+  countModels,
   defsIn,
   elapsed,
   fmtTokens,
@@ -21,7 +22,6 @@ import {
   mainModel,
   markdown,
   metricsSvg,
-  MODEL_PATTERN,
   parseDefs,
   percent,
   resume,
@@ -30,7 +30,6 @@ import {
   sessionTitle,
   taskKey,
   testsLabel,
-  TITLE_RECORD,
   totalTokens,
   upsertCsv,
   webhookRequest,
@@ -73,6 +72,7 @@ const TASK = {
   tests: { state: 'none' as const },
 }
 const band = atom({ plugin: 'ponytail', key: 'band' } as const, EMPTY)
+const scanned = atom({ plugin: 'ponytail', key: 'scan' } as const, { file: '', offset: 0, models: {} } as Scan)
 // State kept from an older version of the band lacks newer fields.
 const load = async ($: EngineInterface): Promise<Band> => ({ ...EMPTY, ...(await read($, band)) })
 
@@ -109,20 +109,30 @@ const run = ($: EngineInterface, command: string, args = '') => $.command.run({ 
 
 type Options = { readonly [field: string]: unknown }
 
-// The session's sidebar name. grep, because $.fs.read refuses files over 4 MiB and transcripts grow past that.
-// shortcut: without grep (Windows) only a transcript under 4 MiB is read; findstr would lift that.
-async function readTitle($: EngineInterface, transcript: string): Promise<string | undefined> {
-  if (transcript === '') return undefined
-  const grep = await $.process.run(['grep', '-F', TITLE_RECORD, transcript]).catch(() => undefined)
-  const text = grep !== undefined && grep.exitCode <= 1 ? grep.stdout : await $.fs.read(transcript).catch(() => '')
-  return sessionTitle(text)
-}
+// The most one read returns.
+const CHUNK = 4 * 1024 * 1024
 
-// The model that wrote most of the session's replies, so the board can tell models apart.
-async function readModel($: EngineInterface, transcript: string): Promise<string> {
-  if (transcript === '') return ''
-  const grep = await $.process.run(['grep', '-o', MODEL_PATTERN, transcript]).catch(() => undefined)
-  return grep?.exitCode === 0 ? mainModel(grep.stdout) : ''
+// What the transcript gained since the last turn: its newest sidebar name and the models of its replies. A turn
+// never reads the whole file again, which grew with the session. (The 4 MiB cap of $.fs.read is why it reads by range.)
+// shortcut: a record over 4 MiB is skipped and a file rewritten to a larger size is not noticed, a content hash would catch both.
+async function scanTranscript($: EngineInterface, transcript: string, seen: Scan): Promise<{ title: string | undefined; scan: Scan }> {
+  if (transcript === '') return { title: undefined, scan: seen }
+  const size = (await $.fs.stat(transcript).catch(() => undefined))?.size
+  if (size === undefined) return { title: undefined, scan: seen }
+  // Another file, or a shorter one: start over.
+  let scan = seen.file === transcript && seen.offset <= size ? seen : { file: transcript, offset: 0, models: {} }
+  let title: string | undefined
+  while (scan.offset < size) {
+    const length = Math.min(size - scan.offset, CHUNK)
+    const text = await $.fs.read(transcript, { offset: scan.offset, length }).catch(() => undefined)
+    if (text === undefined) break
+    // Whole lines only: a record still being written waits for the next turn.
+    const lines = text.slice(0, text.lastIndexOf('\n') + 1)
+    if (lines === '' && length < CHUNK) break
+    title = sessionTitle(lines) ?? title
+    scan = { file: transcript, offset: scan.offset + (lines === '' ? length : new TextEncoder().encode(lines).length), models: countModels(lines, scan.models) }
+  }
+  return { title, scan }
 }
 
 // Where Claude Code keeps the session's transcript: on managed, Team and Enterprise machines its cc-plugin-sec-default skips every classic.* hook, so no hook hands the path over.
@@ -305,8 +315,8 @@ export const register: Register = (on, options) => {
     // Here, not at start: the first turn writes the file, and a new id (/clear, /resume) or a move (/cd, a worktree) changes it.
     const kept = base(saved) === `${session}.jsonl` && (await $.fs.exists(saved).catch(() => false))
     const transcript = kept ? saved : await findTranscript($, session)
-    const title = await readTitle($, transcript)
-    const model = await readModel($, transcript)
+    const { title, scan } = await scanTranscript($, transcript, await read($, scanned))
+    await update($, scanned, () => scan)
 
     // A removed or renamed definition that is not defined again but still called somewhere.
     // shortcut: name match with git grep, so a same-named call in another module counts too.
@@ -341,7 +351,7 @@ export const register: Register = (on, options) => {
         tokens: used ? addTokens(b.tokens, used) : b.tokens,
         busyMs: b.busyMs + e.durationMs,
         name: title ?? b.name,
-        model: model || b.model,
+        model: mainModel(scan.models) || b.model,
         removed: stillRemoved,
         openCallers: open,
       }
