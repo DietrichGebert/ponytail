@@ -33,6 +33,48 @@ function normalizePersistedMode(mode) {
   return normalizeMode(mode) || normalizeConfigMode(mode);
 }
 
+// The flag holds one mode, with room for whitespace from older writers.
+const MAX_MODE_BYTES = 64;
+
+function readModeFlag(file) {
+  let fd;
+  try {
+    const entry = fs.lstatSync(file, { bigint: true });
+    if (!entry.isFile() || entry.size > MAX_MODE_BYTES) return null;
+    fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | fs.constants.O_NOFOLLOW);
+    const opened = fs.fstatSync(fd, { bigint: true });
+    if (!opened.isFile() || opened.size > MAX_MODE_BYTES) return null;
+    // Windows has no O_NOFOLLOW. A concurrent rename can publish a new regular flag.
+    if (!fs.constants.O_NOFOLLOW) {
+      const matches = stat => stat.isFile() && stat.dev === opened.dev && stat.ino === opened.ino;
+      if (!matches(entry) && !matches(fs.lstatSync(file, { bigint: true }))) return null;
+    }
+    const bytes = Buffer.alloc(MAX_MODE_BYTES + 1);
+    const count = fs.readSync(fd, bytes, 0, bytes.length, 0);
+    if (count > MAX_MODE_BYTES || BigInt(count) !== opened.size) return null;
+    return normalizePersistedMode(bytes.toString('utf8', 0, count));
+  } catch (_) {
+    return null;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+function writeModeFlag(file, mode) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  // Publish a complete flag by name. A link at the destination is replaced safely.
+  const temp = file + '.' + require('crypto').randomBytes(8).toString('hex') + '.tmp';
+  const fd = fs.openSync(temp, 'wx', 0o600);
+  try {
+    try { fs.writeFileSync(fd, mode); }
+    finally { fs.closeSync(fd); }
+    fs.renameSync(temp, file);
+  } catch (error) {
+    try { fs.unlinkSync(temp); } catch (_) { /* Preserve the write error. */ }
+    throw error;
+  }
+}
+
 // "stop ponytail" / "normal mode" turn ponytail off, but only as a standalone
 // command. Matching the phrase anywhere in the message turned it off mid-task
 // for ordinary requests like "add a normal mode toggle" — so require the whole
@@ -259,6 +301,8 @@ module.exports = {
   normalizeMode,
   normalizeConfigMode,
   normalizePersistedMode,
+  readModeFlag,
+  writeModeFlag,
   isDeactivationCommand,
   writeDefaultMode,
 };
