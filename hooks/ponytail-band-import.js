@@ -41,12 +41,16 @@ const WEB_SEARCH = 10 / 1000;
 const IDLE_MS = 30 * 60000;
 const modelId = m => m.replace(/\[.*\]$/, '').replace(/-\d{8}$/, '');
 
+const splitTokens = cc => (cc.ephemeral_5m_input_tokens || 0) + (cc.ephemeral_1h_input_tokens || 0);
+const completeSplit = (cc, writes) => cc && (cc.ephemeral_5m_input_tokens !== undefined || cc.ephemeral_1h_input_tokens !== undefined)
+  && (!writes || splitTokens(cc) === writes);
+
 // One reply's price from its usage, or null when the price is not known.
 function replyCost(model, u) {
   let p = PRICES[modelId(model)];
   if (!p || u.speed === 'fast') return null;
-  const cc = u.cache_creation || {};
-  const split = cc.ephemeral_5m_input_tokens !== undefined || cc.ephemeral_1h_input_tokens !== undefined;
+  const cc = u.cache_creation;
+  const split = completeSplit(cc, u.cache_creation_input_tokens);
   const w5 = split ? cc.ephemeral_5m_input_tokens || 0 : u.cache_creation_input_tokens || 0;
   const w1 = split ? cc.ephemeral_1h_input_tokens || 0 : 0;
   const input = u.input_tokens || 0;
@@ -119,13 +123,11 @@ function combineUsage(a, b) {
   if ((other.server_tool_use?.web_search_requests || 0) > (usage.server_tool_use?.web_search_requests || 0)) {
     usage.server_tool_use = other.server_tool_use;
   }
-  const split = c => (c?.ephemeral_5m_input_tokens || 0) + (c?.ephemeral_1h_input_tokens || 0);
-  const old = usage.cache_creation, extra = other.cache_creation;
-  // A partial split from an earlier snapshot must not replace the full cache-write count.
-  if (extra && split(extra) >= (usage.cache_creation_input_tokens || 0)
-    && (!old || split(extra) > split(old)
-      || (split(extra) === split(old) && (extra.ephemeral_1h_input_tokens || 0) > (old.ephemeral_1h_input_tokens || 0)))) {
-    usage.cache_creation = extra;
+  if (a.cache_creation || b.cache_creation) {
+    // A partial breakdown must not hide writes that are present in the aggregate.
+    const splits = [a.cache_creation, b.cache_creation].filter(cc => completeSplit(cc, usage.cache_creation_input_tokens));
+    usage.cache_creation = splits.sort((x, y) => splitTokens(y) - splitTokens(x)
+      || (y.ephemeral_1h_input_tokens || 0) - (x.ephemeral_1h_input_tokens || 0))[0];
   }
   return usage;
 }

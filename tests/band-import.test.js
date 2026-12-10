@@ -70,6 +70,14 @@ for (const [main, copy] of [[splitUsage, searchUsage], [searchUsage, splitUsage]
   assert.equal(stats.cost, replyCost('claude-opus-5-5', { ...splitUsage, server_tool_use: searchUsage.server_tool_use }));
 }
 
+const allWrites = { cache_creation_input_tokens: 10000 };
+const partialWrites = { ...allWrites, cache_creation: { ephemeral_5m_input_tokens: 1000 } };
+for (const [main, copy] of [[partialWrites, allWrites], [allWrites, partialWrites]]) {
+  const stats = sessionStats([prompt('00:00', 'Cache'), reply('00:10', 'one', main)], [reply('00:10', 'one', copy)]);
+  assert.equal(stats.tokens, 10000);
+  assert.equal(stats.cost, 0.05, 'an incomplete cache split uses the aggregate write count');
+}
+
 // A session reopened a day later with a slash command: a new turn, and the day between is not work.
 const later = sessionStats([...records,
   { type: 'user', timestamp: '2026-10-02T10:00:00Z', message: { content: '<command-name>/ponytail</command-name>' } },
