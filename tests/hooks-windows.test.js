@@ -61,6 +61,20 @@ test('mode flags accept up to 64 bytes and replace a symlink without changing it
   assert.equal(readModeFlag(flag), 'full');
 });
 
+test('a level switch while opening the flag still yields the selected mode', (t) => {
+  const { readModeFlag, writeModeFlag } = require('../hooks/ponytail-config');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ponytail-switch-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, '.ponytail-active');
+  writeModeFlag(file, 'lite');
+  const open = fs.openSync;
+  t.mock.method(fs, 'openSync', (...args) => {
+    if (args[0] === file) writeModeFlag(file, 'ultra');
+    return open(...args);
+  });
+  assert.equal(readModeFlag(file), 'ultra');
+});
+
 // Read inside each case so a missing/malformed file fails as a clean assertion,
 // not a load-time crash.
 function commandHooks() {

@@ -42,9 +42,13 @@ function readModeFlag(file) {
     const entry = fs.lstatSync(file, { bigint: true });
     if (!entry.isFile() || entry.size > MAX_MODE_BYTES) return null;
     fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | fs.constants.O_NOFOLLOW);
-    // Windows has no O_NOFOLLOW. Only read the same regular file we inspected.
     const opened = fs.fstatSync(fd, { bigint: true });
-    if (!opened.isFile() || opened.dev !== entry.dev || opened.ino !== entry.ino) return null;
+    if (!opened.isFile() || opened.size > MAX_MODE_BYTES) return null;
+    // Windows has no O_NOFOLLOW. A concurrent rename can publish a new regular flag.
+    if (!fs.constants.O_NOFOLLOW) {
+      const matches = stat => stat.isFile() && stat.dev === opened.dev && stat.ino === opened.ino;
+      if (!matches(entry) && !matches(fs.lstatSync(file, { bigint: true }))) return null;
+    }
     const bytes = Buffer.alloc(MAX_MODE_BYTES + 1);
     const count = fs.readSync(fd, bytes, 0, bytes.length, 0);
     if (count > MAX_MODE_BYTES || BigInt(count) !== opened.size) return null;
