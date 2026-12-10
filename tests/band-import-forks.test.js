@@ -307,6 +307,33 @@ for (const keepParent of [false, true]) {
   });
 }
 
+test('the live writer saves new replies before the parent transcript is removed', t => {
+  const { execFileSync } = require('node:child_process');
+  const { write, rows, csv, dir } = fixture(t);
+  const a = [prompt('00:00', 'A'), reply('00:10', 'a')];
+  let history = a;
+  const transcript = write('aaaa', a);
+  run();
+  const first = rows()[0];
+  const file = path.join(dir, 'shop.csv');
+  for (const [i, id] of ['b', 'c'].entries()) {
+    history = [...history, prompt('0' + (i + 1) + ':00', id), reply('0' + (i + 1) + ':10', id)];
+    write('aaaa', history);
+    const turns = i + 2;
+    const row = [first.key, first.started, 'shop', 'Resumed A', '0.03', turns, '0.5',
+      turns * 1110, turns * 110, '', '', '', '', '', 'full', first.model, ''].join(',');
+    execFileSync(process.execPath, [require.resolve('../hooks/band/ledger')], { input: JSON.stringify({
+      file, header: CSV_HEADER, key: first.key, row, legacyKey: first.key, restoredKey: first.key, transcript,
+    }) });
+  }
+  fs.unlinkSync(transcript);
+  const original = csv();
+  write('bbbb', [...history, prompt('03:00', 'D'), reply('03:10', 'd')]);
+  run();
+  assert.ok(csv().startsWith(original));
+  assert.deepEqual(rows().map(r => [+r.tokens_total, +r.turns]), [[3330, 3], [1110, 1]]);
+});
+
 test('a receipt published from a different transcript directory invalidates the plan', t => {
   const { write, rows } = fixture(t);
   const a = [prompt('00:00', 'A'), reply('00:10', 'a')];

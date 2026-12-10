@@ -121,8 +121,17 @@ function readRecords(file, source) {
     const limit = source?.bytes ?? fs.fstatSync(fd).size;
     const hash = source && createHash('sha256');
     let bytes = 0;
+    function anchor(end) {
+      if (!(end > 0) || end > limit) return;
+      const tail = Buffer.alloc(Math.min(end, 128));
+      const n = fs.readSync(fd, tail, 0, tail.length, end - tail.length);
+      if (n === tail.length && tail[n - 1] === 10) return createHash('sha256').update(tail).digest('hex');
+    }
+    const previous = source?.previous;
+    if (Array.isArray(previous) && Number.isSafeInteger(previous[0]) && typeof previous[1] === 'string'
+      && anchor(previous[0]) === previous[1]) bytes = previous[0];
     while (bytes < limit) {
-      const n = fs.readSync(fd, buf, 0, Math.min(buf.length, limit - bytes), null);
+      const n = fs.readSync(fd, buf, 0, Math.min(buf.length, limit - bytes), bytes);
       if (!n) break;
       bytes += n;
       if (hash) hash.update(buf.subarray(0, n));
@@ -134,6 +143,10 @@ function readRecords(file, source) {
     if (source) {
       const digest = hash.digest('hex');
       if (source.digest && source.digest !== digest) throw new Error(`Transcript changed during import: ${file}`);
+      if ('previous' in source) {
+        const tag = anchor(bytes);
+        if (tag) source.cursor = [bytes, tag];
+      }
       source.bytes = bytes;
       source.digest = digest;
     }
@@ -573,8 +586,8 @@ function usageItem(id, { model, usage }) {
 
 // A string is a copied reply. A tuple records only the tokens, output and price booked in this row.
 // Publish the immutable receipt first. The CSV's hash commits to exactly those counters.
-function saveReceipt(dir, stats) {
-  const data = JSON.stringify([stats.own, stats.items]);
+function saveReceipt(dir, stats, previous, cursors) {
+  const data = JSON.stringify(previous ? [stats.own, stats.items, previous, cursors] : [stats.own, stats.items]);
   const hash = createHash('sha256').update(data).digest('hex');
   const folder = path.join(dir, 'import-usage');
   fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
@@ -582,52 +595,115 @@ function saveReceipt(dir, stats) {
   return 'v2.' + hash;
 }
 
+function rowUsage(raw) {
+  const fields = /^(?:(?:"(?:[^"]|"")*"|[^",]*),){7}(\d+),(\d+),/.exec(raw);
+  return fields && { tokens: Number(fields[1]), output: Number(fields[2]) };
+}
+
 function readReceipt(raw, dir, session) {
-  const last = importUsageRef(raw);
-  if (!last) return;
-  let data;
-  if (/^v2\.[a-f0-9]{64}$/.test(last)) {
-    const hash = last.slice(3);
-    const file = path.join(dir, 'import-usage', hash + '.json');
-    data = fs.readFileSync(file, 'utf8');
-    if (createHash('sha256').update(data).digest('hex') !== hash) throw new Error('Invalid import receipt: ' + file);
-  } else if (last.startsWith('v1.')) {
-    data = Buffer.from(last.slice(3), 'base64url').toString('utf8');
-  } else return;
-  try {
-    const [own, items] = JSON.parse(data);
+  let ref = importUsageRef(raw);
+  if (!ref) return;
+  const merged = new Map(), visited = new Set();
+  let own, cursors, tokens = 0, output = 0;
+  while (ref) {
+    if (visited.has(ref)) throw new Error('Circular import receipt');
+    visited.add(ref);
+    let data;
+    if (/^v2\.[a-f0-9]{64}$/.test(ref)) {
+      const hash = ref.slice(3);
+      const file = path.join(dir, 'import-usage', hash + '.json');
+      data = fs.readFileSync(file, 'utf8');
+      if (createHash('sha256').update(data).digest('hex') !== hash) throw new Error('Invalid import receipt: ' + file);
+    } else if (/^v1\.[A-Za-z0-9_-]+$/.test(ref)) data = Buffer.from(ref.slice(3), 'base64url').toString('utf8');
+    else return;
+    let chunk;
+    try { chunk = JSON.parse(data); } catch { return; }
+    if (!Array.isArray(chunk)) return;
+    const [bill, items, previous, positions] = chunk;
     const money = n => n === null || Number.isFinite(n) && n >= 0;
     const count = n => Number.isSafeInteger(n) && n >= 0;
-    if (!money(own) || !Array.isArray(items)) return;
-    let tokens = 0, output = 0;
+    if (!money(bill) || !Array.isArray(items)) return;
+    if (visited.size === 1) { own = bill; cursors = positions; }
     for (const item of items) {
-      if (typeof item === 'string') continue;
+      if (typeof item === 'string') {
+        if (!merged.has(item)) merged.set(item, item);
+        continue;
+      }
       if (!Array.isArray(item) || item.length !== 4 || typeof item[0] !== 'string'
         || !count(item[1]) || !count(item[2]) || !money(item[3])) return;
       tokens += item[1];
       output += item[2];
+      const prior = merged.get(item[0]);
+      if (Array.isArray(prior)) {
+        prior[1] += item[1]; prior[2] += item[2];
+        prior[3] = prior[3] === null || item[3] === null ? null : prior[3] + item[3];
+      } else merged.set(item[0], item);
     }
-    const fields = /^(?:(?:"(?:[^"]|"")*"|[^",]*),){7}(\d+),(\d+),/.exec(raw);
-    if (!fields || tokens > Number(fields[1]) || output > Number(fields[2])) return;
-    if (session && tokens < Number(fields[1])) {
-      // A live update kept the receipt and added work. Its growing transcript can identify
-      // the added replies up to the saved total. Later replies remain available to a fork.
-      const prior = new Set(items.map(item => typeof item === 'string' ? item : item[0]));
-      const extra = [];
-      for (const [id, message] of session.messages) {
-        if (prior.has(id)) continue;
-        const item = usageItem(id, message);
-        extra.push(item);
-        tokens += item[1];
-        output += item[2];
-        if (tokens >= Number(fields[1])) break;
-      }
-      if (tokens === Number(fields[1]) && output === Number(fields[2])) {
-        return { own: savedCost(raw), items: items.concat(extra) };
-      }
+    ref = previous;
+  }
+  const totals = rowUsage(raw);
+  if (!totals || tokens > totals.tokens || output > totals.output) return;
+  const items = [...merged.values()];
+  if (session && tokens < totals.tokens) {
+    const extra = [];
+    for (const [id, message] of session.messages) {
+      if (merged.has(id)) continue;
+      const item = usageItem(id, message);
+      extra.push(item);
+      tokens += item[1];
+      output += item[2];
+      if (tokens >= totals.tokens) break;
     }
-    return { own, items };
-  } catch { /* Older and damaged rows still suppress a duplicate session. */ }
+    if (tokens === totals.tokens && output === totals.output) return { own: savedCost(raw), items: items.concat(extra) };
+  }
+  return { own, items, cursors, tokens, output };
+}
+
+// Live writes extend a resumed task's receipt while its transcript is still available.
+// The new file records only the increment, so earlier reply histories are not copied on every turn.
+function liveReceipt({ file, row, transcript }, priorRow) {
+  if (path.basename(transcript) !== sessionOf(row) + '.jsonl') return;
+  const dir = path.dirname(file);
+  const target = rowUsage(row);
+  const prior = readReceipt(priorRow, dir);
+  if (!target || !prior || target.tokens <= prior.tokens) return;
+  const messages = new Map(), cursors = {};
+  const collect = (name, filename) => {
+    const source = { previous: prior.cursors?.[name] };
+    collectUsage(messages, readRecords(filename, source));
+    if (source.cursor) cursors[name] = source.cursor;
+  };
+  try {
+    collect('main', transcript);
+    const sub = path.join(path.dirname(transcript), sessionOf(row), 'subagents');
+    const names = fs.readdirSync(sub, { withFileTypes: true });
+    for (const entry of names) {
+      if (entry.isFile() && /^agent-.*\.jsonl$/.test(entry.name)) collect(entry.name, path.join(sub, entry.name));
+    }
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+  }
+  const billed = new Map(prior.items.map(i => [typeof i === 'string' ? i : i[0], i]));
+  const added = [], updates = [];
+  let tokens = prior.tokens, output = prior.output;
+  for (const [id, message] of messages) {
+    const old = billed.get(id);
+    const item = usageItem(id, message);
+    if (old === undefined) {
+      added.push(item); tokens += item[1]; output += item[2];
+    } else if (Array.isArray(old)) {
+      item[1] = Math.max(0, item[1] - old[1]);
+      item[2] = Math.max(0, item[2] - old[2]);
+      item[3] = old[3] === null || item[3] === null ? null : Math.max(0, item[3] - old[3]);
+      if (item[1] || item[2]) updates.push(item);
+    }
+  }
+  if (tokens !== target.tokens || output !== target.output) {
+    for (const item of updates) { added.push(item); tokens += item[1]; output += item[2]; }
+  }
+  if (tokens === target.tokens && output === target.output) {
+    return saveReceipt(dir, { own: savedCost(row), items: added }, importUsageRef(priorRow), cursors);
+  }
 }
 
 function planRows(sessions, recorded, best, dir) {
@@ -837,4 +913,4 @@ if (require.main === module) {
   process.stdout.write(`ponytail band import: ${sessions} past sessions found, ${added} new rows in the board.\n`);
 }
 
-module.exports = { CSV_HEADER, PRICES, replyCost, sessionStats, csvRow, mergeRows, readRecords, run };
+module.exports = { CSV_HEADER, PRICES, replyCost, sessionStats, csvRow, mergeRows, readRecords, liveReceipt, run };
