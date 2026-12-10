@@ -92,8 +92,24 @@ const waited = sessionStats([prompt('00:00', 'deploy it'), reply('00:10', 'w1', 
   { ...tool('00:20'), timestamp: '2026-10-01T15:00:20Z' }, { ...reply('00:00', 'w2', u(1, 1)), timestamp: '2026-10-01T15:00:30Z' }]);
 assert.equal(waited.agentMs, 10000 + 10000, 'the five hours waiting for approval drop out');
 
-// Nobody typed into it: a benchmark or `claude -p` run is not imported.
-assert.equal(sessionStats(records.filter(r => !r.origin)), null);
+// Unmarked interactive history uses the same metrics as a marked session.
+const legacy = records.map(({ origin, turnOrigin, ...record }) => record);
+const sdk = legacy.map(record => ({ ...record, entrypoint: 'sdk-cli' }));
+assert.equal(sessionStats(sdk), null);
+assert.deepEqual(sessionStats(legacy, sub), sessionStats(records, sub));
+assert.equal(sessionStats([...legacy, { type: 'system', entrypoint: 'sdk-cli' }]), null);
+const cliPrompt = { ...legacy[1], entrypoint: 'cli' };
+const sdkPrompt = { ...legacy[1], entrypoint: 'sdk-cli', message: { content: 'SDK follow-up' } };
+for (const mixed of [[cliPrompt, records[2], sdkPrompt, records[5]], [sdkPrompt, records[5], cliPrompt, records[2]]]) {
+  const stats = sessionStats(mixed);
+  assert.equal(stats?.name, 'Fix the cart totals', 'resuming through the SDK preserves the interactive session');
+  assert.equal(stats.tokens, 3300, 'usage covers the whole imported session');
+}
+
+assert.equal(sessionStats([...legacy, { type: 'user', origin: { kind: 'automation' } }]), null);
+for (const ignored of [tool('00:00'), { ...legacy[1], isMeta: true }, { ...legacy[1], isSidechain: true }]) {
+  assert.equal(sessionStats([ignored, records[2]]), null);
+}
 
 // CSV: the band's format, an older header replaced, a recorded session never imported twice.
 const row = csvRow('abcd1234-0000', 'shop', s);
@@ -125,7 +141,13 @@ fs.mkdirSync(path.join(projectAgents, 'agent-unreadable.jsonl'));
 fs.writeFileSync(path.join(projectAgents, 'agent-shared.jsonl'), jsonl([reply('00:15', 's1', u(500, 1), 'claude-haiku-5-5'), reply('00:20', 'project-only', u(20, 2))]));
 fs.writeFileSync(path.join(treeAgents, 'agent-shared.jsonl'), jsonl([sub[0], reply('00:25', 'tree-only', u(30, 3))]));
 fs.writeFileSync(path.join(treeAgents, 'agent-z.jsonl'), jsonl([reply('00:25', 's2', u(7000, 700))]));
-fs.writeFileSync(path.join(projects, 'beef0000-1111.jsonl'), records.filter(r => !r.origin).map(withCwd).map(r => JSON.stringify(r)).join('\n'));
+fs.writeFileSync(path.join(projects, 'beef0000-1111.jsonl'), jsonl(sdk.map(withCwd)));
+// A partial unmarked copy must not turn a marked automated session into a legacy session.
+for (const [unmarked, marked] of [[projects, worktree], [worktree, projects]]) {
+  const name = unmarked === projects ? 'auto-project.jsonl' : 'auto-worktree.jsonl';
+  fs.writeFileSync(path.join(unmarked, name), jsonl(legacy.map(withCwd)));
+  fs.writeFileSync(path.join(marked, name), jsonl([withCwd({ type: 'user', turnOrigin: 'automation' })]));
+}
 const env = { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME };
 process.env.CLAUDE_CONFIG_DIR = path.join(temp, 'claude');
 process.env.XDG_CONFIG_HOME = path.join(temp, 'config');
@@ -176,6 +198,31 @@ try {
     assert.deepEqual(fs.readdirSync(liveDir).filter(name => name.endsWith('.csv')), ['brave-otter.csv']);
   } finally {
     fs.mkdtempSync = mkdtemp;
+  }
+
+  process.env.XDG_CONFIG_HOME = path.join(temp, 'config');
+  const legacyId = 'feed0000-1111';
+  const legacyFile = legacyId + '.jsonl';
+  fs.writeFileSync(path.join(projects, legacyFile), jsonl(legacy.map(withCwd)));
+  assert.deepEqual(run(), { sessions: 3, added: 1 }, 'a single legacy transcript is imported');
+  const all = fs.readFileSync(ledger, 'utf8');
+  assert.ok(all.startsWith(both));
+  assert.equal(all.slice(both.length).trimEnd(), csvRow(legacyId, 'shop', sessionStats(legacy)));
+  fs.writeFileSync(path.join(worktree, legacyFile), jsonl(legacy.map(r => ({ ...r, cwd: treeCwd }))));
+  assert.deepEqual(run(), { sessions: 3, added: 0 }, 'adding a worktree copy does not duplicate the legacy session');
+  assert.equal(fs.readFileSync(ledger, 'utf8'), all);
+
+  for (const [cli, automated] of [[projects, worktree], [worktree, projects]]) {
+    const id = cli === projects ? 'cafe0001-1111' : 'cafe0002-1111';
+    fs.writeFileSync(path.join(cli, id + '.jsonl'), jsonl([withCwd(cliPrompt), records[2]]));
+    fs.writeFileSync(path.join(automated, id + '.jsonl'), jsonl([withCwd(sdkPrompt), records[5]]));
+  }
+  assert.deepEqual(run(), { sessions: 5, added: 2 }, 'an explicit CLI prompt survives SDK evidence in either copy');
+  const mixedRows = fs.readFileSync(ledger, 'utf8').slice(all.length).trimEnd().split('\n');
+  for (const row of mixedRows) {
+    const cells = row.split(',');
+    assert.equal(cells[3], 'Fix the cart totals');
+    assert.equal(Number(cells[7]), 3300);
   }
 } finally {
   for (const [k, v] of Object.entries(env)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
