@@ -59,6 +59,31 @@ test('subagent work adds 300 seconds to one main turn, including across transcri
   assert.deepEqual(rows().map(r => [r.agent_minutes, +r.tokens_total, +r.turns]), [['5.2', 44, 1], ['0.2', 11, 1]]);
 });
 
+test('a worktree copy preserves out-of-order agent events across an idle gap', t => {
+  const { write, rows } = fixture(t);
+  const agent = [prompt('00:00', 'Work'), priced('40:00', 'first', 1), priced('20:00', 'late-copy', 1), priced('41:00', 'last', 1)];
+  write('aaaa', parent);
+  write('aaaa/subagents/agent-worker', agent);
+  write('aaaa', parent, 'tree');
+  write('aaaa/subagents/agent-worker', agent, 'tree');
+  run();
+  assert.equal(rows()[0].agent_minutes, '1.2');
+});
+
+test('the owner gets a tool result only present in the fork and synthetic time counts once', t => {
+  const { write, rows } = fixture(t);
+  const sub = [prompt('00:06', 'Work'), priced('01:40', 'agent-model', 11)];
+  const synthetic = priced('02:00', 'agent-synthetic', 0);
+  synthetic.message.model = '<synthetic>';
+  write('aaaa', parent);
+  write('aaaa/subagents/agent-worker', [...sub, synthetic]);
+  write('bbbb', child);
+  write('bbbb/subagents/agent-worker', [...sub, synthetic,
+    { type: 'user', timestamp: at('05:06'), message: { content: [{ type: 'tool_result' }] } }]);
+  run();
+  assert.deepEqual(rows().map(r => [r.agent_minutes, +r.turns]), [['5.2', 1], ['0.2', 1]]);
+});
+
 test('parent and fork keep three replies, two turns and their own work', t => {
   const { write, rows, csv } = fixture(t);
   write('aaaa-parent', parent);

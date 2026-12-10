@@ -162,7 +162,9 @@ export function ledgerWriterPath(moduleUrl: string) {
 const ledgerWriter = ledgerWriterPath(import.meta.url)
 
 // After every turn: the task's row in a CSV per project, and the same row to a webhook if one is set.
-async function record($: EngineInterface, b: Band, options: Options) {
+async function record($: EngineInterface, session: string, options: Options) {
+  const b = await load($)
+  if (b.session !== session) return
   const startedAt = (await $.session.usage()).startedAt
   const row = snapshot(b, startedAt)
   // Failed health probes can run every minute without ever reaching a model.
@@ -260,6 +262,13 @@ export const register: Register = (on, options) => {
   // Definitions that existed when the session started: what new code can reuse.
   let known = new Map<string, string>()
 
+  // Background completions can overlap the main turn's save. Write the latest totals in order.
+  let pendingSave = Promise.resolve()
+  const save = (write: () => Promise<void>) => {
+    pendingSave = pendingSave.then(write, write)
+    return pendingSave
+  }
+
   on('session.start', async ($, e, next) => {
     known = await start($, options)
     return next(e)
@@ -337,11 +346,17 @@ export const register: Register = (on, options) => {
     if (e.agentId !== undefined) {
       // Subagents add work even in parallel. Their cost is already in the session total.
       const durationMs = e.durationMs || 0
-      if (used || durationMs) await update($, band, b => ({
-        ...EMPTY, ...b,
-        tokens: used ? addTokens(b.tokens ?? NO_TOKENS, used) : (b.tokens ?? NO_TOKENS),
-        busyMs: (b.busyMs ?? 0) + durationMs,
-      }))
+      if (used || durationMs) {
+        const b = await update($, band, b => ({
+          ...EMPTY, ...b,
+          tokens: used ? addTokens(b.tokens ?? NO_TOKENS, used) : (b.tokens ?? NO_TOKENS),
+          busyMs: (b.busyMs ?? 0) + durationMs,
+        }))
+        if (b.turns > 0 && options.ledger !== false) {
+          await save(() => record($, b.session, { ...options, webhookUrl: '' }))
+            .catch(() => $.ui.status('ponytail band: could not write the task ledger. Reopen the session to retry.'))
+        }
+      }
       return next(e)
     }
 
@@ -394,7 +409,8 @@ export const register: Register = (on, options) => {
         openCallers: open,
       }
     })
-    await record($, b, options).catch(() => $.ui.status('ponytail band: could not write the task ledger. Reopen the session to retry.'))
+    await save(() => record($, b.session, options))
+      .catch(() => $.ui.status('ponytail band: could not write the task ledger. Reopen the session to retry.'))
 
     return next(e)
   }).catch(($, e, next) => next(e))

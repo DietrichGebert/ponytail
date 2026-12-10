@@ -221,13 +221,15 @@ function* transcriptTurns(records, starts) {
 
 // Each reply owns the preceding interval and any following tool results. A copied reply
 // remains a time boundary. Long waits and timestamps that move backwards add no time.
-function* workIntervals(prompt, work) {
+function* workIntervals(prompt, work, realOwners = false) {
   let prev = ms(prompt);
   let owner;
   for (const r of work) {
     const t = ms(r);
     if (!Number.isFinite(t)) continue;
-    if (r.type === 'assistant' && (!Number.isFinite(prev) || t >= prev)) owner = r.message?.id;
+    if (r.type === 'assistant' && (!realOwners || (reply(r) && r.message.id)) && (!Number.isFinite(prev) || t >= prev)) {
+      owner = r.message?.id;
+    }
     if (Number.isFinite(prev) && t > prev && t - prev <= IDLE_MS) yield [owner, t - prev];
     prev = Math.max(Number.isFinite(prev) ? prev : t, t);
   }
@@ -301,7 +303,7 @@ function collectAgentTime(durations, records) {
   for (const { prompt, work } of transcriptTurns(records, startsTurn)) {
     const first = work.find(r => reply(r) && r.message.id);
     if (!first) continue;
-    for (const [owner, duration] of workIntervals(prompt, work)) {
+    for (const [owner, duration] of workIntervals(prompt, work, true)) {
       const id = owner ?? first.message.id;
       local.set(id, (local.get(id) || 0) + duration);
     }
@@ -425,22 +427,44 @@ function readSession(id, copies) {
     }
     collectAgentTime(durations, copies.length > 1 ? mergeAgentCopies(copies) : copies[0] || []);
   }
-  for (const id of mainIds) durations.delete(id);
-  return { id, copies, accepts, ...selected, start, own, messages, durations };
+  for (const [id, message] of messages) {
+    if (!mainIds.has(id)) message.agentMs = durations.get(id) || 0;
+  }
+  return { id, copies, accepts, ...selected, start, own, messages };
 }
 
+// Shared events anchor partial copies. Between anchors take the earlier head of the two
+// remaining streams. Sorting a single stream would turn out-of-order replies into active time.
 function mergeAgentCopies(copies) {
-  const events = new Map();
+  let merged = new Map();
   for (const records of copies) {
+    const incoming = new Map();
     for (const r of records) {
       const kind = startsTurn(r) ? 'prompt' : r.type === 'assistant' ? 'reply' : toolResult(r) ? 'tool' : '';
-      const t = ms(r);
-      if (!kind || !Number.isFinite(t)) continue;
-      const key = JSON.stringify([t, kind, r.message?.id]);
-      if (!events.has(key)) events.set(key, r);
+      if (!kind) continue;
+      incoming.set(JSON.stringify([r.timestamp, kind, r.message?.id]), r);
     }
+    const next = new Map();
+    const left = merged.entries(), right = incoming.entries();
+    let a = left.next().value, b = right.next().value;
+    while (a || b) {
+      if (!a || (b && !merged.has(b[0]) && (incoming.has(a[0]) || ms(b[1]) < ms(a[1])))) {
+        next.set(b[0], b[1]);
+        incoming.delete(b[0]);
+        b = right.next().value;
+      } else {
+        next.set(a[0], a[1]);
+        merged.delete(a[0]);
+        if (b && a[0] === b[0]) {
+          incoming.delete(b[0]);
+          b = right.next().value;
+        }
+        a = left.next().value;
+      }
+    }
+    merged = next;
   }
-  return [...events.values()].sort((a, b) => ms(a) - ms(b));
+  return [...merged.values()];
 }
 
 // Only reply IDs and usage survive the scan. Reread main transcripts for timing only when a fork lost replies.
@@ -478,8 +502,11 @@ function combinedMessages(sessions) {
   for (const session of sessions) {
     for (const [id, message] of session.messages) {
       const prior = best.get(id);
-      if (!prior?.usage) best.set(id, message);
-      else if (message.usage) best.set(id, { ...prior, usage: combineUsage(prior.usage, message.usage) });
+      if (!prior) best.set(id, message);
+      else best.set(id, { ...(prior.usage ? prior : message),
+        usage: prior.usage && message.usage ? combineUsage(prior.usage, message.usage) : prior.usage || message.usage,
+        agentMs: Math.max(prior.agentMs || 0, message.agentMs || 0),
+      });
     }
   }
   return best;
@@ -816,10 +843,15 @@ function planRows(sessions, recorded, best, dir) {
     const raw = olderRows.get(session.id) ?? olderRows.get(session.id.slice(0, 8));
     const dropped = new Set(), items = [];
     let extra;
+    let agentMs = 0;
     for (const [id, message] of session.messages) {
       const item = usageItem(id, best.get(id));
       const prior = paid.get(id);
-      if (!prior) { items.push(item); continue; }
+      if (!prior) {
+        items.push(item);
+        if (message.agentMs !== undefined) agentMs += best.get(id).agentMs || 0;
+        continue;
+      }
       dropped.add(id);
       item[1] = Math.max(0, item[1] - prior[0]);
       item[2] = Math.max(0, item[2] - prior[1]);
@@ -831,7 +863,7 @@ function planRows(sessions, recorded, best, dir) {
     }
     const info = retainedInfo(session, dropped, extra);
     if (info) {
-      for (const [id, duration] of session.durations) if (!dropped.has(id)) info.agentMs += duration;
+      info.agentMs += agentMs;
       account(session.id, info, items, raw);
     }
   }

@@ -496,14 +496,16 @@ async function ledgerTurn(engine: Engine, on: On, opts: { usd: number; tokens?: 
   await engine.turn.complete({ answer: '', durationMs: opts.durationMs ?? 1000, usage: opts.tokens === undefined ? undefined : {
     input_tokens: opts.tokens, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0,
   } } as never)
-  return { written, status, localRow }
+  return { written, status, get localRow() { return localRow } }
 }
 
 test('the live band shows 310 seconds, 44 tokens and one main turn after a subagent finishes', async ($, on) => {
-  await ledgerTurn($, on, { usd: 0, tokens: 22, durationMs: 10_000 })
+  const ledger = await ledgerTurn($, on, { usd: 0, tokens: 22, durationMs: 10_000 })
   await $.turn.complete({ answer: '', agentId: 'worker', durationMs: 300_000, usage: {
     input_tokens: 20, output_tokens: 2, cache_read_input_tokens: 0, cache_creation_input_tokens: 0,
   } } as never)
+  const [task] = tasksFrom(CSV_HEADER + '\n' + ledger.localRow)
+  expect([task?.agentMinutes, task?.tokens, task?.turns]).toEqual([5.2, 44, 1])
   const ui = await $.ui.mount({ plugin: 'ponytail', surface: 'terminal', ...BAND })
   await ui.press({ key: 'details' })
   for (const text of [/^5m 10s$/, /^44$/, /^1 turn$/]) expect(await ui.find({ type: 'Text', text })).toBeDefined()
