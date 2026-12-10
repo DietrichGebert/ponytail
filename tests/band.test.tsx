@@ -1,4 +1,6 @@
+import type { On } from 'claude-code'
 import { describe, expect, mock, test } from 'claude-code/testing'
+import type { Engine } from 'claude-code/testing'
 
 import { ledgerWriterPath } from '../hooks/band/register'
 import { boardHtml, parseCsv, tasksFrom } from '../hooks/band/board'
@@ -397,6 +399,93 @@ test('the locked ledger writer runs on Windows, where there is no mkdir', async 
   expect(written.length).toBe(1)
   expect(written[0]?.endsWith('C:/Users/u/.config/ponytail/band/board.html')).toBe(true)
 })
+
+async function ledgerTurn(engine: Engine, on: On, opts: { usd: number; tokens?: number; fail?: 'ledger' | 'list' | 'read' | 'board' }) {
+  mock.clock(on)
+  mock.store(on)
+  const basename = (file: string) => file.split(/[\\/]/).pop() ?? ''
+  const written: string[] = []
+  on('env.get', ($, e) => ({ value: e.name === 'XDG_CONFIG_HOME' ? '/cfg' : undefined }))
+  on('session.repo', () => ({ value: { root: '/repo/shop' } }) as never)
+  on('session.id', () => ({ value: 's1' }))
+  on('session.turns', () => ({ value: 1 }))
+  on('session.usage', () => ({ value: { startedAt: 0, cost: { usd: opts.usd } } }) as never)
+  on('process.run', ($, e) => {
+    if (e.argv[0] === 'node' && opts.fail !== 'ledger') {
+      written.push(basename(JSON.parse(e.init!.stdin!).file))
+      return { value: { exitCode: 0, stdout: '', stderr: '' } } as never
+    }
+    return { value: { exitCode: 1, stdout: '', stderr: '' } } as never
+  })
+  on('fs.exists', ($, e) => ({ value: basename(e.path) === 'band' }))
+  on('fs.list', ($, e) => {
+    if (basename(e.path) !== 'band') return { value: [] }
+    if (opts.fail === 'list') return { deny: 'cannot list ledger directory' } as never
+    return { value: [{ kind: 'file', name: 'shop.csv' }] } as never
+  })
+  on('fs.read', ($, e) => basename(e.path) === 'shop.csv' && opts.fail !== 'read'
+    ? { value: CSV_HEADER }
+    : { deny: 'cannot read' } as never)
+  on('fs.write', ($, e) => {
+    if (opts.fail === 'board') return { deny: 'over 4 MiB' } as never
+    written.push(basename(e.path))
+    return { value: undefined }
+  })
+  const status: (string | undefined)[] = []
+  on('ui.status', ($, e) => {
+    status.push(e.text)
+    return { value: undefined }
+  })
+  on('session.start', ($, e) => ({ cwd: e.cwd }))
+  on('turn.complete', () => ({ text: '' }))
+  await engine.session.start({ cwd: '/repo/shop', surface: null } as never)
+  await engine.turn.complete({ answer: '', durationMs: 1000, usage: opts.tokens === undefined ? undefined : {
+    input_tokens: opts.tokens, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0,
+  } } as never)
+  return { written, status }
+}
+
+test('a session that used no tokens and cost nothing writes no ledger row or board', async ($, on) => {
+  const { written, status } = await ledgerTurn($, on, { usd: 0 })
+  expect(written).toEqual([])
+  expect(status).toEqual([])
+})
+
+test('a zero-cost session with tokens still updates the ledger and board', async ($, on) => {
+  const { written } = await ledgerTurn($, on, { usd: 0, tokens: 1 })
+  expect(written).toEqual(['shop.csv', 'board.html'])
+})
+
+test('a failed ledger write reports the ledger error and skips the board', async ($, on) => {
+  const { written, status } = await ledgerTurn($, on, { usd: 0.5, fail: 'ledger' })
+  expect(written).toEqual([])
+  expect(status).toContain('ponytail band: could not write the task ledger')
+})
+
+for (const fail of ['list', 'read', 'board'] as const) {
+  test(`a board failure at ${fail} keeps the row and reports the board error`, async ($, on) => {
+    const { written, status } = await ledgerTurn($, on, { usd: 0.5, fail })
+    expect(written).toEqual(['shop.csv'])
+    expect(status).toContain('ponytail band: could not write the board')
+    expect(status).not.toContain('ponytail band: could not write the task ledger')
+  })
+}
+
+for (const [scenario, opts, warning] of [
+  ['an empty session', { usd: 0 }, undefined],
+  ['a failed board write', { usd: 0.5, fail: 'board' }, 'ponytail band: could not write the board'],
+] as const) {
+  test(`the webhook receives ${scenario} and keeps its board status`, { options: { webhookUrl: 'https://board.example.test/tasks' } }, async ($, on) => {
+    let sent = 0
+    on('http.fetch', () => {
+      sent++
+      return { value: { ok: true, status: 200, headers: {}, body: '' } } as never
+    })
+    const { status } = await ledgerTurn($, on, opts)
+    expect(sent).toBe(1)
+    expect(status.at(-1)).toBe(warning)
+  })
+}
 
 test('the transcript is found with no classic hook, in its named folder or any other', async ($, on) => {
   mock.clock(on)

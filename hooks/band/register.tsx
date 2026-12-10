@@ -162,7 +162,11 @@ const ledgerWriter = ledgerWriterPath(import.meta.url)
 async function record($: EngineInterface, b: Band, options: Options) {
   const startedAt = (await $.session.usage()).startedAt
   const row = snapshot(b, startedAt)
-  if (options.ledger !== false && b.project !== '') {
+  // Failed health probes can run every minute without ever reaching a model.
+  const hasUsage = b.spent !== 0 || totalTokens(b.tokens) !== 0
+  const saveLedger = hasUsage && options.ledger !== false && b.project !== ''
+  let boardWarning: string | undefined
+  if (saveLedger) {
     const dir = await ledgerDir($)
     const file = ledgerFile(dir, b.project)
     // The engine's fs has no exclusive create. The shared Node writer takes the same
@@ -171,9 +175,15 @@ async function record($: EngineInterface, b: Band, options: Options) {
     const written = await $.process.run(['node', ledgerWriter], { stdin })
     if (written.exitCode !== 0) throw new Error(written.stderr || 'ledger writer failed')
     // The board is a plain file a refresh rereads, so it is rebuilt with every row.
-    await writeBoard($, dir)
+    try {
+      await writeBoard($, dir)
+    } catch {
+      boardWarning = 'ponytail band: could not write the board'
+    }
   }
   const url = typeof options.webhookUrl === 'string' ? options.webhookUrl.trim() : ''
+  // Report this turn's result before sending. A late successful webhook must not clear a newer warning.
+  if (saveLedger || url !== '') await $.ui.status(boardWarning)
   if (url !== '') {
     const token = typeof options.webhookToken === 'string' ? options.webhookToken.trim() : ''
     const request = webhookRequest(url, token, options.sendNames !== false, row)
@@ -184,15 +194,20 @@ async function record($: EngineInterface, b: Band, options: Options) {
     // Not awaited: a slow endpoint must never hold up the turn.
     void $.http
       .fetch(request.url, request.init)
-      .then(r => $.ui.status(r.ok ? undefined : `ponytail band: webhook answered ${r.status}`))
+      .then(r => {
+        if (!r.ok) return $.ui.status(`ponytail band: webhook answered ${r.status}`)
+      })
       .catch(() => $.ui.status('ponytail band: webhook unreachable'))
   }
 }
 
 // Builds board.html from every project's ledger.
 async function writeBoard($: EngineInterface, dir: string) {
-  const entries = await $.fs.list(dir).catch(() => [])
-  const texts = await Promise.all(entries.filter(f => f.kind === 'file' && f.name.endsWith('.csv')).map(f => $.fs.read(`${dir}/${f.name}`).catch(() => '')))
+  const entries = await $.fs.list(dir).catch(async error => {
+    if (await $.fs.exists(dir)) throw error
+    return [] // Opening the board before the first recorded session.
+  })
+  const texts = await Promise.all(entries.filter(f => f.kind === 'file' && f.name.endsWith('.csv')).map(f => $.fs.read(`${dir}/${f.name}`)))
   const file = `${dir}/board.html`
   await $.fs.write(file, boardHtml(texts.flatMap(tasksFrom), await $.clock.now()))
   return file

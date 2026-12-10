@@ -15,7 +15,7 @@
     "ledger": {
       "type": "boolean",
       "title": "Task board",
-      "description": "After every turn, write this task's row (cost, turns, agent time, tokens, reuse, tests) to ~/.config/ponytail/band/<project>.csv for the board.",
+      "description": "After each turn, update ~/.config/ponytail/band/<project>.csv for sessions that have used tokens or incurred a cost.",
       "default": true
     },
     "webhookUrl": {
