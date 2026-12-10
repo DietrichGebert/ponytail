@@ -264,16 +264,35 @@ function matchingRow(rows, key, legacyKey) {
     ?? (legacyKey !== key ? rows.find(r => rowKey(r) === legacyKey) : undefined);
 }
 
-function upsertLedger(file, header, key, row, legacyKey = key, restoredKey) {
-  updateLedger(file, existing => {
-    const rows = ledgerRows(existing);
-    const match = matchingRow(rows, key, legacyKey);
-    const storedKey = match ? rowKey(match) : null;
-    if (restoredKey !== undefined && (restoredKey !== storedKey || (match && storedKey !== key))) {
-      throw new Error('the task row changed before it could be restored');
-    }
-    return [header, ...rows.filter(r => rowKey(r) !== key), row].join('\n') + '\n';
-  });
+// The optional last column identifies the usage included when this task was imported.
+function importUsageRef(row) {
+  return row && /^(?:(?:"(?:[^"]|"")*"|[^",]*),){16}(v2\.[a-f0-9]{64}|v1\.[A-Za-z0-9_-]+)$/.exec(row)?.[1];
+}
+
+function upsertLedger(file, header, key, row, legacyKey = key, restoredKey, refreshUsage) {
+  let prepared, expected;
+  for (;;) {
+    let capture;
+    updateLedger(file, existing => {
+      const rows = ledgerRows(existing);
+      const match = matchingRow(rows, key, legacyKey);
+      const storedKey = match ? rowKey(match) : null;
+      if (restoredKey !== undefined && (restoredKey !== storedKey || (match && storedKey !== key))) {
+        throw new Error('the task row changed before it could be restored');
+      }
+      const ref = header.endsWith(',import_usage') && row.endsWith(',') && importUsageRef(match);
+      if (ref && refreshUsage && expected !== match) {
+        capture = match;
+        return null;
+      }
+      const updated = ref ? row + (refreshUsage ? prepared : ref) : row;
+      return [header, ...rows.filter(r => rowKey(r) !== key), updated].join('\n') + '\n';
+    });
+    if (!capture) return;
+    // Read the transcript outside the shared lock. Recheck the exact task row before publishing.
+    expected = capture;
+    prepared = refreshUsage(capture) || importUsageRef(capture);
+  }
 }
 
 function csvField(value) {
@@ -302,15 +321,24 @@ function readTask({ file, key, legacyKey, claimLegacy }) {
   return selected;
 }
 
+module.exports = { atomicWrite, updateLedger, upsertLedger, ledgerRows, rowKey, csvField, importUsageRef };
+
 if (require.main === module) {
   try {
     const input = JSON.parse(fs.readFileSync(0, 'utf8'));
     if (input.read) process.stdout.write(readTask(input));
-    else upsertLedger(input.file, input.header, input.key, input.row, input.legacyKey, input.restoredKey);
+    else {
+      const refresh = input.transcript && (prior => {
+        try { return require('../ponytail-band-import').liveReceipt(input, prior); }
+        catch (e) {
+          // A missing transcript or unavailable receipt must not discard the live turn.
+          process.stderr.write('Keeping prior import receipt: ' + e.message + '\n');
+        }
+      });
+      upsertLedger(input.file, input.header, input.key, input.row, input.legacyKey, input.restoredKey, refresh);
+    }
   } catch (e) {
     process.stderr.write(`${e.message}\n`);
     process.exitCode = 1;
   }
 }
-
-module.exports = { atomicWrite, updateLedger, upsertLedger, ledgerRows, rowKey, csvField };

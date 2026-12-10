@@ -174,7 +174,7 @@ async function record($: EngineInterface, b: Band, options: Options) {
     const file = ledgerFile(dir, b.project)
     // The engine's fs has no exclusive create. The shared Node writer takes the same
     // lock as the other band adapters and replaces the ledger atomically.
-    const stdin = JSON.stringify({ file, header: CSV_HEADER, key: row.key, legacyKey: legacyTaskKey(row.key), restoredKey: b.ledgerKey ?? null, row: csvRow(row) })
+    const stdin = JSON.stringify({ file, header: CSV_HEADER, key: row.key, legacyKey: legacyTaskKey(row.key), restoredKey: b.ledgerKey ?? null, row: csvRow(row), transcript: b.transcript })
     const written = await $.process.run(['node', ledgerWriter], { stdin })
     if (written.exitCode !== 0) throw new Error(written.stderr || 'ledger writer failed')
     if (b.ledgerKey !== row.key) await update($, band, current => current.session === b.session ? { ...current, ledgerKey: row.key } : current)
