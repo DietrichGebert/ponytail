@@ -67,7 +67,9 @@ test('out-of-order copies keep the new tool time, task name and verified fork co
   const first = reply('01:10', 'child-help', 110, 'unpriced-model');
   const tool = { type: 'user', timestamp: at('01:40'), message: { content: [{ type: 'tool_result', tool_use_id: 'tool1' }] } };
   write('aaaa-child', [slash, first, parent[1], tool, prompt('02:00', 'Fix checkout'),
-    reply('02:10', 'child-fix', 110, 'unpriced-model'), { type: 'cost-state', sessionId: 'aaaa-child', totalCostUSD: 1.50 }]);
+    reply('02:10', 'child-fix', 110, 'unpriced-model'), parent[2],
+    { type: 'cost-state', sessionId: 'aaaa-child', totalCostUSD: 1.50 },
+    { type: 'cost-state', sessionId: 'zzzz-parent', totalCostUSD: 9 }]);
   write('zzzz-parent/subagents/agent-copy', [reply('00:11', 'shared-agent', 1)]);
   write('aaaa-child/subagents/agent-copy', [reply('00:11', 'shared-agent')]);
   assert.deepEqual(run(), { sessions: 2, added: 2 });

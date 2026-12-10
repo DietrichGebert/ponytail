@@ -371,9 +371,8 @@ function forkInfo(session, dropped) {
     if (!copy.digest || temporary(copy.cwd)) continue;
     const records = readRecords(copy.p, copy);
     const cost = finalCost(records, session.id);
-    if (cost !== null) {
-      const last = records.findLast(reply);
-      if (last && !dropped.has(last.message.id)) own = Math.max(own ?? 0, cost);
+    if (cost !== null && records.some(r => reply(r) && !dropped.has(r.message.id))) {
+      own = Math.max(own ?? 0, cost);
     }
     if (!copy.cwd || records.length <= longest) continue;
     const candidate = sessionInfo(records, session.accepts, dropped);
