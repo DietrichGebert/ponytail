@@ -230,7 +230,7 @@ function* workIntervals(prompt, work, realOwners = false) {
     if (r.type === 'assistant' && (!realOwners || (reply(r) && r.message.id)) && (!Number.isFinite(prev) || t >= prev)) {
       owner = r.message?.id;
     }
-    if (Number.isFinite(prev) && t > prev && t - prev <= IDLE_MS) yield [owner, prev, t];
+    if (Number.isFinite(prev) && t > prev && (realOwners || t - prev <= IDLE_MS)) yield [owner, prev, t];
     prev = Math.max(Number.isFinite(prev) ? prev : t, t);
   }
 }
@@ -312,7 +312,11 @@ function collectAgentTurns(turns, records, mainIds) {
       const id = owner ?? first;
       if (!mainIds.has(id)) intervals.push([id, start, end]);
     }
-    if (intervals.length) turns.push({ anchors, intervals });
+    if (intervals.length) {
+      const times = new Set();
+      for (const [, start, end] of intervals) { times.add(start); times.add(end); }
+      turns.push({ anchors, intervals, trace: { anchors: [...anchors].filter(([, t]) => Number.isFinite(t)), times: [...times] } });
+    }
   }
 }
 
@@ -333,16 +337,17 @@ function unpaidAgentTime(turns, booked = new Map(), savedTraces = []) {
   // earlier replies. Work after the shared reply may belong to independent agents.
   const history = new Map(), known = new Set();
   function remember(trace) {
-    if (trace.length < 2) return;
+    if (!trace.anchors.length) return;
     const key = JSON.stringify(trace);
     if (known.has(key)) return;
     known.add(key);
-    for (const [id, end] of trace) {
+    for (const [id, end] of trace.anchors) {
       if (!history.has(id)) history.set(id, []);
       history.get(id).push({ trace, end });
     }
   }
   for (const trace of savedTraces) remember(trace);
+  for (const turn of turns) remember(turn.trace);
   for (const { anchors, intervals } of turns.sort((a, b) => b.anchors.size - a.anchors.size || b.intervals.length - a.intervals.length)) {
     const covered = [], prefixes = new Map();
     for (const [id, end] of anchors) {
@@ -352,14 +357,17 @@ function unpaidAgentTime(turns, booked = new Map(), savedTraces = []) {
         prefixes.set(old.trace, Math.max(prefixes.get(old.trace) ?? -Infinity, until));
       }
     }
+    const boundaries = new Set();
     for (const [trace, until] of prefixes) {
-      for (const [id] of trace) for (const [from, to] of claimed.get(id) || []) {
+      for (const t of trace.times) if (t <= until) boundaries.add(t);
+      for (const [id] of trace.anchors) for (const [from, to] of claimed.get(id) || []) {
         if (from < until) covered.push([from, Math.min(to, until)]);
       }
     }
     covered.sort((a, b) => a[0] - b[0]);
-    let i = 0;
-    for (const [id, start, end] of intervals) {
+    const times = [...boundaries].sort((a, b) => a - b);
+    let i = 0, j = 0;
+    function book(id, start, end) {
       let at = start;
       const add = until => {
         if (until <= at) return;
@@ -375,7 +383,19 @@ function unpaidAgentTime(turns, booked = new Map(), savedTraces = []) {
       }
       add(end);
     }
-    remember([...anchors].filter(([, t]) => Number.isFinite(t)));
+    for (const [id, start, end] of intervals) {
+      // A gap looks idle in a partial transcript until another copy supplies a checkpoint.
+      let prev = start;
+      if (end - start > IDLE_MS) {
+        while (j < times.length && times[j] < end) {
+          const t = times[j++];
+          if (t <= prev) continue;
+          if (t - prev <= IDLE_MS) book(id, prev, t);
+          prev = t;
+        }
+      }
+      if (end - prev <= IDLE_MS) book(id, prev, end);
+    }
   }
   return { earned, history };
 }
@@ -745,6 +765,7 @@ function saveReceipt(dir, stats, previous, cursors) {
   const chunk = previous ? [stats.own, stats.items, previous, cursors] : [stats.own, stats.items];
   if (stats.agentWork?.size) chunk[4] = [...stats.agentWork];
   if (stats.agentTraces?.size) chunk[5] = [...stats.agentTraces];
+  if (stats.agentMs !== undefined) chunk[6] = Number((stats.agentMs / 60000).toFixed(1));
   const data = JSON.stringify(chunk);
   const hash = createHash('sha256').update(data).digest('hex');
   const folder = path.join(dir, 'import-usage');
@@ -754,15 +775,15 @@ function saveReceipt(dir, stats, previous, cursors) {
 }
 
 function rowUsage(raw) {
-  const fields = /^(?:(?:"(?:[^"]|"")*"|[^",]*),){7}(\d+),(\d+),/.exec(raw);
-  return fields && { tokens: Number(fields[1]), output: Number(fields[2]) };
+  const fields = /^(?:(?:"(?:[^"]|"")*"|[^",]*),){6}(\d+(?:\.\d+)?),(\d+),(\d+),/.exec(raw);
+  return fields && { minutes: Number(fields[1]), tokens: Number(fields[2]), output: Number(fields[3]) };
 }
 
 function readReceipt(raw, dir, session) {
   let ref = importUsageRef(raw);
   if (!ref) return;
   const merged = new Map(), visited = new Set(), agentWork = new Map(), agentTraces = [];
-  let own, cursors, tokens = 0, output = 0;
+  let own, cursors, verifiedMinutes, tokens = 0, output = 0;
   while (ref) {
     if (visited.has(ref)) throw new Error('Circular import receipt');
     visited.add(ref);
@@ -777,11 +798,12 @@ function readReceipt(raw, dir, session) {
     let chunk;
     try { chunk = JSON.parse(data); } catch { return; }
     if (!Array.isArray(chunk)) return;
-    const [bill, items, previous, positions, timing, traces] = chunk;
+    const [bill, items, previous, positions, timing, traces, minutes] = chunk;
+    if (verifiedMinutes === undefined && Number.isFinite(minutes)) verifiedMinutes = minutes;
     const money = n => n === null || Number.isFinite(n) && n >= 0;
     const count = n => Number.isSafeInteger(n) && n >= 0;
     if (!money(bill) || !Array.isArray(items)) return;
-    if (timing !== undefined) {
+    if (timing != null) {
       if (!Array.isArray(timing)) return;
       for (const entry of timing) {
         if (!Array.isArray(entry) || typeof entry[0] !== 'string' || !Array.isArray(entry[1])) return;
@@ -789,9 +811,10 @@ function readReceipt(raw, dir, session) {
         agentWork.set(entry[0], (agentWork.get(entry[0]) || []).concat(entry[1]));
       }
     }
-    if (traces !== undefined) {
-      if (!Array.isArray(traces) || !traces.every(trace => Array.isArray(trace) && trace.every(
-        anchor => Array.isArray(anchor) && typeof anchor[0] === 'string' && Number.isSafeInteger(anchor[1])))) return;
+    if (traces != null) {
+      if (!Array.isArray(traces) || !traces.every(trace => Array.isArray(trace?.times) && trace.times.every(Number.isSafeInteger)
+        && Array.isArray(trace.anchors) && trace.anchors.every(
+          anchor => Array.isArray(anchor) && typeof anchor[0] === 'string' && Number.isSafeInteger(anchor[1])))) return;
       for (const trace of traces) agentTraces.push(trace);
     }
     if (visited.size === 1) { own = bill; cursors = positions; }
@@ -814,6 +837,7 @@ function readReceipt(raw, dir, session) {
   }
   const totals = rowUsage(raw);
   if (!totals || tokens > totals.tokens || output > totals.output) return;
+  const timeMatches = verifiedMinutes === totals.minutes;
   const items = [...merged.values()];
   if (session && tokens < totals.tokens) {
     const extra = [];
@@ -825,23 +849,37 @@ function readReceipt(raw, dir, session) {
       output += item[2];
       if (tokens >= totals.tokens) break;
     }
-    if (tokens === totals.tokens && output === totals.output) return { own: savedCost(raw), items: items.concat(extra), agentWork, agentTraces };
+    if (tokens === totals.tokens && output === totals.output) return { own: savedCost(raw), items: items.concat(extra), agentWork, agentTraces, timeMatches };
   }
-  return { own, items, cursors, tokens, output, agentWork, agentTraces };
+  return { own, items, cursors, tokens, output, agentWork, agentTraces, timeMatches };
 }
 
 // Live writes extend a resumed task's receipt while its transcript is still available.
 // The new file records only the increment, so earlier reply histories are not copied on every turn.
-function liveReceipt({ file, row, transcript }, priorRow) {
+function liveReceipt({ file, row, transcript, agentId }, priorRow) {
   if (path.basename(transcript) !== sessionOf(row) + '.jsonl') return;
   const dir = path.dirname(file);
   const target = rowUsage(row);
   const prior = readReceipt(priorRow, dir);
-  if (!target || !prior || target.tokens <= prior.tokens) return;
+  if (!target || !prior || target.tokens < prior.tokens) return;
+  const previous = rowUsage(priorRow);
+  const addedMs = (target.minutes - previous.minutes) * 60000;
+  const checkTime = addedMs > 0 && (agentId || target.tokens === prior.tokens);
+  if (target.tokens === prior.tokens && !checkTime) return;
+
+  const agentTurns = [], mainIds = new Set();
   const messages = new Map(), cursors = {};
   const collect = (name, filename) => {
     const source = { previous: prior.cursors?.[name] };
-    collectUsage(messages, readRecords(filename, source));
+    const records = readRecords(filename, source);
+    collectUsage(messages, records);
+    if (checkTime) {
+      if (name === 'main') {
+        for (const id of messages.keys()) mainIds.add(id);
+      } else if (!agentId || name === `agent-${agentId}.jsonl`) {
+        collectAgentTurns(agentTurns, source.previous ? readRecords(filename) : records, mainIds);
+      }
+    }
     if (source.cursor) cursors[name] = source.cursor;
   };
   try {
@@ -873,7 +911,27 @@ function liveReceipt({ file, row, transcript }, priorRow) {
     for (const item of updates) { added.push(item); tokens += item[1]; output += item[2]; }
   }
   if (tokens === target.tokens && output === target.output) {
-    return saveReceipt(dir, { own: savedCost(row), items: added }, importUsageRef(priorRow), cursors);
+    const stats = { own: savedCost(row), items: added };
+    if (prior.timeMatches && agentTurns.length) {
+      const booked = new Map([...billed.keys()].map(id => [id, prior.agentWork.get(id) || null]));
+      const { earned, history } = unpaidAgentTime(agentTurns, booked, prior.agentTraces);
+      let measured = 0;
+      for (const ranges of earned.values()) measured += rangeMs(ranges);
+      // The ledger rounds each snapshot to tenths of a minute. Extend only when the
+      // measured work accounts for the live increase within that rounding precision.
+      if (measured > 0 && Math.abs(measured - addedMs) < 6000) {
+        stats.agentMs = target.minutes * 60000;
+        stats.agentWork = earned;
+        stats.agentTraces = new Set();
+        const addedIds = new Set(added.map(item => item[0]));
+        for (const id of earned.keys()) {
+          for (const { trace } of history.get(id) || []) stats.agentTraces.add(trace);
+          if (!addedIds.has(id)) added.push([id, 0, 0, 0]);
+        }
+      }
+    }
+    if (!added.length && !stats.agentWork?.size) return;
+    return saveReceipt(dir, stats, importUsageRef(priorRow), cursors);
   }
 }
 
@@ -890,7 +948,7 @@ function planRows(sessions, recorded, best, dir) {
       const [key, tokens, output, price] = item;
       if (raw !== undefined) {
         // Old receipts identify the reply but cannot prove how much of its time was saved.
-        const ranges = info.agentWork?.get(key);
+        const ranges = info.timeMatches === false ? undefined : info.agentWork?.get(key);
         if (ranges === undefined || booked.get(key) === null) booked.set(key, null);
         else booked.set(key, (booked.get(key) || []).concat(ranges));
       }

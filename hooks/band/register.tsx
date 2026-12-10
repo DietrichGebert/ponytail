@@ -162,7 +162,7 @@ export function ledgerWriterPath(moduleUrl: string) {
 const ledgerWriter = ledgerWriterPath(import.meta.url)
 
 // After every turn: the task's row in a CSV per project, and the same row to a webhook if one is set.
-async function record($: EngineInterface, session: string, options: Options, send: (post: () => Promise<void>) => void) {
+async function record($: EngineInterface, session: string, options: Options, send: (post: () => Promise<void>) => void, agentId?: string) {
   const b = await load($)
   if (b.session !== session) return
   const startedAt = (await $.session.usage()).startedAt
@@ -176,7 +176,7 @@ async function record($: EngineInterface, session: string, options: Options, sen
     const file = ledgerFile(dir, b.project)
     // The engine's fs has no exclusive create. The shared Node writer takes the same
     // lock as the other band adapters and replaces the ledger atomically.
-    const stdin = JSON.stringify({ file, header: CSV_HEADER, key: row.key, legacyKey: legacyTaskKey(row.key), restoredKey: b.ledgerKey ?? null, row: csvRow(row), transcript: b.transcript })
+    const stdin = JSON.stringify({ file, header: CSV_HEADER, key: row.key, legacyKey: legacyTaskKey(row.key), restoredKey: b.ledgerKey ?? null, row: csvRow(row), transcript: b.transcript, agentId })
     const written = await $.process.run(['node', ledgerWriter], { stdin })
     if (written.exitCode !== 0) throw new Error(written.stderr || 'ledger writer failed')
     if (b.ledgerKey !== row.key) await update($, band, current => current.session === b.session ? { ...current, ledgerKey: row.key } : current)
@@ -357,7 +357,7 @@ export const register: Register = (on, options) => {
           busyMs: (b.busyMs ?? 0) + durationMs,
         }))
         if (b.turns > 0 && (options.ledger !== false || options.webhookUrl)) {
-          await save(() => record($, b.session, options, send))
+          await save(() => record($, b.session, options, send, e.agentId))
             .catch(() => $.ui.status('ponytail band: could not write the task ledger. Reopen the session to retry.'))
         }
       }

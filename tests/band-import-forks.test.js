@@ -132,6 +132,48 @@ for (const incremental of [false, true]) {
   });
 }
 
+for (const incremental of [false, true]) {
+  test(`partial forks combine timestamps before excluding idle gaps (incremental: ${incremental})`, t => {
+    const { write, rows } = fixture(t);
+    const start = prompt('00:00', 'Agent'), end = priced('50:00', 'third', 1);
+    const file = write('aaaa', parent);
+    write('aaaa/subagents/agent-worker', [start, priced('15:00', 'first', 1), end]);
+    if (incremental) { run(); fs.unlinkSync(file); }
+    write('bbbb', child);
+    write('bbbb/subagents/agent-copy', [start, priced('35:00', 'second', 1), end]);
+    run();
+    assert.equal(rows().reduce((sum, r) => sum + Math.round(10 * r.agent_minutes), 0), 504);
+  });
+}
+
+test('a time-only live update preserves coverage when a fork later adds more tool time', t => {
+  const { write, rows, dir } = fixture(t);
+  const started = [prompt('00:06', 'Worker'), priced('01:40', 'agent-reply', 11)];
+  const tool = time => ({ type: 'user', timestamp: at(time), message: { content: [{ type: 'tool_result' }] } });
+  const source = write('aaaa', parent);
+  write('aaaa/subagents/agent-worker', started);
+  run();
+  const first = rows()[0];
+  const finished = [...started, tool('05:06')];
+  write('aaaa/subagents/agent-worker', finished);
+  const live = [first.key, first.started, 'shop', 'Resumed A', first.cost_usd, 1, '5.2',
+    first.tokens_total, first.tokens_output, '', '', '', '', '', 'full', first.model, ''].join(',');
+  require('node:child_process').execFileSync(process.execPath, [require.resolve('../hooks/band/ledger')], { input: JSON.stringify({
+    file: path.join(dir, 'shop.csv'), header: CSV_HEADER, row: live, key: first.key,
+    legacyKey: first.key, restoredKey: first.key, transcript: source, agentId: 'worker',
+  }) });
+  assert.notEqual(rows()[0].import_usage, first.import_usage);
+  fs.unlinkSync(source);
+  write('bbbb', child);
+  write('bbbb/subagents/agent-worker', finished);
+  run();
+  assert.deepEqual(rows().map(r => r.agent_minutes), ['5.2', '0.2']);
+  write('cccc', [...parent, prompt('06:00', 'Another'), priced('06:10', 'extra-main', 1)]);
+  write('cccc/subagents/agent-worker', [...finished, tool('06:06')]);
+  run();
+  assert.deepEqual(rows().map(r => r.agent_minutes), ['5.2', '0.2', '1.2']);
+});
+
 test('parent and fork keep three replies, two turns and their own work', t => {
   const { write, rows, csv } = fixture(t);
   write('aaaa-parent', parent);
