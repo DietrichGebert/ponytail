@@ -211,10 +211,17 @@ function writeDefaultMode(mode) {
   const existing = replaceableConfigStat(targetPath);
   let config = {};
   try {
-    config = JSON.parse(fs.readFileSync(targetPath, 'utf8').replace(/^\uFEFF/, ''));
-    if (!config || typeof config !== 'object' || Array.isArray(config)) config = {};
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(fs.readFileSync(targetPath));
+    config = JSON.parse(text);
   } catch (error) {
-    if (!(error instanceof SyntaxError) && error.code !== 'ENOENT') throw error;
+    // A JSON parser error can quote private config values in a hook message.
+    if (error instanceof SyntaxError || error.code === 'ERR_ENCODING_INVALID_ENCODED_DATA') config = null;
+    else if (error.code !== 'ENOENT') throw error;
+  }
+  if (!config || typeof config !== 'object' || Array.isArray(config)) {
+    const error = new Error('config.json must contain a valid JSON object encoded in UTF-8. Correct the file and try again.');
+    error.code = 'PONYTAIL_CONFIG_INVALID';
+    throw error;
   }
   config.defaultMode = normalized;
   if (existing) fs.accessSync(targetPath, fs.constants.W_OK);

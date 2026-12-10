@@ -235,11 +235,12 @@ test('a writable but unreadable config is not replaced', {
   assert.deepEqual(fs.readdirSync(path.dirname(file)), ['config.json']);
 });
 
-test('readable malformed configs keep the existing reset behavior', (t) => {
+test('invalid config contents survive a default-mode save', (t) => {
   const { file } = fixture(t);
-  for (const content of ['{invalid', 'null', '[]']) {
+  const invalidUtf8 = Buffer.from('{"name":"café"}', 'latin1');
+  for (const content of [Buffer.from('{invalid'), Buffer.from('null'), Buffer.from('[]'), invalidUtf8]) {
     fs.writeFileSync(file, content);
-    assert.equal(writeDefaultMode('full'), 'full');
-    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')), { defaultMode: 'full' });
+    assert.throws(() => writeDefaultMode('full'), { code: 'PONYTAIL_CONFIG_INVALID' });
+    assert.deepEqual(fs.readFileSync(file), content);
   }
 });
