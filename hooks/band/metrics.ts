@@ -283,12 +283,6 @@ export const csvRow = (s: Snapshot) =>
     .map(csvField)
     .join(',')
 
-// One row per session, replaced on every turn, so the file stays a table of tasks.
-export function upsertCsv(existing: string, s: Snapshot): string {
-  const rows = existing.split('\n').filter(line => line !== '' && !line.startsWith('key,') && !line.startsWith(`${s.key},`))
-  return [CSV_HEADER, ...rows, csvRow(s)].join('\n') + '\n'
-}
-
 // shortcut: no share below 3 functions, where one new helper would read as "0% reuse"; tune the 3 if it shows too late.
 export const percent = (reused: number, created: number) =>
   reused + created < 3 ? undefined : Math.round((reused / (reused + created)) * 100)

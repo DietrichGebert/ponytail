@@ -9,6 +9,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const { StringDecoder } = require('string_decoder');
 const { getClaudeDir } = require('./ponytail-config');
+const { updateLedger } = require('./band/ledger');
 
 // The band's columns (CSV_HEADER in hooks/band/metrics.ts; a test keeps the two equal).
 const CSV_HEADER = 'key,started,project,name,cost_usd,turns,agent_minutes,tokens_total,tokens_output,reuse_pct,reused,new,callers_open,tests,level,model';
@@ -254,18 +255,35 @@ function run() {
   }
   const dir = ledgerDir();
   fs.mkdirSync(dir, { recursive: true });
-  const have = new Set();
-  for (const f of fs.readdirSync(dir).filter(f => f.endsWith('.csv'))) {
-    try { fs.readFileSync(path.join(dir, f), 'utf8').split('\n').forEach(l => l && !l.startsWith('key,') && have.add(sessionOf(l))); } catch (e) {}
-  }
   let added = 0;
   for (const [project, rows] of byProject) {
     const file = path.join(dir, `${project.replace(/[^\w.-]/g, '_')}.csv`);
-    let existing = '';
-    try { existing = fs.readFileSync(file, 'utf8'); } catch (e) {}
-    const merged = mergeRows(existing, rows, have);
-    if (merged.added > 0) fs.writeFileSync(file, merged.text);
-    added += merged.added;
+    let inserted = 0;
+    updateLedger(file, existing => {
+      const have = new Set(existing.split('\n').map(sessionOf));
+      inserted = 0;
+      if (rows.every(row => have.has(sessionOf(row)))) return null;
+      // A live worktree can record the session in a sibling project before we acquire the lock.
+      for (const name of fs.readdirSync(dir)) {
+        const sibling = path.join(dir, name);
+        if (!name.endsWith('.csv') || sibling === file) continue;
+        let text;
+        try {
+          if (!fs.statSync(sibling).isFile()) continue;
+          text = fs.readFileSync(sibling, 'utf8');
+        } catch (e) {
+          if (e.code === 'ENOENT') continue;
+          throw e;
+        }
+        for (const line of text.split('\n')) {
+          if (line && !line.startsWith('key,')) have.add(sessionOf(line));
+        }
+      }
+      const merged = mergeRows(existing, rows, have);
+      inserted = merged.added;
+      return inserted ? merged.text : null;
+    });
+    added += inserted;
   }
   return { sessions, added };
 }

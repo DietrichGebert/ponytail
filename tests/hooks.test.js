@@ -770,6 +770,28 @@ assert.equal(result.status, 0, result.stderr);
 assert.equal(JSON.parse(fs.readFileSync(defConfig, 'utf8')).defaultMode, 'lite', '/ponytail default must persist the default');
 assert.equal(fs.existsSync(defFlag), false, '/ponytail default must not change the session mode');
 
+// An unparseable config.json must survive `/ponytail default`: the hook says it did not save.
+const badRaw = '{\n  "hideStatus": true,\n}\n';
+fs.writeFileSync(defConfig, badRaw);
+result = run('ponytail-mode-tracker.js', defEnv, JSON.stringify({ prompt: '/ponytail default full' }));
+assert.equal(result.status, 0, result.stderr);
+assert.equal(fs.readFileSync(defConfig, 'utf8'), badRaw, '/ponytail default must not overwrite an unparseable config');
+assert.match(result.stdout, /DEFAULT NOT SAVED.*config\.json.*valid JSON object/);
+assert.doesNotMatch(result.stdout, /DEFAULT SET/);
+fs.writeFileSync(defConfig, badRaw.replace('true,', 'true'));
+result = run('ponytail-mode-tracker.js', defEnv, JSON.stringify({ prompt: '/ponytail default lite' }));
+assert.match(result.stdout, /PONYTAIL DEFAULT SET/);
+assert.deepEqual(JSON.parse(fs.readFileSync(defConfig, 'utf8')), { hideStatus: true, defaultMode: 'lite' });
+
+const configAlias = path.join(defHome, 'linked-settings.json');
+fs.linkSync(defConfig, configAlias);
+result = run('ponytail-mode-tracker.js', defEnv, JSON.stringify({ prompt: '/ponytail default ultra' }));
+assert.equal(result.status, 0, result.stderr);
+assert.match(result.stdout, /cannot save the default mode because config\.json has multiple hard links/i);
+assert.doesNotMatch(result.stdout, /PONYTAIL DEFAULT SET/);
+assert.equal(fs.existsSync(defFlag), false);
+assert.equal(fs.statSync(defConfig).nlink, 2);
+
 // A plain switch is transient: sets the session flag, leaves the default alone.
 result = run('ponytail-mode-tracker.js', defEnv, JSON.stringify({ prompt: '/ponytail ultra' }));
 assert.equal(result.status, 0, result.stderr);
