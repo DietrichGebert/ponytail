@@ -382,7 +382,8 @@ test('a resumed Windows session sends its old totals and both keys to the locked
       const input = JSON.parse(e.init!.stdin!)
       if (input.read) {
         expect(input.key).toBe(session + '-0')
-        return { value: { exitCode: 0, stdout: old, stderr: '' } } as never
+        expect(input.claimLegacy).toBe(true)
+        return { value: { exitCode: 0, stdout: old.replace(input.legacyKey, input.key), stderr: '' } } as never
       }
       ledger = input
       return { value: { exitCode: 0, stdout: '', stderr: '' } } as never
@@ -412,7 +413,7 @@ test('a resumed Windows session sends its old totals and both keys to the locked
   expect(ledger?.file.endsWith('C:/Users/u/.config/ponytail/band/shop.csv')).toBe(true)
   expect(ledger?.key).toBe(session + '-0')
   expect(ledger?.legacyKey).toBe('abcd1234-0')
-  expect(ledger?.restoredKey).toBe('abcd1234-0')
+  expect(ledger?.restoredKey).toBe(session + '-0')
   const [values] = parseCsv(ledger!.row)
   expect(values[0]).toBe(session + '-0')
   expect(values[3]).toBe('Previous\rtask')

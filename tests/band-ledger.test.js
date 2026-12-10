@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawn, execFileSync } = require('node:child_process');
+const { spawn } = require('node:child_process');
 const test = require('node:test');
 
 const { atomicWrite, updateLedger, upsertLedger } = require('../hooks/band/ledger');
@@ -26,12 +26,14 @@ function assertReleased(dir, expected) {
 }
 
 const runWriter = input => new Promise((resolve, reject) => {
-  const child = spawn(process.execPath, [helper], { stdio: ['pipe', 'ignore', 'pipe'] });
+  const child = spawn(process.execPath, [helper], { stdio: ['pipe', 'pipe', 'pipe'] });
   child.stdin.end(JSON.stringify(input));
+  let stdout = '';
+  child.stdout.on('data', chunk => { stdout += chunk; });
   let stderr = '';
   child.stderr.on('data', chunk => { stderr += chunk; });
   child.on('error', reject);
-  child.on('close', code => code === 0 ? resolve() : reject(new Error(`writer exited ${code}: ${stderr}`)));
+  child.on('close', code => code === 0 ? resolve(stdout) : reject(new Error(`writer exited ${code}: ${stderr}`)));
 });
 
 test('concurrent live writers retain every row and release their locks', async t => {
@@ -64,18 +66,25 @@ test('a resumed legacy row migrates once and colliding full IDs keep separate ro
   fs.writeFileSync(file, [HEADER, old, other, ''].join('\n'));
   const save = (key, name, restoredKey = null) => runWriter({ file, header: HEADER, key, legacyKey, restoredKey, row: `${key},${name}` });
   const before = fs.readFileSync(file, 'utf8');
-  await assert.rejects(save(first, 'new turn only'), /reopen the session/);
+  await assert.rejects(save(first, 'new turn only'), /could be restored/);
   assert.equal(fs.readFileSync(file, 'utf8'), before);
-  const restored = execFileSync(process.execPath, [helper], { input: JSON.stringify({ read: true, file, key: first, legacyKey }), encoding: 'utf8' });
-  assert.equal(restored, HEADER + '\n' + old);
-  await save(first, '"previous\rname"', legacyKey);
-  await save(second, 'second');
-  assert.equal(fs.readFileSync(file, 'utf8'), [HEADER, other, `${first},"previous\rname"`, `${second},second`, ''].join('\n'));
+  const read = (key, claimLegacy) => runWriter({ read: true, file, key, legacyKey, claimLegacy });
+  assert.equal(await read(first, false), HEADER + '\n' + old);
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+
+  // Both sessions start before either completes a turn. Only one can inherit the old work.
+  const [a, b] = await Promise.all([read(first, true), read(second, true)]);
+  const [winner, otherSession] = a ? [first, second] : [second, first];
+  assert.deepEqual([a, b].sort(), ['', HEADER + '\n' + winner + ',previous\rname']);
+  await assert.rejects(save(otherSession, 'stale totals', legacyKey), /could be restored/);
+  await save(winner, '"previous\rname"', winner);
+  await save(otherSession, 'second');
+  assert.equal(fs.readFileSync(file, 'utf8'), [HEADER, other, `${winner},"previous\rname"`, `${otherSession},second`, ''].join('\n'));
 
   // If both formats exist, a full-ID update must leave the ambiguous short row alone.
   fs.appendFileSync(file, old + '\n');
-  await save(first, 'updated', first);
-  assert.equal(fs.readFileSync(file, 'utf8'), [HEADER, other, `${second},second`, old, `${first},updated`, ''].join('\n'));
+  await save(winner, 'updated', winner);
+  assert.equal(fs.readFileSync(file, 'utf8'), [HEADER, other, `${otherSession},second`, old, `${winner},updated`, ''].join('\n'));
 });
 
 test('a failed token write releases the unfinished claim', t => {

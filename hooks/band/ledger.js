@@ -268,19 +268,38 @@ function upsertLedger(file, header, key, row, legacyKey = key, restoredKey) {
   updateLedger(file, existing => {
     const rows = ledgerRows(existing);
     const match = matchingRow(rows, key, legacyKey);
-    const replace = match && rowKey(match);
-    if (match && restoredKey !== undefined && restoredKey !== replace) {
-      throw new Error('the task row changed before it could be restored; reopen the session to retry');
+    const storedKey = match ? rowKey(match) : null;
+    if (restoredKey !== undefined && (restoredKey !== storedKey || (match && storedKey !== key))) {
+      throw new Error('the task row changed before it could be restored');
     }
-    return [header, ...rows.filter(r => rowKey(r) !== replace), row].join('\n') + '\n';
+    return [header, ...rows.filter(r => rowKey(r) !== key), row].join('\n') + '\n';
   });
 }
 
-// The engine caps fs.read. Return just the one row needed to resume a large ledger.
-function readTask(input) {
-  const csv = fs.readFileSync(input.file, 'utf8');
-  const row = matchingRow(ledgerRows(csv), input.key, input.legacyKey);
-  return row ? csv.split('\n', 1)[0] + '\n' + row : '';
+function csvField(value) {
+  const s = value == null ? '' : String(value);
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+// Claim a legacy row under the writer lock before exposing its counters to a full session ID.
+function readTask({ file, key, legacyKey, claimLegacy }) {
+  let selected = '';
+  function select(csv) {
+    const rows = ledgerRows(csv);
+    const match = matchingRow(rows, key, legacyKey);
+    selected = '';
+    if (!match) return null;
+    const header = csv.split('\n', 1)[0].replace(/\r$/, '');
+    const migrate = claimLegacy && rowKey(match) !== key;
+    const row = migrate ? match.replace(/^(?:"(?:[^"]|"")*"|[^,]*)/, () => csvField(key)) : match;
+    selected = header + '\n' + row;
+    if (!migrate) return null;
+    rows[rows.indexOf(match)] = row;
+    return [header, ...rows, ''].join('\n');
+  }
+  if (claimLegacy) updateLedger(file, select);
+  else select(fs.readFileSync(file, 'utf8'));
+  return selected;
 }
 
 if (require.main === module) {
@@ -294,4 +313,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { atomicWrite, updateLedger, upsertLedger, ledgerRows, rowKey };
+module.exports = { atomicWrite, updateLedger, upsertLedger, ledgerRows, rowKey, csvField };
