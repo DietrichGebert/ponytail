@@ -264,6 +264,11 @@ function matchingRow(rows, key, legacyKey) {
     ?? (legacyKey !== key ? rows.find(r => rowKey(r) === legacyKey) : undefined);
 }
 
+// The optional last column identifies the usage included when this task was imported.
+function importUsageRef(row) {
+  return row && /^(?:(?:"(?:[^"]|"")*"|[^",]*),){16}(v2\.[a-f0-9]{64}|v1\.[A-Za-z0-9_-]+)$/.exec(row)?.[1];
+}
+
 function upsertLedger(file, header, key, row, legacyKey = key, restoredKey) {
   updateLedger(file, existing => {
     const rows = ledgerRows(existing);
@@ -272,7 +277,9 @@ function upsertLedger(file, header, key, row, legacyKey = key, restoredKey) {
     if (restoredKey !== undefined && (restoredKey !== storedKey || (match && storedKey !== key))) {
       throw new Error('the task row changed before it could be restored');
     }
-    return [header, ...rows.filter(r => rowKey(r) !== key), row].join('\n') + '\n';
+    const receipt = header.endsWith(',import_usage') && row.endsWith(',') && importUsageRef(match);
+    const updated = receipt ? row + receipt : row;
+    return [header, ...rows.filter(r => rowKey(r) !== key), updated].join('\n') + '\n';
   });
 }
 
@@ -313,4 +320,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { atomicWrite, updateLedger, upsertLedger, ledgerRows, rowKey, csvField };
+module.exports = { atomicWrite, updateLedger, upsertLedger, ledgerRows, rowKey, csvField, importUsageRef };

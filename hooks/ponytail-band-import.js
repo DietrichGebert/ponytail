@@ -10,7 +10,7 @@ const { spawnSync } = require('child_process');
 const { createHash } = require('node:crypto');
 const { StringDecoder } = require('string_decoder');
 const { getClaudeDir } = require('./ponytail-config');
-const { atomicWrite, updateLedger, ledgerRows, rowKey, csvField } = require('./band/ledger');
+const { atomicWrite, updateLedger, ledgerRows, rowKey, csvField, importUsageRef } = require('./band/ledger');
 
 // The band's columns (CSV_HEADER in hooks/band/metrics.ts; a test keeps the two equal).
 const CSV_HEADER = 'key,started,project,name,cost_usd,turns,agent_minutes,tokens_total,tokens_output,reuse_pct,reused,new,callers_open,tests,level,model,import_usage';
@@ -582,8 +582,9 @@ function saveReceipt(dir, stats) {
   return 'v2.' + hash;
 }
 
-function readReceipt(raw, dir) {
-  const last = raw.slice(raw.lastIndexOf(',') + 1);
+function readReceipt(raw, dir, session) {
+  const last = importUsageRef(raw);
+  if (!last) return;
   let data;
   if (/^v2\.[a-f0-9]{64}$/.test(last)) {
     const hash = last.slice(3);
@@ -607,7 +608,25 @@ function readReceipt(raw, dir) {
       output += item[2];
     }
     const fields = /^(?:(?:"(?:[^"]|"")*"|[^",]*),){7}(\d+),(\d+),/.exec(raw);
-    if (fields && tokens === Number(fields[1]) && output === Number(fields[2])) return { own, items };
+    if (!fields || tokens > Number(fields[1]) || output > Number(fields[2])) return;
+    if (session && tokens < Number(fields[1])) {
+      // A live update kept the receipt and added work. Its growing transcript can identify
+      // the added replies up to the saved total. Later replies remain available to a fork.
+      const prior = new Set(items.map(item => typeof item === 'string' ? item : item[0]));
+      const extra = [];
+      for (const [id, message] of session.messages) {
+        if (prior.has(id)) continue;
+        const item = usageItem(id, message);
+        extra.push(item);
+        tokens += item[1];
+        output += item[2];
+        if (tokens >= Number(fields[1])) break;
+      }
+      if (tokens === Number(fields[1]) && output === Number(fields[2])) {
+        return { own: savedCost(raw), items: items.concat(extra) };
+      }
+    }
+    return { own, items };
   } catch { /* Older and damaged rows still suppress a duplicate session. */ }
 }
 
@@ -636,9 +655,10 @@ function planRows(sessions, recorded, best, dir) {
     }
   }
   const olderRows = new Map();
+  const byId = new Map(sessions.map(s => [s.id, s]));
   for (const [id, raw] of recorded) {
     for (const row of ledgerRows(raw)) {
-      const receipt = readReceipt(row, dir);
+      const receipt = readReceipt(row, dir, byId.get(id));
       if (receipt) account(id, receipt, receipt.items, row);
       else olderRows.set(id, olderRows.has(id) ? olderRows.get(id) + '\n' + row : row);
     }

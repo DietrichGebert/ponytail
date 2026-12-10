@@ -284,6 +284,29 @@ test('a second live task for the same session preserves the first task receipt',
   assert.deepEqual(rows().slice(-1).map(r => [+r.tokens_total, +r.turns]), [[1110, 1]]);
 });
 
+for (const keepParent of [false, true]) {
+  test(`live writes retain receipt coverage when a fork arrives (parent available: ${keepParent})`, t => {
+    const { upsertLedger } = require('../hooks/band/ledger');
+    const { write, rows, csv, dir } = fixture(t);
+    const a = [prompt('00:00', 'A'), reply('00:10', 'a')];
+    const b = [...a, prompt('01:00', 'B'), reply('01:10', 'b')];
+    const source = write('aaaa', a);
+    run();
+    const [first] = rows();
+    const key = first.key;
+    const live = [key, first.started, 'shop', 'Resumed A', '0.02', 2, '0.3', 2220, 220, '', '', '', '', '', 'full', first.model, ''].join(',');
+    upsertLedger(path.join(dir, 'shop.csv'), CSV_HEADER, key, live, key, key);
+    assert.equal(rows()[0].import_usage, first.import_usage);
+    if (keepParent) write('aaaa', b);
+    else fs.unlinkSync(source);
+    const original = csv();
+    write('bbbb', [...(keepParent ? b : a), prompt('02:00', 'C'), reply('02:10', 'c')]);
+    run();
+    assert.ok(csv().startsWith(original));
+    assert.deepEqual(rows().map(r => [+r.tokens_total, +r.turns]), [[2220, 2], [1110, 1]]);
+  });
+}
+
 test('a receipt published from a different transcript directory invalidates the plan', t => {
   const { write, rows } = fixture(t);
   const a = [prompt('00:00', 'A'), reply('00:10', 'a')];
