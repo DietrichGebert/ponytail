@@ -441,26 +441,31 @@ export const register: Register = (on, options) => {
 
     if (!b.details) {
       return stack(
-        <Box flexDirection="row" alignItems="center" gap={2} width={width}>
-          {/* A click opens the four levels: one click, one turn, no stops on levels nobody wanted. */}
-          <Button key="level" plain onPress={toggle}>
-            <Text color={b.level === 'off' ? 'inactive' : 'suggestion'}>●</Text> {b.level}
-          </Button>
-          <Text>${b.spent.toFixed(2)}</Text>
-          {last !== undefined && <Text dimColor>last ${last.toFixed(2)}</Text>}
-          <Text dimColor>{elapsed(b.busyMs)}</Text>
-          {reuse !== undefined && <Text>{reuse}% reuse</Text>}
-          {hasOpen && <Text color="warning">⚠ {b.openCallers.length} callers open</Text>}
-          {testsText !== '' && (
-            <Text color={testsColor} dimColor={b.tests.state === 'stale'}>
-              {testsText}
-            </Text>
-          )}
-          <Box flexGrow={1} />
-          <Button key="review" plain label="Review" onPress={review} />
-          <Button key="audit" plain label="Audit" onPress={audit} />
-          <Button key="board" plain label="Board" onPress={board} />
-          <Button key="details" plain label="Details" onPress={toggle} />
+        // Too narrow for one line, whole items wrap onto the next instead of being cut; the buttons move as one group.
+        // space-between, not a flexGrow spacer: a spacer can take a line of its own once the row wraps.
+        <Box key="compact" flexDirection="row" flexWrap="wrap" alignItems="center" justifyContent="space-between" columnGap={2} rowGap={0} width={width}>
+          <Box key="stats" flexDirection="row" flexWrap="wrap" alignItems="center" columnGap={2} rowGap={0}>
+            {/* A click opens the four levels: one click, one turn, no stops on levels nobody wanted. */}
+            <Button key="level" plain onPress={toggle}>
+              <Text color={b.level === 'off' ? 'inactive' : 'suggestion'}>●</Text> {b.level}
+            </Button>
+            <Text>${b.spent.toFixed(2)}</Text>
+            {last !== undefined && <Text dimColor>last ${last.toFixed(2)}</Text>}
+            <Text dimColor>{elapsed(b.busyMs)}</Text>
+            {reuse !== undefined && <Text>{reuse}% reuse</Text>}
+            {hasOpen && <Text color="warning">⚠ {b.openCallers.length} callers open</Text>}
+            {testsText !== '' && (
+              <Text color={testsColor} dimColor={b.tests.state === 'stale'}>
+                {testsText}
+              </Text>
+            )}
+          </Box>
+          <Box key="actions" flexDirection="row" alignItems="center" gap={2}>
+            <Button key="review" plain label="Review" onPress={review} />
+            <Button key="audit" plain label="Audit" onPress={audit} />
+            <Button key="board" plain label="Board" onPress={board} />
+            <Button key="details" plain label="Details" onPress={toggle} />
+          </Box>
         </Box>
       )
     }
@@ -490,7 +495,7 @@ export const register: Register = (on, options) => {
         <Text dimColor wrap="truncate-end">
           {'─'.repeat(e.props.bodyColumns)}
         </Text>
-        <Box flexDirection="row" gap={2}>
+        <Box key="columns" flexDirection="row" flexWrap="wrap" columnGap={2} rowGap={0}>
           {cols.map(c => (
             // Off the terminal the columns share the row; a width in cells would leave most of it empty and cut the text.
             <Box key={c.key} flexDirection="column" {...(width === undefined ? { flexGrow: 1 } : { width: Math.max(10, Math.floor(width / cols.length) - 2) })}>
@@ -515,21 +520,24 @@ export const register: Register = (on, options) => {
     return stack(
       // The desktop's SVG draws its own line at the top, which would touch the buttons without the gap.
       <Box flexDirection="column" width={width} gap={e.surface === 'desktop' ? 1 : 0}>
-        <Box flexDirection="row" alignItems="center" gap={1}>
-          {LEVELS.map(level => (
-            <Button
-              key={`level-${level}`}
-              label={level}
-              {...(level === b.level ? { variant: 'primary' as const } : { plain: true as const, dimColor: true })}
-              onPress={() => setLevel(level)}
-            />
-          ))}
-          <Box flexGrow={1} />
-          <Button key="copy" plain label="Copy" onPress={copy} />
-          <Button key="review" plain label="Review" onPress={review} />
-          <Button key="audit" plain label="Audit" onPress={audit} />
-          <Button key="board" plain label="Board" onPress={board} />
-          <Button key="details" plain label="Compact" onPress={toggle} />
+        <Box key="header" flexDirection="row" flexWrap="wrap" alignItems="center" justifyContent="space-between" columnGap={1} rowGap={0}>
+          <Box key="levels" flexDirection="row" alignItems="center" gap={1}>
+            {LEVELS.map(level => (
+              <Button
+                key={`level-${level}`}
+                label={level}
+                {...(level === b.level ? { variant: 'primary' as const } : { plain: true as const, dimColor: true })}
+                onPress={() => setLevel(level)}
+              />
+            ))}
+          </Box>
+          <Box key="actions" flexDirection="row" alignItems="center" gap={1}>
+            <Button key="copy" plain label="Copy" onPress={copy} />
+            <Button key="review" plain label="Review" onPress={review} />
+            <Button key="audit" plain label="Audit" onPress={audit} />
+            <Button key="board" plain label="Board" onPress={board} />
+            <Button key="details" plain label="Compact" onPress={toggle} />
+          </Box>
         </Box>
         {metrics}
       </Box>
