@@ -268,7 +268,13 @@ function run() {
         const sibling = path.join(dir, name);
         if (!name.endsWith('.csv') || sibling === file) continue;
         let text;
-        try { text = fs.readFileSync(sibling, 'utf8'); } catch { continue; }
+        try {
+          if (!fs.statSync(sibling).isFile()) continue;
+          text = fs.readFileSync(sibling, 'utf8');
+        } catch (e) {
+          if (e.code === 'ENOENT') continue;
+          throw e;
+        }
         for (const line of text.split('\n')) {
           if (line && !line.startsWith('key,')) have.add(sessionOf(line));
         }
