@@ -181,6 +181,23 @@ test('a distinct process charge survives even when every reply was copied', t =>
   assert.equal(rows()[1].model, '');
 });
 
+test('a new fork retains replies appended to its parent after the first import', t => {
+  const { write, rows, csv } = fixture(t);
+  const a = [prompt('00:00', 'A'), reply('00:10', 'a')];
+  const b = [...a, prompt('01:00', 'B'), reply('01:10', 'b')];
+  write('aaaa', a);
+  run();
+  const first = csv();
+  write('aaaa', b);
+  write('bbbb', [...b, prompt('02:00', 'C'), reply('02:10', 'c')]);
+  assert.deepEqual(run(), { sessions: 2, added: 1 });
+  assert.ok(csv().startsWith(first));
+  assert.deepEqual(rows().map(r => [+r.tokens_total, +r.turns]), [[1110, 1], [2220, 2]]);
+  const imported = csv();
+  assert.deepEqual(run(), { sessions: 2, added: 0 });
+  assert.equal(csv(), imported);
+});
+
 test('a later charge can cover new work when an existing row paid its full price', t => {
   const { write, rows, csv } = fixture(t);
   const a = [prompt('00:00', 'A, "quoted"'), priced('00:10', 'x', 250000)];

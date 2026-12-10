@@ -540,23 +540,64 @@ function coverSharedPrices(sessions, pricing) {
   for (const { row, edge } of groups) row.covered += edge.back.capacity;
 }
 
+// The CSV has no reply IDs. Recover older coverage only if replaying a single main transcript
+// reproduces the saved row exactly and there is no separate usage from subagents or worktrees.
+function savedPrefix(session, row) {
+  if (!row || session.copies.length !== 1) return;
+  const tokens = Number(/^(?:(?:"(?:[^"]|"")*"|[^",]*),){7}(\d+),/.exec(row)?.[1]);
+  if (!Number.isSafeInteger(tokens)) return;
+  let current = 0;
+  for (const { usage } of session.messages.values()) current += usage ? tokenCount(usage) : 0;
+  if (current <= tokens) return;
+  const copy = session.copies[0];
+  const records = readRecords(copy.p, copy);
+  const seen = new Map();
+  let total = 0, end = -1;
+  for (let i = 0; i < records.length; i++) {
+    const r = records[i];
+    if (!reply(r) || !r.message.id) continue;
+    const before = seen.get(r.message.id)?.usage;
+    collectUsage(seen, [r]);
+    const after = seen.get(r.message.id).usage;
+    if (!after || !tokenCount(after)) return;
+    total += tokenCount(after) - (before ? tokenCount(before) : 0);
+    if (total > tokens && end < 0) end = i;
+  }
+  if (end < 0 || seen.size !== session.messages.size || total !== current) return;
+  const prefix = records.slice(0, end);
+  const stats = sessionStats(prefix, [], session.id);
+  if (!stats || csvRow(session.id, session.project, stats) !== row) return;
+  return { ids: new Set(prefix.filter(reply).map(r => r.message.id)), stats };
+}
+
 // An existing ledger row owns its copied replies, including when a newly found fork sorts earlier.
 function planRows(sessions, recorded) {
   const planned = new Map();
   const pending = sessions.filter(s => !alreadyRecorded(recorded, s.id));
   if (!pending.length) return planned;
   const priceShared = pending.some(s => s.shared.size);
+  const prefixes = new Map();
+  if (priceShared) {
+    for (const s of sessions) {
+      if (s.shared.size && recorded.has(s.id)) prefixes.set(s.id, savedPrefix(s, recorded.get(s.id)));
+    }
+  }
   const pricing = new Map();
   for (const session of sessions) {
-    const saved = recorded.has(session.id) ? recorded.get(session.id) : recorded.get(session.id.slice(0, 8));
-    if (saved !== undefined && !(priceShared && session.shared.size)) continue;
+    const raw = recorded.get(session.id) ?? recorded.get(session.id.slice(0, 8));
+    if (raw !== undefined && !(priceShared && session.shared.size)) continue;
     const dropped = new Set();
     for (const [id, copies] of session.shared) {
-      if (copies.owner === session) copies.claimedBy = copies.ids.find(s => alreadyRecorded(recorded, s)) || session.id;
+      if (copies.owner === session) {
+        copies.claimedBy = copies.ids.find(s => alreadyRecorded(recorded, s) && (prefixes.get(s)?.ids.has(id) ?? true))
+          ?? copies.ids.find(s => !alreadyRecorded(recorded, s));
+      }
       if (copies.claimedBy !== session.id) dropped.add(id);
     }
-    const stats = retainedStats(session, dropped);
-    if (stats) pricing.set(session.id, { stats, saved, prices: new Map(), sharedPrice: 0, covered: 0 });
+    const stats = prefixes.get(session.id)?.stats ?? retainedStats(session, dropped);
+    if (!stats) continue;
+    const saved = raw === undefined ? undefined : savedCost(raw);
+    pricing.set(session.id, { stats, saved, prices: new Map(), sharedPrice: 0, covered: 0 });
   }
   coverSharedPrices(sessions, pricing);
   for (const session of pending) {
@@ -569,17 +610,25 @@ function planRows(sessions, recorded) {
   return planned;
 }
 
+function savedCost(csv) {
+  // cost_usd follows the first four CSV fields. A quoted task title may include commas and newlines.
+  const costField = /^(?:(?:"(?:[^"]|"")*"|[^",]*),){4}("?)([^",]*)\1(?:,|$)/;
+  let total = 0;
+  for (const row of ledgerRows(csv)) {
+    const raw = costField.exec(row)?.[2].trim();
+    const cost = raw ? Number(raw) : NaN;
+    if (!Number.isFinite(cost) || cost < 0) return null;
+    total += cost;
+  }
+  return total;
+}
+
 function recordedSessions(dir, current, existing = '') {
   const have = new Map();
   function collect(csv) {
-    // cost_usd follows the first four CSV fields. A quoted task title may include commas and newlines.
-    const costField = /^(?:(?:"(?:[^"]|"")*"|[^",]*),){4}("?)([^",]*)\1(?:,|$)/;
     for (const row of ledgerRows(csv)) {
-      const raw = costField.exec(row)?.[2].trim();
-      const cost = raw ? Number(raw) : NaN;
       const id = sessionOf(row);
-      const prior = have.get(id);
-      have.set(id, Number.isFinite(cost) && cost >= 0 && prior !== null ? (prior || 0) + cost : null);
+      have.set(id, have.has(id) ? have.get(id) + '\n' + row : row);
     }
   }
   collect(existing);
@@ -593,6 +642,24 @@ function recordedSessions(dir, current, existing = '') {
     }
   }
   return have;
+}
+
+// Publish the owner before dependent forks so a failed project write can be retried.
+function writeStages(sessions, planned) {
+  const stages = [];
+  const order = new Map();
+  for (const s of sessions) {
+    if (!planned.has(s.id)) continue;
+    let stage = 0;
+    for (const { claimedBy } of s.shared.values()) {
+      if (order.has(claimedBy)) stage = Math.max(stage, order.get(claimedBy) + 1);
+    }
+    order.set(s.id, stage);
+    const projects = stages[stage] ??= new Map();
+    if (!projects.has(s.file)) projects.set(s.file, []);
+    projects.get(s.file).push(s);
+  }
+  return stages;
 }
 
 function run() {
@@ -637,17 +704,6 @@ function run() {
   // A fork can copy the parent's first timestamp too. A strict subset of its replies belongs first.
   loaded.sort((a, b) => a.start - b.start || a.messages.size - b.messages.size || (a.id < b.id ? -1 : 1));
   groupSharedReplies(loaded);
-  // Batch independent sessions by file. A fork that drops replies is published after all its owners.
-  const stages = [];
-  for (const session of loaded) {
-    session.stage = 0;
-    for (const { owner } of session.shared.values()) {
-      if (owner !== session) session.stage = Math.max(session.stage, owner.stage + 1);
-    }
-    const projects = stages[session.stage] ??= new Map();
-    if (!projects.has(session.file)) projects.set(session.file, []);
-    projects.get(session.file).push(session);
-  }
   const dir = ledgerDir();
   fs.mkdirSync(dir, { recursive: true });
   if (!loaded.length) return { sessions: 0, added: 0 };
@@ -657,11 +713,9 @@ function run() {
     const recorded = recordedSessions(dir);
     const planned = planRows(loaded, recorded);
     changed = false;
-    for (const projects of stages) {
+    for (const projects of writeStages(loaded, planned)) {
       for (const [name, batch] of projects) {
-        const rows = batch.filter(s => planned.has(s.id))
-          .map(s => csvRow(s.id, s.project, planned.get(s.id)));
-        if (!rows.length) continue;
+        const rows = batch.map(s => csvRow(s.id, s.project, planned.get(s.id)));
         const file = path.join(dir, name);
         let inserted = 0;
         updateLedger(file, existing => {
@@ -676,10 +730,7 @@ function run() {
         });
         if (changed) break;
         added += inserted;
-        for (const session of batch) {
-          const stats = planned.get(session.id);
-          if (stats) recorded.set(session.id, stats.cost === null ? null : Number(stats.cost.toFixed(2)));
-        }
+        for (const row of rows) recorded.set(sessionOf(row), row);
       }
       if (changed) break;
     }
