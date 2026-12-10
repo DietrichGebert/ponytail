@@ -181,6 +181,23 @@ test('a distinct process charge survives even when every reply was copied', t =>
   assert.equal(rows()[1].model, '');
 });
 
+test('a later charge can cover new work when an existing row paid its full price', t => {
+  const { write, rows, csv } = fixture(t);
+  const a = [prompt('00:00', 'A, "quoted"'), priced('00:10', 'x', 250000)];
+  const b = [...a, prompt('01:00', 'B'), priced('01:10', 'y', 250000)];
+  write('aaaa', a);
+  run();
+  const prior = csv();
+  write('bbbb', b);
+  write('cccc', [...b, prompt('02:00', 'C'), priced('02:10', 'z', 10000),
+    { type: 'cost-state', sessionId: 'cccc', totalCostUSD: 1.04 }]);
+  assert.deepEqual(run(), { sessions: 3, added: 2 });
+  assert.ok(csv().startsWith(prior));
+  assert.deepEqual(rows().slice(1).map(r => [+r.tokens_total, +r.turns, r.cost_usd]), [
+    [250000, 1, '0.00'], [10000, 1, '1.04'],
+  ]);
+});
+
 test('retrying a partial import uses each shared cost allowance once across projects', t => {
   const { write, rows, dir } = fixture(t);
   const a = reply('00:10', 'a', 50000);

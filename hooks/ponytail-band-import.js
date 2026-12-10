@@ -419,15 +419,6 @@ function groupSharedReplies(sessions) {
   }
 }
 
-function droppedReplies(session, recorded) {
-  const dropped = new Set();
-  for (const [id, copies] of session.shared) {
-    // A recorded session has already been billed, even if a newly discovered fork sorts before it.
-    if (copies.owner !== session || copies.ids.some(s => alreadyRecorded(recorded, s))) dropped.add(id);
-  }
-  return dropped;
-}
-
 function retainedStats(session, dropped) {
   const kept = [];
   let firstWorkMs = Infinity, lastWorkMs = -Infinity;
@@ -467,13 +458,16 @@ function coverSharedPrices(sessions, pricing) {
     if (!row || row.stats.estimate === null || !session.shared.size) continue;
     let privateCost = row.stats.estimate;
     for (const [id, copies] of session.shared) {
-      if (copies.owner !== session || !copies.message.usage) continue;
+      if (copies.claimedBy !== session.id || !copies.message.usage) continue;
       const price = replyCost(copies.message.model, copies.message.usage);
       if (!(price > 0)) continue;
       row.prices.set(id, price);
+      row.sharedPrice += price;
       privateCost -= price;
     }
-    const available = (row.stats.own || 0) - Math.max(0, privateCost);
+    const own = Math.min(row.stats.own || 0, row.saved === undefined ? Infinity : row.saved || 0);
+    row.base = Math.max(own, privateCost, 0);
+    const available = own - Math.max(0, privateCost);
     if (available > 0) {
       const bill = [];
       bills.set(session.id, bill);
@@ -482,9 +476,11 @@ function coverSharedPrices(sessions, pricing) {
   }
   if (!bills.size) return;
   const groups = [];
+  const pendingOwners = [];
   for (const session of sessions) {
     const row = pricing.get(session.id);
     if (!row?.prices.size) continue;
+    const owner = [];
     const byBills = new Map();
     for (const [id, price] of row.prices) {
       const copies = session.shared.get(id);
@@ -496,12 +492,19 @@ function coverSharedPrices(sessions, pricing) {
       if (!group) {
         const node = [];
         for (const bill of eligible) connect(bills.get(bill), node, Infinity);
-        group = { row, edge: connect(node, sink, 0), replies: [] };
+        group = { row, edge: connect(node, owner, 0) };
         byBills.set(key, group);
         groups.push(group);
       }
       group.edge.capacity += price;
-      group.replies.push([id, price]);
+    }
+    if (!byBills.size) continue;
+    if (row.saved === undefined) pendingOwners.push(owner);
+    else if (row.saved !== null) {
+      // Only a discount visible in the immutable row can have consumed a shared charge.
+      const gross = row.base + row.sharedPrice;
+      const used = gross.toFixed(2) === row.saved.toFixed(2) ? 0 : Math.max(0, gross - row.saved);
+      if (used > 0) connect(owner, sink, used);
     }
   }
   for (;;) {
@@ -514,7 +517,13 @@ function coverSharedPrices(sessions, pricing) {
         queue.push(edge.to);
       }
     }
-    if (!via.has(sink)) break;
+    if (!via.has(sink)) {
+      if (!pendingOwners.length) break;
+      // Preserve discounts already written before matching available charges to new rows.
+      for (const owner of pendingOwners) connect(owner, sink, Infinity);
+      pendingOwners.length = 0;
+      continue;
+    }
     const path = [];
     let amount = Infinity;
     for (let at = sink; at !== source;) {
@@ -528,63 +537,57 @@ function coverSharedPrices(sessions, pricing) {
       edge.back.capacity += amount;
     }
   }
-  for (const { row, edge, replies } of groups) {
-    let covered = edge.back.capacity;
-    for (const [id, price] of replies) {
-      if (covered <= 0) break;
-      const credit = Math.min(price, covered);
-      row.credits.set(id, credit);
-      covered -= credit;
-    }
-  }
+  for (const { row, edge } of groups) row.covered += edge.back.capacity;
 }
 
-// A shared reply can belong to one row while its price is already in another process's final charge.
+// An existing ledger row owns its copied replies, including when a newly found fork sorts earlier.
 function planRows(sessions, recorded) {
+  const planned = new Map();
   const pending = sessions.filter(s => !alreadyRecorded(recorded, s.id));
-  const pricing = new Map();
-  if (!pending.length) return pricing;
+  if (!pending.length) return planned;
   const priceShared = pending.some(s => s.shared.size);
-  const empty = new Set();
+  const pricing = new Map();
   for (const session of sessions) {
-    if (alreadyRecorded(recorded, session.id) && !(priceShared && session.shared.size)) continue;
-    const dropped = droppedReplies(session, empty);
+    const saved = recorded.has(session.id) ? recorded.get(session.id) : recorded.get(session.id.slice(0, 8));
+    if (saved !== undefined && !(priceShared && session.shared.size)) continue;
+    const dropped = new Set();
+    for (const [id, copies] of session.shared) {
+      if (copies.owner === session) copies.claimedBy = copies.ids.find(s => alreadyRecorded(recorded, s)) || session.id;
+      if (copies.claimedBy !== session.id) dropped.add(id);
+    }
     const stats = retainedStats(session, dropped);
-    if (!stats) continue;
-    pricing.set(session.id, { stats, dropped, prices: new Map(), credits: new Map() });
+    if (stats) pricing.set(session.id, { stats, saved, prices: new Map(), sharedPrice: 0, covered: 0 });
   }
   coverSharedPrices(sessions, pricing);
-  // Retries must allocate the same reported dollars, including amounts used by an earlier ledger write.
-  const planned = new Map();
   for (const session of pending) {
     const row = pricing.get(session.id);
     if (!row) continue;
-    const dropped = droppedReplies(session, recorded);
-    const stats = dropped.size === row.dropped.size ? row.stats : retainedStats(session, dropped);
-    if (!stats) continue;
-    if (row.prices.size && stats.estimate !== null && stats.cost !== null) {
-      let shared = 0, uncovered = 0;
-      for (const [id, price] of row.prices) {
-        if (dropped.has(id)) continue;
-        shared += price;
-        uncovered += price - (row.credits.get(id) || 0);
-      }
-      stats.cost = Math.max(stats.own || 0, stats.estimate - shared) + uncovered;
-    }
+    const { stats } = row;
+    if (row.sharedPrice > 0) stats.cost = row.base + Math.max(0, row.sharedPrice - row.covered);
     planned.set(session.id, stats);
   }
   return planned;
 }
 
 function recordedSessions(dir, current, existing = '') {
-  const have = new Set(ledgerRows(existing).map(sessionOf));
+  const have = new Map();
+  function collect(csv) {
+    // cost_usd follows the first four CSV fields. A quoted task title may include commas and newlines.
+    const costField = /^(?:(?:"(?:[^"]|"")*"|[^",]*),){4}("?)([^",]*)\1(?:,|$)/;
+    for (const row of ledgerRows(csv)) {
+      const raw = costField.exec(row)?.[2].trim();
+      const cost = raw ? Number(raw) : NaN;
+      const id = sessionOf(row);
+      const prior = have.get(id);
+      have.set(id, Number.isFinite(cost) && cost >= 0 && prior !== null ? (prior || 0) + cost : null);
+    }
+  }
+  collect(existing);
   for (const name of fs.readdirSync(dir)) {
     const file = path.join(dir, name);
     if (!name.endsWith('.csv') || file === current) continue;
     try {
-      if (fs.statSync(file).isFile()) {
-        for (const row of ledgerRows(fs.readFileSync(file, 'utf8'))) have.add(sessionOf(row));
-      }
+      if (fs.statSync(file).isFile()) collect(fs.readFileSync(file, 'utf8'));
     } catch (e) {
       if (e.code !== 'ENOENT') throw e;
     }
@@ -664,15 +667,19 @@ function run() {
         updateLedger(file, existing => {
           const have = recordedSessions(dir, file, existing);
           // Another importer or the live hook can claim a reply while we calculate outside the lock.
-          changed = loaded.some(s => alreadyRecorded(have, s.id) !== alreadyRecorded(recorded, s.id));
+          changed = loaded.some(s => have.get(s.id) !== recorded.get(s.id)
+            || have.get(s.id.slice(0, 8)) !== recorded.get(s.id.slice(0, 8)));
           if (changed) return null;
-          const merged = mergeRows(existing, rows, have);
+          const merged = mergeRows(existing, rows, have.keys());
           inserted = merged.added;
           return inserted ? merged.text : null;
         });
         if (changed) break;
         added += inserted;
-        for (const row of rows) recorded.add(sessionOf(row));
+        for (const session of batch) {
+          const stats = planned.get(session.id);
+          if (stats) recorded.set(session.id, stats.cost === null ? null : Number(stats.cost.toFixed(2)));
+        }
       }
       if (changed) break;
     }
