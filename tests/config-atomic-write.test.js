@@ -237,9 +237,10 @@ test('a writable but unreadable config is not replaced', {
 
 test('invalid config contents survive a default-mode save', (t) => {
   const { file } = fixture(t);
-  for (const content of ['{invalid', 'null', '[]']) {
+  const invalidUtf8 = Buffer.from('{"name":"café"}', 'latin1');
+  for (const content of [Buffer.from('{invalid'), Buffer.from('null'), Buffer.from('[]'), invalidUtf8]) {
     fs.writeFileSync(file, content);
     assert.throws(() => writeDefaultMode('full'), { code: 'PONYTAIL_CONFIG_INVALID' });
-    assert.equal(fs.readFileSync(file, 'utf8'), content);
+    assert.deepEqual(fs.readFileSync(file), content);
   }
 });
