@@ -264,12 +264,12 @@ function run() {
       inserted = 0;
       if (rows.every(row => have.has(sessionOf(row)))) return null;
       // A live worktree can record the session in a sibling project before we acquire the lock.
-      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-        if (entry.isDirectory() || !entry.name.endsWith('.csv')) continue;
-        const sibling = path.join(dir, entry.name);
-        if (sibling === file) continue;
+      for (const name of fs.readdirSync(dir)) {
+        const sibling = path.join(dir, name);
+        if (!name.endsWith('.csv') || sibling === file) continue;
         let text;
         try {
+          if (!fs.statSync(sibling).isFile()) continue;
           text = fs.readFileSync(sibling, 'utf8');
         } catch (e) {
           if (e.code === 'ENOENT') continue;

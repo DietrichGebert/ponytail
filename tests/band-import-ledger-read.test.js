@@ -60,18 +60,20 @@ test('a failed sibling read blocks import until deduplication can see its row', 
   assert.deepEqual(run(), { sessions: 1, added: 0 });
 });
 
-test('a sibling removed between listing and reading still permits import', t => {
-  const { ledger, original } = fixture(t);
-  const sibling = path.join(path.dirname(ledger), 'worktree.csv');
-  fs.writeFileSync(sibling, CSV_HEADER);
-  const read = fs.readFileSync;
-  t.mock.method(fs, 'readFileSync', (file, ...args) => {
-    if (file === sibling) fs.unlinkSync(sibling);
-    return read(file, ...args);
+for (const operation of ['statSync', 'readFileSync']) {
+  test(`a sibling removed before ${operation} still permits import`, t => {
+    const { ledger, original } = fixture(t);
+    const sibling = path.join(path.dirname(ledger), 'worktree.csv');
+    fs.writeFileSync(sibling, CSV_HEADER);
+    const perform = fs[operation];
+    t.mock.method(fs, operation, (file, ...args) => {
+      if (file === sibling) fs.unlinkSync(sibling);
+      return perform(file, ...args);
+    });
+    assert.deepEqual(run(), { sessions: 1, added: 1 });
+    const csv = fs.readFileSync(ledger, 'utf8');
+    assert.ok(csv.startsWith(original));
+    assert.ok(csv.includes('bbbb2222-'));
+    assert.ok(!fs.existsSync(sibling));
   });
-  assert.deepEqual(run(), { sessions: 1, added: 1 });
-  const csv = read(ledger, 'utf8');
-  assert.ok(csv.startsWith(original));
-  assert.ok(csv.includes('bbbb2222-'));
-  assert.ok(!fs.existsSync(sibling));
-});
+}
