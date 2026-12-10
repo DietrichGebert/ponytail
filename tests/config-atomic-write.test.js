@@ -144,7 +144,7 @@ test('a Windows config keeps its protected access rules on replacement', {
   const { execFileSync } = require('node:child_process');
   execFileSync('icacls.exe', [file, '/inheritance:d']);
   const descriptor = () => execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-    '(Get-Acl -LiteralPath $env:PONYTAIL_TEST_CONFIG).Sddl'], {
+    "$s = [Security.AccessControl.AccessControlSections]'Owner,Group,Access'; [IO.File]::GetAccessControl($env:PONYTAIL_TEST_CONFIG, $s).GetSecurityDescriptorSddlForm($s)"], {
     env: { ...process.env, PONYTAIL_TEST_CONFIG: file }, encoding: 'utf8',
   }).trim();
   const before = descriptor();

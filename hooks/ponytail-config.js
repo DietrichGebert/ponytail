@@ -160,10 +160,14 @@ function stageExistingConfig(source, staged, prior) {
     const script = [
       "$ErrorActionPreference = 'Stop'",
       "$sections = [Security.AccessControl.AccessControlSections]'Owner,Group,Access'",
-      "$acl = Get-Acl -LiteralPath $env:PONYTAIL_CONFIG_SOURCE",
-      "Set-Acl -LiteralPath $env:PONYTAIL_CONFIG_STAGE -AclObject $acl",
-      "$copy = Get-Acl -LiteralPath $env:PONYTAIL_CONFIG_STAGE",
-      "if ($copy.GetSecurityDescriptorSddlForm($sections) -cne $acl.GetSecurityDescriptorSddlForm($sections)) { throw 'Config access rules could not be preserved' }",
+      "$stage = $env:PONYTAIL_CONFIG_STAGE",
+      "$expected = [IO.File]::GetAccessControl($env:PONYTAIL_CONFIG_SOURCE, $sections).GetSecurityDescriptorSddlForm($sections)",
+      "$copy = [IO.File]::GetAccessControl($stage, $sections)",
+      "if ($copy.GetSecurityDescriptorSddlForm($sections) -cne $expected) {",
+      "  $copy.SetSecurityDescriptorSddlForm($expected, $sections)",
+      "  [IO.File]::SetAccessControl($stage, $copy)",
+      "  if ([IO.File]::GetAccessControl($stage, $sections).GetSecurityDescriptorSddlForm($sections) -cne $expected) { throw 'Config access rules could not be preserved' }",
+      "}",
     ].join('\n');
     const powershell = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', script], {
