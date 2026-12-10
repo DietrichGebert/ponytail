@@ -267,3 +267,36 @@ test('a crashed local writer and a crashed waiter leave the next writer free to 
   upsertLedger(path.join(dir, 'shop.csv'), HEADER, 'local', 'local,kept');
   assertReleased(dir, ['shop.csv']);
 });
+
+test('a late token in an empty primary claim belongs to the adapter that created it', t => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'shop.csv');
+  const lock = path.join(dir, '.agy-band.lock');
+  const token = `${process.pid}:${Date.now()}:98765\n`;
+  fs.writeFileSync(file, 'original\n');
+  fs.writeFileSync(lock, '');
+  const old = new Date(Date.now() - 60000);
+  fs.utimesSync(lock, old, old);
+  const inode = fs.statSync(lock).ino;
+  const read = fs.readFileSync;
+  let peerRead;
+  t.mock.method(fs, 'readFileSync', (source, ...args) => {
+    const data = read(source, ...args);
+    if (peerRead === undefined && typeof source === 'number' && data === '' && fs.fstatSync(source).ino === inode) {
+      // The adapter resumes after the local writer observed an old, empty claim.
+      fs.writeFileSync(lock, token);
+      peerRead = read(file, 'utf8');
+    }
+    return data;
+  });
+  let attempts = 0;
+  updateLedger(file, current => {
+    if (++attempts === 1) {
+      fs.writeFileSync(file, peerRead + 'peer\n');
+      if (read(lock, 'utf8') === token) fs.unlinkSync(lock);
+    }
+    return current + 'local\n';
+  });
+  assert.equal(fs.readFileSync(file, 'utf8'), 'original\npeer\nlocal\n');
+  assert.equal(attempts, 2);
+});

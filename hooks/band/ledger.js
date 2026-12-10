@@ -118,11 +118,21 @@ function withSharedLock(lock, deadline, starts, fn) {
         }
       }
       if (fd !== undefined && !owned) {
-        const mtime = fs.fstatSync(fd).mtimeMs;
-        const match = /^(\d+):(\d+):(\d+)\n?$/.exec(fs.readFileSync(fd, 'utf8'));
-        owned = mtime === RETIRED * 1000 || (match
+        const stat = fs.fstatSync(fd);
+        const contents = fs.readFileSync(fd, 'utf8');
+        const age = Date.now() - stat.mtimeMs;
+        if (contents === '' && !lock.endsWith('.reap') && age > STALE_MS) {
+          // A legacy creator can still fill this inode. Leave it untouched. Its first
+          // act after publishing a token is to sweep our temp before reading the CSV.
+          return fn(() => {
+            const current = fs.statSync(lock, { throwIfNoEntry: false });
+            return current?.dev === stat.dev && current.ino === stat.ino && readLock(lock) === '';
+          });
+        }
+        const match = /^(\d+):(\d+):(\d+)\n?$/.exec(contents);
+        owned = stat.mtimeMs === RETIRED * 1000 || (match
           ? ownerGone(Number(match[1]), Number(match[2]), starts)
-          : Date.now() - mtime > STALE_MS);
+          : age > STALE_MS);
       }
       if (owned) {
         // Read and replace through one descriptor. A peer can replace the pathname at any time.
@@ -133,7 +143,7 @@ function withSharedLock(lock, deadline, starts, fn) {
         };
         const claimed = lock.endsWith('.reap') ? claim()
           : withSharedLock(lock + '.reap', deadline, starts, claim);
-        if (claimed) return fn(token);
+        if (claimed) return fn(() => readLock(lock) === token);
       }
     } finally {
       if (fd !== undefined) {
@@ -191,7 +201,7 @@ function updateLedger(file, update) {
   const lock = path.join(dir, LOCK);
   const displaced = new Error(`lost ledger lock: ${lock}`);
   const starts = new Map();
-  const write = () => withSharedLock(lock, Date.now() + TIMEOUT_MS, starts, token => {
+  const write = () => withSharedLock(lock, Date.now() + TIMEOUT_MS, starts, stillCurrent => {
     discardStaleWrites(file, starts);
     let existing = '';
     try {
@@ -205,11 +215,11 @@ function updateLedger(file, update) {
       // Both adapters sweep before reading. A takeover either sees our published row
       // or removes this temp, even if the peer already decided to remove our guard.
       fs.futimesSync(fd, RETIRED, RETIRED);
-      if (readLock(lock) !== token) throw displaced;
+      if (!stillCurrent()) throw displaced;
       try {
         fs.renameSync(temp, target);
       } catch (e) {
-        if (e.code === 'ENOENT' && readLock(lock) !== token) throw displaced;
+        if (e.code === 'ENOENT' && !stillCurrent()) throw displaced;
         throw e;
       }
       const now = new Date();
