@@ -152,16 +152,14 @@ function atomicWrite(file, text, publish = fs.renameSync) {
   const mode = prior ? prior.mode & 0o777 : 0o666;
   const fd = fs.openSync(temp, 'wx', mode);
   try {
-    try {
-      if (prior) fs.fchmodSync(fd, mode);
-      fs.writeFileSync(fd, text, 'utf8');
-    } finally {
-      fs.closeSync(fd);
-    }
-    publish(temp, file);
+    if (prior) fs.fchmodSync(fd, mode);
+    fs.writeFileSync(fd, text, 'utf8');
+    publish(temp, file, fd);
   } catch (e) {
     fs.rmSync(temp, { force: true });
     throw e;
+  } finally {
+    fs.closeSync(fd);
   }
 }
 
@@ -175,7 +173,10 @@ function discardStaleWrites(file, starts) {
     if (stage && ownerGone(Number(stage[2]), Number(stage[3]), starts)) {
       const dirPath = path.join(dir, name);
       fs.rmSync(path.join(dirPath, stage[1]), { force: true });
-      fs.rmdirSync(dirPath);
+      try { fs.rmdirSync(dirPath); } catch (e) {
+        // A waiter may have timed out, cleaned its stage and exited since readdir.
+        if (e.code !== 'ENOENT') throw e;
+      }
     }
     if (!name.startsWith(prefix) || !/^\d+\.\d+\.\d+$/.test(name.slice(prefix.length))) continue;
     const temp = path.join(dir, name);
@@ -200,18 +201,19 @@ function updateLedger(file, update) {
     }
     const result = update(existing);
     if (result === null) return;
-    atomicWrite(file, result, temp => {
-      // Peers must take .reap to evict a writer. Stage first so a peer expiring
-      // even this guard sweeps the older temp before reading the ledger.
-      withSharedLock(lock + '.reap', Date.now() + TIMEOUT_MS, starts, () => {
-        if (readLock(lock) !== token) throw displaced;
-        try {
-          fs.renameSync(temp, file);
-        } catch (e) {
-          if (e.code === 'ENOENT' && readLock(lock) !== token) throw displaced;
-          throw e;
-        }
-      });
+    atomicWrite(file, result, (temp, target, fd) => {
+      // Both adapters sweep before reading. A takeover either sees our published row
+      // or removes this temp, even if the peer already decided to remove our guard.
+      fs.futimesSync(fd, RETIRED, RETIRED);
+      if (readLock(lock) !== token) throw displaced;
+      try {
+        fs.renameSync(temp, target);
+      } catch (e) {
+        if (e.code === 'ENOENT' && readLock(lock) !== token) throw displaced;
+        throw e;
+      }
+      const now = new Date();
+      fs.futimesSync(fd, now, now);
     });
   });
   withLocalWriter(dir, Date.now() + TIMEOUT_MS, starts, () => {

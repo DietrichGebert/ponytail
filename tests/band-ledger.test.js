@@ -167,23 +167,29 @@ test('a displaced writer recomputes its update from the peer’s completed row',
   assert.equal(fs.readFileSync(file, 'utf8'), 'original\npeer\nlocal\n');
 });
 
-test('the recovery guard prevents a peer takeover at the final rename', t => {
+test('a peer resuming an old guard removal cancels a newly staged CSV before it reads', t => {
   const dir = tempDir(t);
   const file = path.join(dir, 'shop.csv');
   const lock = path.join(dir, '.agy-band.lock');
+  const guard = lock + '.reap';
   const rename = fs.renameSync;
+  fs.writeFileSync(file, 'original\n');
+  let publishes = 0;
   t.mock.method(fs, 'renameSync', (source, target) => {
-    if (target !== file) return rename(source, target);
-    // Both external adapters must exclusively create this guard before evicting a writer.
-    assert.throws(() => fs.closeSync(fs.openSync(lock + '.reap', 'wx')), { code: 'EEXIST' });
-    rename(source, target);
+    if (target === file && ++publishes === 1) {
+      // The peer saw the retired guard before staging and resumes after the token check.
+      fs.unlinkSync(guard);
+      fs.unlinkSync(lock);
+      if (Date.now() - fs.statSync(source).mtimeMs > 15000) fs.unlinkSync(source);
+      fs.appendFileSync(file, 'peer\n');
+    }
+    return rename(source, target);
   });
-  updateLedger(file, () => {
-    const old = new Date(Date.now() - 6 * 60 * 1000);
-    fs.utimesSync(lock, old, old);
-    return HEADER + '\nlocal,kept\n';
-  });
-  assert.equal(fs.readFileSync(file, 'utf8'), HEADER + '\nlocal,kept\n');
+  const began = Date.now();
+  updateLedger(file, current => current + 'local\n');
+  assert.equal(fs.readFileSync(file, 'utf8'), 'original\npeer\nlocal\n');
+  assert.equal(publishes, 2);
+  assert.ok(fs.statSync(file).mtimeMs >= began - 1000);
   assertReleased(dir, ['shop.csv']);
 });
 
