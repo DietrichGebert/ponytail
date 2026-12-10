@@ -9,6 +9,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const { StringDecoder } = require('string_decoder');
 const { getClaudeDir } = require('./ponytail-config');
+const { updateLedger, ledgerRows, rowKey, csvField } = require('./band/ledger');
 
 // The band's columns (CSV_HEADER in hooks/band/metrics.ts; a test keeps the two equal).
 const CSV_HEADER = 'key,started,project,name,cost_usd,turns,agent_minutes,tokens_total,tokens_output,reuse_pct,reused,new,callers_open,tests,level,model';
@@ -40,13 +41,19 @@ const WEB_SEARCH = 10 / 1000;
 const IDLE_MS = 30 * 60000;
 const modelId = m => m.replace(/\[.*\]$/, '').replace(/-\d{8}$/, '');
 
+const splitTokens = cc => (cc?.ephemeral_5m_input_tokens || 0) + (cc?.ephemeral_1h_input_tokens || 0);
+const cacheWrites = u => u.cache_creation_input_tokens || splitTokens(u.cache_creation);
+const completeSplit = (cc, writes) => cc && (cc.ephemeral_5m_input_tokens !== undefined || cc.ephemeral_1h_input_tokens !== undefined)
+  && splitTokens(cc) === writes;
+
 // One reply's price from its usage, or null when the price is not known.
 function replyCost(model, u) {
   let p = PRICES[modelId(model)];
   if (!p || u.speed === 'fast') return null;
-  const cc = u.cache_creation || {};
-  const split = cc.ephemeral_5m_input_tokens !== undefined || cc.ephemeral_1h_input_tokens !== undefined;
-  const w5 = split ? cc.ephemeral_5m_input_tokens || 0 : u.cache_creation_input_tokens || 0;
+  const cc = u.cache_creation;
+  const writes = cacheWrites(u);
+  const split = completeSplit(cc, writes);
+  const w5 = split ? cc.ephemeral_5m_input_tokens || 0 : writes;
   const w1 = split ? cc.ephemeral_1h_input_tokens || 0 : 0;
   const input = u.input_tokens || 0;
   const read = u.cache_read_input_tokens || 0;
@@ -80,9 +87,16 @@ function slim(r) {
 }
 
 // A JSONL file line by line, so no transcript is too big to read (one string stops at 512 MB).
-function readRecords(file) {
+function readRecords(file, source) {
   const out = [];
-  const take = l => { if (l.startsWith('{')) try { out.push(slim(JSON.parse(l))); } catch (e) {} };
+  const take = line => {
+    if (!line.startsWith('{')) return;
+    try {
+      const record = JSON.parse(line);
+      if (source && !source.cwd && typeof record.cwd === 'string') source.cwd = record.cwd;
+      out.push(slim(record));
+    } catch (e) {}
+  };
   const fd = fs.openSync(file, 'r');
   const buf = Buffer.alloc(1 << 20);
   const dec = new StringDecoder('utf8');
@@ -100,30 +114,55 @@ function readRecords(file) {
   return out;
 }
 
-// One session's numbers from its transcript records and its subagents' records. Null for a session
-// nobody typed into (benchmarks, `claude -p`, scripts) or one without a model reply.
-function sessionStats(records, subagentRecords = [], sessionId = '') {
-  const prompts = records.filter(human);
-  if (prompts.length === 0) return null;
+const reply = r => r.type === 'assistant' && r.message && r.message.model && r.message.model !== '<synthetic>';
+const tokenCount = u => (u.input_tokens || 0) + (u.output_tokens || 0) + (u.cache_read_input_tokens || 0) + cacheWrites(u);
 
-  // Usage repeats on every record of one message: count each message id once, subagents included.
-  const seen = new Set();
-  const replies = {};
-  let tokens = 0;
-  let output = 0;
-  let estimate = 0;
-  const reply = r => r.type === 'assistant' && r.message && r.message.model && r.message.model !== '<synthetic>';
-  for (const r of records) if (reply(r)) replies[r.message.model] = (replies[r.message.model] || 0) + 1;
-  for (const r of [...records, ...subagentRecords]) {
+// Keep one token snapshot per reply. Billing details can appear in either copy independently.
+function combineUsage(a, b) {
+  // A tie on total tokens prefers the more advanced output counter, then the cache counters.
+  const newer = tokenCount(b) - tokenCount(a) || (b.output_tokens || 0) - (a.output_tokens || 0)
+    || cacheWrites(b) - cacheWrites(a) || (b.cache_read_input_tokens || 0) - (a.cache_read_input_tokens || 0);
+  const [best, other] = newer > 0 ? [b, a] : [a, b];
+  const usage = { ...best };
+  if (other.speed === 'fast') usage.speed = 'fast';
+  if ((other.server_tool_use?.web_search_requests || 0) > (usage.server_tool_use?.web_search_requests || 0)) {
+    usage.server_tool_use = other.server_tool_use;
+  }
+  if (a.cache_creation || b.cache_creation) {
+    // A partial breakdown must not hide writes that are present in the aggregate.
+    const writes = cacheWrites(best);
+    const splits = [a.cache_creation, b.cache_creation].filter(cc => completeSplit(cc, writes));
+    usage.cache_creation = splits.sort((x, y) => (y.ephemeral_1h_input_tokens || 0) - (x.ephemeral_1h_input_tokens || 0))[0];
+  }
+  return usage;
+}
+
+function collectUsage(messages, records) {
+  for (const r of records) {
     if (!reply(r)) continue;
     const { id, model, usage } = r.message;
-    if (!usage || !id || seen.has(id)) continue;
-    seen.add(id);
-    tokens += (usage.input_tokens || 0) + (usage.output_tokens || 0) + (usage.cache_read_input_tokens || 0) + (usage.cache_creation_input_tokens || 0);
-    output += usage.output_tokens || 0;
-    const c = replyCost(model, usage);
-    estimate = estimate === null || c === null ? null : estimate + c;
+    if (!id || !usage) continue;
+    const prior = messages.get(id);
+    messages.set(id, { model, usage: prior ? combineUsage(prior.usage, usage) : usage });
   }
+}
+
+function finalCost(records, sessionId) {
+  for (let i = records.length - 1; i >= 0; i--) {
+    const r = records[i];
+    if (r.type === 'assistant') break;
+    if (r.type === 'cost-state' && (!sessionId || r.sessionId === sessionId)) {
+      return Number.isFinite(r.totalCostUSD) ? r.totalCostUSD : null;
+    }
+  }
+  return null;
+}
+
+function sessionInfo(records) {
+  const prompts = records.filter(human);
+  if (prompts.length === 0) return null;
+  const replies = {};
+  for (const r of records) if (reply(r)) replies[r.message.model] = (replies[r.message.model] || 0) + 1;
   const models = Object.keys(replies);
   if (models.length === 0) return null;
 
@@ -149,15 +188,6 @@ function sessionStats(records, subagentRecords = [], sessionId = '') {
   }
   if (turns === 0) return null;
 
-  // Two sources, and each can only miss calls: Claude Code's own total covers just its last
-  // process run (a reopened session can say $0), the estimate misses side calls the transcript
-  // does not log (titles, compaction, internal Haiku). So the larger one wins.
-  // shortcut: without an own total the estimate runs 0-15% low in real sessions; nothing better is logged.
-  const last = (a, f) => { for (let i = a.length - 1; i >= 0; i--) if (f(a[i])) return i; return -1; };
-  const costAt = last(records, r => r.type === 'cost-state' && (!sessionId || r.sessionId === sessionId));
-  const own = costAt >= 0 && last(records, r => r.type === 'assistant') < costAt ? records[costAt].totalCostUSD : null;
-  const known = [own, estimate].filter(v => typeof v === 'number' && Number.isFinite(v) && v > 0);
-  const cost = known.length ? Math.max(...known) : null;
   const titled = records.filter(r => r.type === 'custom-title' && typeof r.customTitle === 'string' && r.customTitle.trim());
   const first = prompts.map(promptText).find(t => t && !t.startsWith('<') && !t.startsWith('/')) || '';
   const started = records.map(ms).find(Number.isFinite);
@@ -165,36 +195,70 @@ function sessionStats(records, subagentRecords = [], sessionId = '') {
     startedMs: started,
     name: (titled.length ? titled[titled.length - 1].customTitle.trim() : first.split('\n')[0]).slice(0, 60),
     model: models.sort((a, b) => replies[b] - replies[a])[0],
-    cost,
-    own,
-    estimate,
     turns,
     agentMs,
-    tokens,
-    output,
   };
+}
+
+function withUsage(info, messages, own) {
+  let tokens = 0;
+  let output = 0;
+  let estimate = 0;
+  for (const { model, usage } of messages.values()) {
+    tokens += tokenCount(usage);
+    output += usage.output_tokens || 0;
+    const c = replyCost(model, usage);
+    estimate = estimate === null || c === null ? null : estimate + c;
+  }
+  // Two sources, and each can only miss calls: Claude Code's own total covers just its last
+  // process run (a reopened session can say $0), the estimate misses side calls the transcript
+  // does not log (titles, compaction, internal Haiku). So the larger one wins.
+  // shortcut: without an own total the estimate runs 0-15% low in real sessions; nothing better is logged.
+  const known = [own, estimate].filter(v => typeof v === 'number' && Number.isFinite(v) && v > 0);
+  return { ...info, tokens, output, own, estimate, cost: known.length ? Math.max(...known) : null };
+}
+
+function sessionStats(records, subagentRecords = [], sessionId = '') {
+  const info = sessionInfo(records);
+  if (!info) return null;
+  const messages = new Map();
+  collectUsage(messages, records);
+  collectUsage(messages, subagentRecords);
+  return withUsage(info, messages, finalCost(records, sessionId));
 }
 
 // Same stamp and quoting as the band (hooks/band/metrics.ts), so the board reads both alike.
 const two = n => String(n).padStart(2, '0');
 const stamp = t => { const d = new Date(t); return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`; };
-const field = v => { const s = v === null || v === undefined ? '' : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
 
 function csvRow(sessionId, project, s) {
-  return [`${sessionId.slice(0, 8)}-${s.startedMs}`, stamp(s.startedMs), project, s.name, s.cost === null ? '' : s.cost.toFixed(2), s.turns,
-    (s.agentMs / 60000).toFixed(1), s.tokens, s.output, '', '', '', '', '', 'import', s.model].map(field).join(',');
+  return [`${sessionId}-${s.startedMs}`, stamp(s.startedMs), project, s.name, s.cost === null ? '' : s.cost.toFixed(2), s.turns,
+    (s.agentMs / 60000).toFixed(1), s.tokens, s.output, '', '', '', '', '', 'import', s.model].map(csvField).join(',');
 }
 
-// New rows go in after the ledger's own: a newer header replaces an older one, and a session
-// already recorded anywhere in the ledger (same session id prefix) is never imported twice.
-const sessionOf = row => row.slice(0, 9);
+// Deduplicate sessions across timestamps and projects. Old ledgers only know the first eight characters.
+function sessionOf(row) {
+  const key = rowKey(row);
+  return key.slice(0, key.lastIndexOf('-'));
+}
+
+const alreadyRecorded = (have, id) => have.has(id) || have.has(id.slice(0, 8));
+
 function mergeRows(existing, rows, have = new Set()) {
-  const kept = existing.split('\n').filter(l => l !== '' && !l.startsWith('key,'));
-  const added = rows.filter(r => !have.has(sessionOf(r)) && !kept.some(l => sessionOf(l) === sessionOf(r)));
+  const kept = ledgerRows(existing);
+  const recorded = new Set(have);
+  for (const row of kept) recorded.add(sessionOf(row));
+  const added = rows.filter(row => {
+    const id = sessionOf(row);
+    if (alreadyRecorded(recorded, id)) return false;
+    recorded.add(id);
+    return true;
+  });
   return { text: [CSV_HEADER, ...kept, ...added].join('\n') + '\n', added: added.length };
 }
 
 const TEMP = [os.tmpdir(), '/tmp/', '/private/tmp/', '/var/folders/', '/private/var/folders/'];
+const temporary = cwd => typeof cwd === 'string' && (TEMP.some(t => cwd.startsWith(t)) || cwd === '/tmp');
 // A worktree counts for its main repo: the desktop app's <repo>/.claude/worktrees/<name> even
 // after it is gone, and any git worktree through its common .git dir.
 function projectOf(cwd, cache) {
@@ -219,49 +283,99 @@ function run() {
   const roots = new Map();
   let dirs = [];
   try { dirs = fs.readdirSync(root); } catch (e) { return { sessions: 0, added: 0 }; }
-  let sessions = 0;
+  const sources = new Map();
   for (const dir of dirs) {
     let files = [];
     try { files = fs.readdirSync(path.join(root, dir)).filter(f => f.endsWith('.jsonl')); } catch (e) { continue; }
     for (const file of files) {
       const p = path.join(root, dir, file);
-      // The working dir sits in the first records; scratch and temp dirs are never real projects.
       let head = '';
-      try { const fd = fs.openSync(p, 'r'); const b = Buffer.alloc(65536); head = b.toString('utf8', 0, fs.readSync(fd, b, 0, b.length, 0)); fs.closeSync(fd); } catch (e) { continue; }
-      const m = /"cwd":"((?:[^"\\]|\\.)*)"/.exec(head);
-      if (!m) continue;
-      const cwd = JSON.parse(`"${m[1]}"`);
-      if (TEMP.some(t => cwd.startsWith(t)) || cwd === '/tmp') continue;
-      // A session's first prompt is typed by a person; automated runs (benchmarks, `claude -p`) never are.
-      if (head.includes('"type":"user"') && !/"turnOrigin":"human"|"origin":\{"kind":"human"/.test(head)) continue;
+      let fd;
+      try {
+        fd = fs.openSync(p, 'r');
+        const buf = Buffer.alloc(65536);
+        head = buf.toString('utf8', 0, fs.readSync(fd, buf, 0, buf.length, 0));
+      } catch (e) { continue; } finally { if (fd !== undefined) fs.closeSync(fd); }
+      let cwd;
+      try {
+        const first = JSON.parse(head.split('\n', 1)[0]);
+        if (typeof first.cwd === 'string') cwd = first.cwd;
+      } catch (e) {}
+      if (temporary(cwd)) continue;
       const id = file.slice(0, -'.jsonl'.length);
-      let records;
-      try { records = readRecords(p); } catch (e) { continue; }
-      const sub = path.join(root, dir, id, 'subagents');
-      let subRecords = [];
-      try { subRecords = fs.readdirSync(sub).filter(f => /^agent-.*\.jsonl$/.test(f)).flatMap(f => readRecords(path.join(sub, f))); } catch (e) {}
-      const stats = sessionStats(records, subRecords, id);
-      if (!stats || !Number.isFinite(stats.startedMs)) continue;
-      sessions++;
-      const project = projectOf(cwd, roots);
-      if (!byProject.has(project)) byProject.set(project, []);
-      byProject.get(project).push(csvRow(id, project, stats));
+      // A partial worktree copy may only have tool results. Check eligibility for the whole session.
+      const mayBeHuman = !head.includes('"type":"user"') || /"turnOrigin":"human"|"origin":\{"kind":"human"/.test(head);
+      if (!sources.has(id)) sources.set(id, []);
+      sources.get(id).push({ cwd, p, sub: path.join(root, dir, id, 'subagents'), mayBeHuman });
     }
+  }
+  let sessions = 0;
+  for (const [id, copies] of sources) {
+    if (copies.length === 1 && !copies[0].mayBeHuman) continue;
+    let info;
+    let longest = 0;
+    let own = null;
+    let cwd;
+    const messages = new Map();
+    for (const copy of copies) {
+      let records;
+      try { records = readRecords(copy.p, copy); } catch (e) { records = []; }
+      if (temporary(copy.cwd)) continue;
+      const cost = finalCost(records, id);
+      if (cost !== null && (own === null || cost > own)) own = cost;
+      collectUsage(messages, records);
+      if (copy.cwd && records.length > longest) {
+        const candidate = sessionInfo(records);
+        if (candidate && Number.isFinite(candidate.startedMs)) {
+          info = candidate;
+          longest = records.length;
+          cwd = copy.cwd;
+        }
+      }
+      let files;
+      try { files = fs.readdirSync(copy.sub); } catch (e) { continue; }
+      for (const file of files.filter(f => /^agent-.*\.jsonl$/.test(f))) {
+        let agent;
+        try { agent = readRecords(path.join(copy.sub, file)); } catch (e) { continue; }
+        collectUsage(messages, agent);
+      }
+    }
+    if (!info) continue;
+    const stats = withUsage(info, messages, own);
+    sessions++;
+    const project = projectOf(cwd, roots);
+    if (!byProject.has(project)) byProject.set(project, []);
+    byProject.get(project).push(csvRow(id, project, stats));
   }
   const dir = ledgerDir();
   fs.mkdirSync(dir, { recursive: true });
-  const have = new Set();
-  for (const f of fs.readdirSync(dir).filter(f => f.endsWith('.csv'))) {
-    try { fs.readFileSync(path.join(dir, f), 'utf8').split('\n').forEach(l => l && !l.startsWith('key,') && have.add(sessionOf(l))); } catch (e) {}
-  }
   let added = 0;
   for (const [project, rows] of byProject) {
     const file = path.join(dir, `${project.replace(/[^\w.-]/g, '_')}.csv`);
-    let existing = '';
-    try { existing = fs.readFileSync(file, 'utf8'); } catch (e) {}
-    const merged = mergeRows(existing, rows, have);
-    if (merged.added > 0) fs.writeFileSync(file, merged.text);
-    added += merged.added;
+    let inserted = 0;
+    updateLedger(file, existing => {
+      const have = new Set(ledgerRows(existing).map(sessionOf));
+      inserted = 0;
+      if (rows.every(row => alreadyRecorded(have, sessionOf(row)))) return null;
+      // A live worktree can record the session in a sibling project before we acquire the lock.
+      for (const name of fs.readdirSync(dir)) {
+        const sibling = path.join(dir, name);
+        if (!name.endsWith('.csv') || sibling === file) continue;
+        let text;
+        try {
+          if (!fs.statSync(sibling).isFile()) continue;
+          text = fs.readFileSync(sibling, 'utf8');
+        } catch (e) {
+          if (e.code === 'ENOENT') continue;
+          throw e;
+        }
+        for (const row of ledgerRows(text)) have.add(sessionOf(row));
+      }
+      const merged = mergeRows(existing, rows, have);
+      inserted = merged.added;
+      return inserted ? merged.text : null;
+    });
+    added += inserted;
   }
   return { sessions, added };
 }
