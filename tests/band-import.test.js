@@ -211,7 +211,7 @@ try {
   assert.ok(all.startsWith(both));
   const imported = all.slice(both.length).trimEnd();
   assert.equal(imported.slice(0, imported.lastIndexOf(',')), csvRow(legacyId, 'shop', sessionStats(legacy)));
-  assert.match(imported.slice(imported.lastIndexOf(',') + 1), /^v1\.[A-Za-z0-9_-]+$/);
+  assert.match(imported.slice(imported.lastIndexOf(',') + 1), /^v2\.[a-f0-9]{64}$/);
   fs.writeFileSync(path.join(worktree, legacyFile), jsonl(separateReplies(legacy, legacyId).map(r => ({ ...r, cwd: treeCwd }))));
   assert.deepEqual(run(), { sessions: 3, added: 0 }, 'adding a worktree copy does not duplicate the legacy session');
   assert.equal(fs.readFileSync(ledger, 'utf8'), all);

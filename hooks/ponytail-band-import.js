@@ -10,7 +10,7 @@ const { spawnSync } = require('child_process');
 const { createHash } = require('node:crypto');
 const { StringDecoder } = require('string_decoder');
 const { getClaudeDir } = require('./ponytail-config');
-const { updateLedger, ledgerRows, rowKey, csvField } = require('./band/ledger');
+const { atomicWrite, updateLedger, ledgerRows, rowKey, csvField } = require('./band/ledger');
 
 // The band's columns (CSV_HEADER in hooks/band/metrics.ts; a test keeps the two equal).
 const CSV_HEADER = 'key,started,project,name,cost_usd,turns,agent_minutes,tokens_total,tokens_output,reuse_pct,reused,new,callers_open,tests,level,model,import_usage';
@@ -431,7 +431,7 @@ function retainedInfo(session, dropped, extra) {
 // to another when a second bill covers only the first (a capacitated bipartite matching).
 function coverSharedPrices(pricing) {
   const participants = new Map();
-  for (const [id, row] of pricing) {
+  for (const [id, row] of pricing.entries()) {
     for (const item of row.items) {
       const key = typeof item === 'string' ? item : item[0];
       if (!participants.has(key)) participants.set(key, []);
@@ -448,7 +448,7 @@ function coverSharedPrices(pricing) {
     return edge;
   }
   const bills = new Map();
-  for (const [sessionId, row] of pricing) {
+  for (const [sessionId, row] of pricing.entries()) {
     if (row.stats.estimate === null) continue;
     let privateCost = row.stats.estimate;
     for (const item of row.items) {
@@ -572,12 +572,29 @@ function usageItem(id, { model, usage }) {
 }
 
 // A string is a copied reply. A tuple records only the tokens, output and price booked in this row.
-// Store the receipt in the same CSV write as its totals, so retries cannot separate the two.
-function readReceipt(raw) {
+// Publish the immutable receipt first. The CSV's hash commits to exactly those counters.
+function saveReceipt(dir, stats) {
+  const data = JSON.stringify([stats.own, stats.items]);
+  const hash = createHash('sha256').update(data).digest('hex');
+  const folder = path.join(dir, 'import-usage');
+  fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+  atomicWrite(path.join(folder, hash + '.json'), data);
+  return 'v2.' + hash;
+}
+
+function readReceipt(raw, dir) {
   const last = raw.slice(raw.lastIndexOf(',') + 1);
-  if (!last.startsWith('v1.')) return;
+  let data;
+  if (/^v2\.[a-f0-9]{64}$/.test(last)) {
+    const hash = last.slice(3);
+    const file = path.join(dir, 'import-usage', hash + '.json');
+    data = fs.readFileSync(file, 'utf8');
+    if (createHash('sha256').update(data).digest('hex') !== hash) throw new Error('Invalid import receipt: ' + file);
+  } else if (last.startsWith('v1.')) {
+    data = Buffer.from(last.slice(3), 'base64url').toString('utf8');
+  } else return;
   try {
-    const [own, items] = JSON.parse(Buffer.from(last.slice(3), 'base64url').toString('utf8'));
+    const [own, items] = JSON.parse(data);
     const money = n => n === null || Number.isFinite(n) && n >= 0;
     const count = n => Number.isSafeInteger(n) && n >= 0;
     if (!money(own) || !Array.isArray(items)) return;
@@ -590,14 +607,14 @@ function readReceipt(raw) {
       output += item[2];
     }
     const fields = /^(?:(?:"(?:[^"]|"")*"|[^",]*),){7}(\d+),(\d+),/.exec(raw);
-    if (fields && tokens === Number(fields[1]) && output === Number(fields[2]) && ledgerRows(raw).length === 1) return { own, items };
+    if (fields && tokens === Number(fields[1]) && output === Number(fields[2])) return { own, items };
   } catch { /* Older and damaged rows still suppress a duplicate session. */ }
 }
 
-function planRows(sessions, recorded, best) {
+function planRows(sessions, recorded, best, dir) {
   const planned = new Map();
   if (sessions.every(s => alreadyRecorded(recorded, s.id))) return planned;
-  const pricing = new Map();
+  const pricing = [];
   const paid = new Map();
   function account(id, info, items, raw) {
     const stats = { ...info, tokens: 0, output: 0, estimate: 0 };
@@ -612,26 +629,31 @@ function planRows(sessions, recorded, best) {
     }
     stats.cost = Math.max(stats.own || 0, stats.estimate || 0) || null;
     const saved = raw === undefined ? undefined : savedCost(raw);
-    pricing.set(id, { stats, saved, items, prices: new Map(), sharedPrice: 0, covered: 0 });
+    pricing.push({ stats, saved, items, prices: new Map(), sharedPrice: 0, covered: 0 });
     if (raw === undefined) {
       stats.items = items;
       planned.set(id, stats);
     }
   }
+  const olderRows = new Map();
   for (const [id, raw] of recorded) {
-    const receipt = readReceipt(raw);
-    if (receipt) account(id, receipt, receipt.items, raw);
+    for (const row of ledgerRows(raw)) {
+      const receipt = readReceipt(row, dir);
+      if (receipt) account(id, receipt, receipt.items, row);
+      else olderRows.set(id, olderRows.has(id) ? olderRows.get(id) + '\n' + row : row);
+    }
   }
-  const legacy = sessions.filter(s => alreadyRecorded(recorded, s.id) && !pricing.has(s.id));
-  for (const session of legacy) {
-    const raw = recorded.get(session.id);
+  const legacy = [];
+  for (const session of sessions) {
+    const raw = olderRows.get(session.id) ?? olderRows.get(session.id.slice(0, 8));
+    if (raw === undefined) continue;
     const prefix = savedPrefix(session, raw);
     if (prefix) account(session.id, prefix, prefix.items, raw);
+    else legacy.push(session);
   }
   // With no demonstrable historical snapshot, keep the old row's first claim on unaccounted replies.
   for (const session of [...legacy, ...sessions.filter(s => !alreadyRecorded(recorded, s.id))]) {
-    if (pricing.has(session.id)) continue;
-    const raw = recorded.get(session.id) ?? recorded.get(session.id.slice(0, 8));
+    const raw = olderRows.get(session.id) ?? olderRows.get(session.id.slice(0, 8));
     const dropped = new Set(), items = [];
     let extra;
     for (const [id, message] of session.messages) {
@@ -758,21 +780,23 @@ function run() {
   let changed;
   do {
     const recorded = recordedSessions(dir);
-    const planned = planRows(loaded, recorded, best);
+    const planned = planRows(loaded, recorded, best, dir);
     changed = false;
     for (const projects of writeStages(loaded, planned)) {
       for (const [name, batch] of projects) {
         const rows = batch.map(s => {
           const stats = planned.get(s.id);
-          return csvRow(s.id, s.project, stats) + ',v1.' + Buffer.from(JSON.stringify([stats.own, stats.items])).toString('base64url');
+          return csvRow(s.id, s.project, stats) + ',' + saveReceipt(dir, stats);
         });
         const file = path.join(dir, name);
         let inserted = 0;
         updateLedger(file, existing => {
           const have = recordedSessions(dir, file, existing);
           // Another importer or the live hook can claim a reply while we calculate outside the lock.
-          changed = loaded.some(s => have.get(s.id) !== recorded.get(s.id)
-            || have.get(s.id.slice(0, 8)) !== recorded.get(s.id.slice(0, 8)));
+          changed = have.size !== recorded.size;
+          for (const [id, rows] of have) {
+            if (recorded.get(id) !== rows) { changed = true; break; }
+          }
           if (changed) return null;
           const merged = mergeRows(existing, rows, have.keys());
           inserted = merged.added;

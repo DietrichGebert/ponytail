@@ -206,7 +206,7 @@ for (const legacy of [false, true]) {
     run();
     if (legacy) {
       const file = path.join(dir, 'shop.csv');
-      fs.writeFileSync(file, csv().replace(/,import_usage(?=\n)/, '').replace(/,v1\.[A-Za-z0-9_-]+(?=\n)/g, ''));
+      fs.writeFileSync(file, csv().replace(/,import_usage(?=\n)/, '').replace(/,v2\.[a-f0-9]{64}(?=\n)/g, ''));
     }
     const original = csv().split('\n')[1];
     const partial = reply('02:05', 'c');
@@ -268,6 +268,70 @@ test('one saved session in two project ledgers does not keep retrying the same w
   });
   assert.deepEqual(run(), { sessions: 2, added: 1 });
   assert.equal(rows('zz').length, 2);
+});
+
+test('a second live task for the same session preserves the first task receipt', t => {
+  const { write, rows, csv, dir } = fixture(t);
+  const a = [prompt('00:00', 'A'), reply('00:10', 'a')];
+  const file = write('aaaa', a);
+  run();
+  fs.appendFileSync(path.join(dir, 'shop.csv'), 'aaaa-2,old,shop,Live,0.10,1,1,10,1,,,,,,full,model\n');
+  fs.unlinkSync(file);
+  const prior = csv();
+  write('bbbb', [...a, prompt('01:00', 'B'), reply('01:10', 'b')]);
+  run();
+  assert.ok(csv().startsWith(prior));
+  assert.deepEqual(rows().slice(-1).map(r => [+r.tokens_total, +r.turns]), [[1110, 1]]);
+});
+
+test('a receipt published from a different transcript directory invalidates the plan', t => {
+  const { write, rows } = fixture(t);
+  const a = [prompt('00:00', 'A'), reply('00:10', 'a')];
+  const originalDir = process.env.CLAUDE_CONFIG_DIR;
+  const parentFile = write('aaaa', a);
+  const alternate = path.join(path.dirname(originalDir), 'other-claude');
+  const projects = path.join(alternate, 'projects', 'shop');
+  fs.mkdirSync(projects, { recursive: true });
+  fs.renameSync(parentFile, path.join(projects, 'aaaa.jsonl'));
+  write('bbbb', [...a, prompt('01:00', 'B'), reply('01:10', 'b')]);
+  const mkdtemp = fs.mkdtempSync;
+  const gate = t.mock.method(fs, 'mkdtempSync', (...args) => {
+    gate.mock.restore();
+    process.env.CLAUDE_CONFIG_DIR = alternate;
+    try { run(); } finally { process.env.CLAUDE_CONFIG_DIR = originalDir; }
+    return mkdtemp(...args);
+  });
+  assert.deepEqual(run(), { sessions: 1, added: 1 });
+  assert.deepEqual(rows().map(r => [+r.tokens_total, +r.turns]), [[1110, 1], [1110, 1]]);
+});
+
+test('reply history stays outside the engine board size limit', t => {
+  const { write, rows, csv } = fixture(t);
+  // One oversized ID exercises the same storage boundary without a 72,000-record fixture.
+  const id = 'a'.repeat(4 * 1024 * 1024);
+  write('aaaa', [prompt('00:00', 'A'), reply('00:10', id)]);
+  run();
+  assert.ok(Buffer.byteLength(csv()) < 1024);
+  write('bbbb', [prompt('00:00', 'Fork'), reply('00:10', id), reply('00:11', 'b')]);
+  run();
+  assert.deepEqual(rows().map(r => +r.tokens_total), [1110, 1110]);
+});
+
+test('a damaged receipt prevents new charges until its original contents are restored', t => {
+  const { write, rows, csv, dir } = fixture(t);
+  write('aaaa', parent);
+  run();
+  const original = csv();
+  const hash = rows()[0].import_usage.slice(3);
+  const file = path.join(dir, 'import-usage', hash + '.json');
+  const data = fs.readFileSync(file);
+  write('bbbb', child);
+  fs.writeFileSync(file, '[]');
+  assert.throws(run, /Invalid import receipt/);
+  assert.equal(csv(), original);
+  fs.writeFileSync(file, data);
+  assert.deepEqual(run(), { sessions: 2, added: 1 });
+  assert.equal(+rows()[1].tokens_total, 1110);
 });
 
 test('a later charge can cover new work when an existing row paid its full price', t => {
