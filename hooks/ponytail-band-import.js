@@ -176,10 +176,10 @@ function collectUsage(messages, records) {
   }
 }
 
-function finalCost(records, sessionId) {
+function finalCost(records, sessionId, dropped) {
   for (let i = records.length - 1; i >= 0; i--) {
     const r = records[i];
-    if (r.type === 'assistant') break;
+    if (r.type === 'assistant' && !(reply(r) && dropped?.has(r.message.id))) break;
     if (r.type === 'cost-state' && (!sessionId || r.sessionId === sessionId)) {
       return Number.isFinite(r.totalCostUSD) ? r.totalCostUSD : null;
     }
@@ -370,7 +370,7 @@ function forkInfo(session, dropped) {
   for (const copy of session.copies) {
     if (!copy.digest || temporary(copy.cwd)) continue;
     const records = readRecords(copy.p, copy);
-    const cost = finalCost(records, session.id);
+    const cost = finalCost(records, session.id, dropped);
     if (cost !== null && records.some(r => reply(r) && !dropped.has(r.message.id))) {
       own = Math.max(own ?? 0, cost);
     }

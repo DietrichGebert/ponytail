@@ -82,6 +82,23 @@ test('out-of-order copies keep the new tool time, task name and verified fork co
   assert.equal(b.cost_usd, '1.50');
 });
 
+test('a copied reply cannot make a fork cost stale, but new owned work does', t => {
+  const { write, rows } = fixture(t);
+  write('aaaa-parent', parent);
+  for (const [id, tail, costId] of [
+    ['bbbb-final', [parent[1]], 'bbbb-final'],
+    ['cccc-stale', [reply('02:00', 'later', 110, 'unpriced-model'), parent[1]], 'cccc-stale'],
+    ['dddd-wrong', [parent[1]], 'aaaa-parent'],
+  ]) {
+    write(id, [...parent, prompt('01:00', id), reply('01:10', id, 110, 'unpriced-model'),
+      { type: 'cost-state', sessionId: costId, totalCostUSD: 1.50 }, ...tail]);
+  }
+  run();
+  assert.deepEqual(rows().slice(1).map(r => [r.name, r.cost_usd]), [
+    ['bbbb-final', '1.50'], ['cccc-stale', ''], ['dddd-wrong', ''],
+  ]);
+});
+
 test('a failed parent or fork write can be retried across projects', t => {
   const { write, rows, dir } = fixture(t);
   write('bbbb-fork', child, 'a-fork');
