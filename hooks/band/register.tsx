@@ -6,6 +6,7 @@ import type { Band } from './types'
 import type { Col } from './metrics'
 import {
   CSV_HEADER,
+  DEF_PATH_ENV,
   DEF_PATHS,
   GREP_DEFS,
   NO_TOKENS,
@@ -224,7 +225,10 @@ async function openBoard($: EngineInterface) {
 
 // Sets the band up for a session (level, project, task row, cost baseline); returns the definitions that exist now.
 async function start($: EngineInterface): Promise<Map<string, string>> {
-  const grep = await $.process.run(['git', 'grep', '-I', '--untracked', '-nE', GREP_DEFS, '--', ...DEF_PATHS]).catch(() => undefined)
+  const grep = await $.process.run(
+    ['git', 'grep', '-I', '--untracked', '-nE', GREP_DEFS, '--', ...DEF_PATHS],
+    { env: DEF_PATH_ENV },
+  ).catch(() => undefined)
   const level = await readLevel($)
   const details = (await $.store.get('details')) === true
   const repo = await $.session.repo().catch(() => null)

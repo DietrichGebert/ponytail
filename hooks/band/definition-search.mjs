@@ -15,6 +15,9 @@ const DEFS = [
 // Lines worth a closer look; the per-language regexes above decide.
 export const GREP_DEFS = '^[[:space:]]*(export|async|def|class|function|func|pub|fn)[[:space:]]'
 
+// These are the band's case-sensitive globs even when the calling shell treats paths differently.
+export const DEF_PATH_ENV = { GIT_LITERAL_PATHSPECS: '0', GIT_ICASE_PATHSPECS: '0' }
+
 const extensions = DEFS.flatMap(([exts]) => exts)
 // Match complete suffixes so names like pricing.min.limit.ts still reach parseDefs.
 export const DEF_PATHS = [

@@ -4,7 +4,7 @@ import { definitionRules } from './definition-search.mjs'
 import { duration, elapsed, fmtTokens, parseCsv } from './board'
 import type { Band, Tokens } from './types'
 
-export { DEF_PATHS, GREP_DEFS } from './definition-search.mjs'
+export { DEF_PATH_ENV, DEF_PATHS, GREP_DEFS } from './definition-search.mjs'
 export { duration, elapsed, fmtTokens }
 
 // Same skip rules as ponytail-map.js: tests, vendored and generated code are not "reuse".
