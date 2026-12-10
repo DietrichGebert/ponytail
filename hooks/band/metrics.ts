@@ -66,6 +66,20 @@ export function addedLines(before: string, after: string): string {
   return after.split('\n').filter(line => !old.has(line)).join('\n')
 }
 
+// Lines an edit added and removed, by the same set rule as addedLines (a moved or repeated line counts once).
+export function lineChange(before: string, after: string): { added: number; removed: number } {
+  // '' is no lines, not one empty line: a new file or a deleted block would count a phantom one.
+  const lines = (text: string) => (text === '' ? [] : text.split('\n'))
+  const count = (from: string, to: string) => {
+    const seen = new Set(lines(from))
+    return lines(to).filter(line => !seen.has(line)).length
+  }
+  return { added: count(before, after), removed: count(after, before) }
+}
+
+// What a task did to the project's size: + grew it, − shrank it.
+export const netLines = (added: number, removed: number) => `${added < removed ? '−' : '+'}${Math.abs(added - removed)}`
+
 // Known names the added code calls, skipping its own new definitions.
 export function callsIn(text: string, known: Map<string, string>, own: string[]): string[] {
   const names = new Set<string>()

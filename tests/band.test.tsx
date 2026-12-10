@@ -13,7 +13,9 @@ import {
   fmtTokens,
   inProject,
   isTestCommand,
+  lineChange,
   mainModel,
+  netLines,
   markdown,
   metricsSvg,
   parseDefs,
@@ -78,6 +80,9 @@ describe('board', () => {
     expect(html).not.toContain('<script>alert(1)')
     expect(html).toContain('\\u003cscript>alert(1)\\u003c/script>')
     expect(html).toContain('not a bill')
+    // The period pick survives a reload, and only a period the buttons offer is taken back.
+    expect(html).toContain("localStorage.setItem('ponytail-board-period'")
+    expect(html).toContain('[7, 30, 90, 0].indexOf(+savedPeriod)')
     expect(html).toContain('id="card"')
     expect(html.split('id="pt-logo"').length).toBe(2)
     expect(html).toContain('href="#pt-logo"')
@@ -103,12 +108,14 @@ describe('metrics', () => {
     expect(totalTokens(t)).toBe(1250)
     expect(t.output).toBe(100)
     expect([fmtTokens(950), fmtTokens(1234), fmtTokens(1_240_000), fmtTokens(2000)]).toEqual(['950', '1.2k', '1.2M', '2k'])
+    // Billions once past 1000M; the unit changes at the rounded value, never "1000M" or "1000k".
+    expect([fmtTokens(999_000_000), fmtTokens(1_539_900_000), fmtTokens(2_000_000_000), fmtTokens(999_960_000), fmtTokens(999_960)]).toEqual(['999M', '1.5B', '2B', '1B', '1M'])
   })
 
   const BASE: Band = {
     level: 'full', model: 'claude-opus-5-5', cost: 31.9, spent: 3.1, turns: 6, turnCosts: [0.42], tokens: { input: 5000, output: 85_000, cacheRead: 1_100_000, cacheWrite: 10_000 },
     busyMs: 1_560_000, name: 'Fix the cart | totals, again', project: 'shop', session: '4c69e3db-57a0', transcript: '', reused: ['to_cents'], created: [],
-    removed: [], openCallers: [], tests: { state: 'pass', passed: 14 }, details: false,
+    removed: [], linesAdded: 0, linesRemoved: 0, openCallers: [], tests: { state: 'pass', passed: 14 }, details: false,
   }
 
   test('a band that starts again mid-session goes on from its row instead of from zero', () => {
@@ -124,6 +131,17 @@ describe('metrics', () => {
     expect(resume(ahead, csv, '4c69e3db-7')).toEqual(ahead)
     expect(resume(fresh, csv, 'missing-1')).toEqual(fresh)
     expect(resume(fresh, '', '4c69e3db-7')).toEqual(fresh)
+  })
+
+  test('an edit counts the lines it added and removed, and a task shows the net', () => {
+    expect(lineChange('a\nb\nc', 'a\nB\nc\nd')).toEqual({ added: 2, removed: 1 })
+    // A new file: everything is added, and nothing was removed.
+    expect(lineChange('', 'x\ny')).toEqual({ added: 2, removed: 0 })
+    // A pure deletion is a smaller project.
+    expect(lineChange('a\nb\nc', 'a')).toEqual({ added: 0, removed: 2 })
+    expect(lineChange('x\ny\nz', '')).toEqual({ added: 0, removed: 3 })
+    expect(lineChange('a\nb', 'a\nb')).toEqual({ added: 0, removed: 0 })
+    expect([netLines(30, 72), netLines(75, 0), netLines(5, 5)]).toEqual(['−42', '+75', '+0'])
   })
 
   test('the row names the model that wrote most replies, and an older ledger keeps its rows', () => {
@@ -439,6 +457,25 @@ test('the transcript is found with no classic hook, in its named folder or any o
   titles = { ...titles, [`${projects}/-wt/s2.jsonl`]: 'Refunds' }
   await $.turn.complete({ answer: '', durationMs: 1000 } as never)
   expect(rows.at(-1)).toContain('Refunds')
+})
+
+test('the band shows the lines a task added and removed', async ($, on) => {
+  mock.clock(on)
+  mock.store(on)
+  on('session.repo', () => ({ value: { root: '/repo' } }) as never)
+  on('tool.call', { tool: 'Edit' }, () => ({ result: {}, text: 'ok' }) as never)
+  const ui = await $.ui.mount({ plugin: 'ponytail', surface: 'terminal', ...BAND })
+  expect(await ui.find({ type: 'Text', text: /lines/ })).toBeUndefined()
+
+  // Outside the project: not the task's lines.
+  await $.tool.call({ tool: 'Edit', file_path: '/tmp/scratch/drive.py', old_string: 'a', new_string: 'a\nb\nc', replace_all: false } as never)
+  expect(await ui.find({ type: 'Text', text: /lines/ })).toBeUndefined()
+
+  await $.tool.call({ tool: 'Edit', file_path: '/repo/cart.py', old_string: 'x\ny\nz', new_string: 'x', replace_all: false } as never)
+  expect(await ui.find({ type: 'Text', text: /−2 lines/ })).toBeDefined()
+  await $.tool.call({ tool: 'Edit', file_path: '/repo/cart.py', old_string: 'x', new_string: 'x\nn1\nn2\nn3\nn4', replace_all: false } as never)
+  expect(await ui.find({ type: 'Text', text: /\+2 lines/ })).toBeDefined()
+  await ui.unmount()
 })
 
 test('without HOME (Windows) the band reads its flags under USERPROFILE', async ($, on) => {
