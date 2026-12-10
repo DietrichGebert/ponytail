@@ -138,6 +138,68 @@ function getHideStatus() {
   }
 }
 
+// realpath also detects link loops. For a first save, follow links to the missing leaf.
+function configWriteTarget(file) {
+  try { return fs.realpathSync.native(file); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+  let link;
+  try { link = fs.readlinkSync(file); }
+  catch (error) {
+    if (error.code !== 'ENOENT' || file.endsWith(path.sep) || file.endsWith('/')) throw error;
+    return path.join(fs.realpathSync.native(path.dirname(file)), path.basename(file));
+  }
+  // Keep ".." for the OS to resolve after any symlink in the containing path.
+  return configWriteTarget(path.isAbsolute(link) ? link : path.dirname(file) + path.sep + link);
+}
+
+function stageExistingConfig(source, staged, prior) {
+  const { execFileSync } = require('child_process');
+  if (process.platform === 'win32') {
+    fs.closeSync(fs.openSync(staged, 'wx'));
+    // Access rules can be explicit or inherited. Verify the staged descriptor before publication.
+    const script = [
+      "$ErrorActionPreference = 'Stop'",
+      "$sections = [Security.AccessControl.AccessControlSections]'Owner,Group,Access'",
+      "$stage = $env:PONYTAIL_CONFIG_STAGE",
+      "$expected = [IO.File]::GetAccessControl($env:PONYTAIL_CONFIG_SOURCE, $sections).GetSecurityDescriptorSddlForm($sections)",
+      "$copy = [IO.File]::GetAccessControl($stage, $sections)",
+      "if ($copy.GetSecurityDescriptorSddlForm($sections) -cne $expected) {",
+      "  $copy.SetSecurityDescriptorSddlForm($expected, $sections)",
+      "  [IO.File]::SetAccessControl($stage, $copy)",
+      "  if ([IO.File]::GetAccessControl($stage, $sections).GetSecurityDescriptorSddlForm($sections) -cne $expected) { throw 'Config access rules could not be preserved' }",
+      "}",
+    ].join('\n');
+    const powershell = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    execFileSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', script], {
+      env: { ...process.env, PONYTAIL_CONFIG_SOURCE: source, PONYTAIL_CONFIG_STAGE: staged },
+      windowsHide: true, stdio: 'pipe',
+    });
+  } else {
+    // cp -p preserves POSIX ACLs. Some systems silently skip an owner or group they cannot set.
+    const cp = fs.existsSync('/bin/cp') ? '/bin/cp' : 'cp';
+    execFileSync(cp, ['-p', source, staged], { stdio: 'pipe' });
+    const copy = fs.statSync(staged);
+    if (copy.uid !== prior.uid || copy.gid !== prior.gid || copy.mode !== prior.mode) {
+      throw new Error('Cannot preserve config file ownership or permissions');
+    }
+  }
+}
+
+function replaceableConfigStat(file) {
+  let stat;
+  try { stat = fs.statSync(file); }
+  catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+  if (stat.isFile() && stat.nlink > 1) {
+    const error = new Error('Cannot save the default mode because config.json has multiple hard links. Replacing it would separate the linked names.');
+    error.code = 'PONYTAIL_CONFIG_HARDLINK';
+    throw error;
+  }
+  return stat;
+}
+
 function writeDefaultMode(mode) {
   // ponytail: only a runtime level can be a default; review is session-only (#377).
   const normalized = normalizeMode(mode);
@@ -145,13 +207,33 @@ function writeDefaultMode(mode) {
 
   const configPath = getConfigPath();
   fs.mkdirSync(path.dirname(configPath), { recursive: true });
+  const targetPath = configWriteTarget(configPath);
+  const existing = replaceableConfigStat(targetPath);
   let config = {};
   try {
-    config = JSON.parse(fs.readFileSync(configPath, 'utf8').replace(/^\uFEFF/, ''));
+    config = JSON.parse(fs.readFileSync(targetPath, 'utf8').replace(/^\uFEFF/, ''));
     if (!config || typeof config !== 'object' || Array.isArray(config)) config = {};
-  } catch (_) {}
+  } catch (error) {
+    if (!(error instanceof SyntaxError) && error.code !== 'ENOENT') throw error;
+  }
   config.defaultMode = normalized;
-  fs.writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf8');
+  if (existing) fs.accessSync(targetPath, fs.constants.W_OK);
+  // Write beside the target so a partial write or failed rename cannot truncate it.
+  const temporaryDir = fs.mkdtempSync(path.join(path.dirname(targetPath), '.ponytail-config-'));
+  const temporaryFile = path.join(temporaryDir, 'config.json');
+  try {
+    if (existing) stageExistingConfig(targetPath, temporaryFile, existing);
+    fs.writeFileSync(temporaryFile, JSON.stringify(config, null, 2), { encoding: 'utf8', flag: existing ? 'w' : 'wx' });
+    // Another process may have added a link while the replacement was being prepared.
+    replaceableConfigStat(targetPath);
+    fs.renameSync(temporaryFile, targetPath);
+  } catch (error) {
+    try { fs.unlinkSync(temporaryFile); } catch (_) { /* Preserve the save error. */ }
+    throw error;
+  } finally {
+    // A failed cleanup after rename must not turn a committed save into a reported failure.
+    try { fs.rmdirSync(temporaryDir); } catch (_) { /* An empty stage may remain. */ }
+  }
   return normalized;
 }
 

@@ -760,6 +760,15 @@ assert.equal(result.status, 0, result.stderr);
 assert.equal(JSON.parse(fs.readFileSync(defConfig, 'utf8')).defaultMode, 'lite', '/ponytail default must persist the default');
 assert.equal(fs.existsSync(defFlag), false, '/ponytail default must not change the session mode');
 
+const configAlias = path.join(defHome, 'linked-settings.json');
+fs.linkSync(defConfig, configAlias);
+result = run('ponytail-mode-tracker.js', defEnv, JSON.stringify({ prompt: '/ponytail default ultra' }));
+assert.equal(result.status, 0, result.stderr);
+assert.match(result.stdout, /cannot save the default mode because config\.json has multiple hard links/i);
+assert.doesNotMatch(result.stdout, /PONYTAIL DEFAULT SET/);
+assert.equal(fs.existsSync(defFlag), false);
+assert.equal(fs.statSync(defConfig).nlink, 2);
+
 // A plain switch is transient: sets the session flag, leaves the default alone.
 result = run('ponytail-mode-tracker.js', defEnv, JSON.stringify({ prompt: '/ponytail ultra' }));
 assert.equal(result.status, 0, result.stderr);
