@@ -126,6 +126,22 @@ for (const [parentId, forkId] of [['aaaa', 'zzzz'], ['zzzz', 'aaaa']]) {
   });
 }
 
+for (const [parentCost, expectedChild] of [[4.10, '0.10'], [1.08, '3.04']]) {
+  test(`shared price uses only the uncovered part of a continued parent's ${parentCost} charge`, t => {
+    const { write, rows } = fixture(t);
+    const priced = (time, id, input) => ({
+      type: 'assistant', timestamp: at(time), message: { id, model: 'claude-opus-5-5', usage: { input_tokens: input } },
+    });
+    const shared = [prompt('00:00', 'Shared'), priced('00:05', 'shared', 1000000)];
+    write('aaaa-fork', [...shared, prompt('01:00', 'Child'), priced('01:10', 'child', 10000),
+      { type: 'cost-state', sessionId: 'aaaa-fork', totalCostUSD: 0.10 }]);
+    write('zzzz-parent', [...shared, prompt('02:00', 'Continued parent'), priced('02:10', 'p1', 10000),
+      priced('02:20', 'p2', 10000), { type: 'cost-state', sessionId: 'zzzz-parent', totalCostUSD: parentCost }]);
+    run();
+    assert.deepEqual(rows().map(r => [+r.tokens_total, r.cost_usd]), [[1010000, expectedChild], [20000, parentCost.toFixed(2)]]);
+  });
+}
+
 test('a distinct process charge survives even when every reply was copied', t => {
   const { write, rows } = fixture(t);
   write('aaaa-original', [...parent, { type: 'cost-state', sessionId: 'aaaa-original', totalCostUSD: 1.50 }]);
@@ -135,6 +151,27 @@ test('a distinct process charge survives even when every reply was copied', t =>
   assert.deepEqual(rows().map(r => [+r.tokens_total, +r.turns, r.cost_usd]), [[2220, 1, '1.50'], [0, 0, '0.75']]);
   assert.equal(rows()[1].key, `bbbb-copy-${Date.parse(at('02:00'))}`);
   assert.equal(rows()[1].model, '');
+});
+
+test('retrying a partial import uses each shared cost allowance once across projects', t => {
+  const { write, rows, dir } = fixture(t);
+  const a = reply('00:10', 'a', 50000);
+  const b = reply('00:10', 'b', 50000);
+  write('aaaa', [prompt('00:00', 'A'), a], 'a');
+  write('bbbb', [prompt('00:00', 'B'), b], 'b');
+  write('cccc', [prompt('00:00', 'Both'), a, b,
+    { type: 'cost-state', sessionId: 'cccc', totalCostUSD: 1 }], 'c');
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === path.join(dir, 'b.csv')) throw new Error('test write failure');
+    return rename(from, to);
+  });
+  assert.throws(run, /test write failure/);
+  const first = rows('a')[0];
+  fs.renameSync = rename;
+  run();
+  assert.deepEqual(rows('a')[0], first);
+  assert.deepEqual(['a', 'b', 'c'].map(p => rows(p)[0].cost_usd), ['0.00', '1.00', '1.00']);
 });
 
 test('a failed parent or fork write can be retried across projects', t => {

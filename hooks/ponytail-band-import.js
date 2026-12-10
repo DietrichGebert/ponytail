@@ -428,7 +428,7 @@ function droppedReplies(session, recorded) {
   return dropped;
 }
 
-function sessionRow(session, dropped) {
+function retainedStats(session, dropped) {
   const kept = [];
   let firstWorkMs = Infinity, lastWorkMs = -Infinity;
   for (const [id, message] of session.messages) {
@@ -437,16 +437,84 @@ function sessionRow(session, dropped) {
     firstWorkMs = Math.min(firstWorkMs, message.firstMs);
     lastWorkMs = Math.max(lastWorkMs, message.lastMs);
   }
-  if (!dropped.size) return csvRow(session.id, session.project, withUsage(session.info, kept, session.own));
+  if (!dropped.size) return withUsage(session.info, kept, session.own);
   const { info, own, costTime } = forkInfo(session, dropped, lastWorkMs, !kept.length);
-  if (info) return csvRow(session.id, session.project, withUsage(info, kept, own));
+  if (info) return withUsage(info, kept, own);
   if (!kept.length && !(own > 0)) return null;
   // All main replies were copied. Retain any new subagent work or separately reported process charge.
   const models = new Map();
   for (const { model } of kept) models.set(model, (models.get(model) || 0) + 1);
   const model = [...models.keys()].sort((a, b) => models.get(b) - models.get(a))[0] || '';
   const startedMs = [firstWorkMs, costTime, session.info.startedMs].find(Number.isFinite);
-  return csvRow(session.id, session.project, withUsage({ ...session.info, model, startedMs, turns: 0, agentMs: 0 }, kept, own));
+  return withUsage({ ...session.info, model, startedMs, turns: 0, agentMs: 0 }, kept, own);
+}
+
+// A shared reply can belong to one row while its price is already in another process's final charge.
+function planRows(sessions, recorded) {
+  const pending = sessions.filter(s => !alreadyRecorded(recorded, s.id));
+  const pricing = new Map();
+  if (!pending.length) return pricing;
+  const priceShared = pending.some(s => s.shared.size);
+  const empty = new Set();
+  for (const session of sessions) {
+    if (alreadyRecorded(recorded, session.id) && !(priceShared && session.shared.size)) continue;
+    const dropped = droppedReplies(session, empty);
+    const stats = retainedStats(session, dropped);
+    if (!stats) continue;
+    const spare = stats.estimate === null ? 0 : Math.max(0, (stats.own || 0) - stats.estimate);
+    pricing.set(session.id, { stats, dropped, spare, credits: new Map() });
+  }
+  for (const session of sessions) {
+    const row = pricing.get(session.id);
+    if (!row || !(row.stats.estimate > (row.stats.own || 0))) continue;
+    for (const [id, copies] of session.shared) {
+      if (copies.owner !== session || row.dropped.has(id) || !copies.message.usage) continue;
+      let price = replyCost(copies.message.model, copies.message.usage);
+      for (const otherId of copies.ids) {
+        const other = pricing.get(otherId);
+        if (!other || !(other.spare > 0) || !(price > 0)) continue;
+        const covered = Math.min(price, other.spare, row.stats.cost - (row.stats.own || 0));
+        if (covered <= 0) break;
+        row.credits.set(id, (row.credits.get(id) || 0) + covered);
+        row.stats.cost -= covered;
+        other.spare -= covered;
+        price -= covered;
+      }
+    }
+  }
+  // Retries must allocate the same reported dollars, including amounts used by an earlier ledger write.
+  const planned = new Map();
+  for (const session of pending) {
+    const row = pricing.get(session.id);
+    if (!row) continue;
+    const dropped = droppedReplies(session, recorded);
+    let stats = row.stats;
+    if (dropped.size !== row.dropped.size) {
+      stats = retainedStats(session, dropped);
+      if (!stats) continue;
+      for (const [id, credit] of row.credits) {
+        if (!dropped.has(id) && stats.cost !== null) stats.cost = Math.max(stats.own || 0, stats.cost - credit);
+      }
+    }
+    planned.set(session.id, stats);
+  }
+  return planned;
+}
+
+function recordedSessions(dir, current, existing = '') {
+  const have = new Set(ledgerRows(existing).map(sessionOf));
+  for (const name of fs.readdirSync(dir)) {
+    const file = path.join(dir, name);
+    if (!name.endsWith('.csv') || file === current) continue;
+    try {
+      if (fs.statSync(file).isFile()) {
+        for (const row of ledgerRows(fs.readFileSync(file, 'utf8'))) have.add(sessionOf(row));
+      }
+    } catch (e) {
+      if (e.code !== 'ENOENT') throw e;
+    }
+  }
+  return have;
 }
 
 function run() {
@@ -504,60 +572,37 @@ function run() {
   }
   const dir = ledgerDir();
   fs.mkdirSync(dir, { recursive: true });
+  if (!loaded.length) return { sessions: 0, added: 0 };
   let added = 0;
-  for (const projects of stages) {
-    for (const batch of projects.values()) added += writeSessions(dir, batch);
-  }
-  return { sessions: loaded.length, added };
-}
-
-function writeSessions(dir, batch) {
-  const file = path.join(dir, batch[0].file);
-  const prepared = new Map();
-  let pending;
-  let inserted;
+  let changed;
   do {
-    updateLedger(file, existing => {
-      pending = [];
-      inserted = 0;
-      const have = new Set(ledgerRows(existing).map(sessionOf));
-      if (batch.every(s => alreadyRecorded(have, s.id))) return null;
-      // The live hook may have recorded the session under another project.
-      for (const name of fs.readdirSync(dir)) {
-        const sibling = path.join(dir, name);
-        if (!name.endsWith('.csv') || sibling === file) continue;
-        try {
-          if (!fs.statSync(sibling).isFile()) continue;
-          for (const row of ledgerRows(fs.readFileSync(sibling, 'utf8'))) have.add(sessionOf(row));
-        } catch (e) {
-          if (e.code !== 'ENOENT') throw e;
-        }
+    const recorded = recordedSessions(dir);
+    const planned = planRows(loaded, recorded);
+    changed = false;
+    for (const projects of stages) {
+      for (const [name, batch] of projects) {
+        const rows = batch.filter(s => planned.has(s.id))
+          .map(s => csvRow(s.id, s.project, planned.get(s.id)));
+        if (!rows.length) continue;
+        const file = path.join(dir, name);
+        let inserted = 0;
+        updateLedger(file, existing => {
+          const have = recordedSessions(dir, file, existing);
+          // Another importer or the live hook can claim a reply while we calculate outside the lock.
+          changed = loaded.some(s => alreadyRecorded(have, s.id) !== alreadyRecorded(recorded, s.id));
+          if (changed) return null;
+          const merged = mergeRows(existing, rows, have);
+          inserted = merged.added;
+          return inserted ? merged.text : null;
+        });
+        if (changed) break;
+        added += inserted;
+        for (const row of rows) recorded.add(sessionOf(row));
       }
-      const rows = [];
-      for (const session of batch) {
-        if (alreadyRecorded(have, session.id)) continue;
-        const dropped = droppedReplies(session, have);
-        let row;
-        if (!dropped.size) row = sessionRow(session, dropped);
-        else {
-          const prior = prepared.get(session);
-          if (!prior || prior.dropped.size !== dropped.size || [...dropped].some(id => !prior.dropped.has(id))) {
-            pending.push({ session, dropped });
-            continue;
-          }
-          row = prior.row;
-        }
-        if (row) rows.push(row);
-      }
-      if (pending.length || !rows.length) return null;
-      const merged = mergeRows(existing, rows, have);
-      inserted = merged.added;
-      return merged.text;
-    });
-    // Read fork snapshots outside the writer lock, then recheck ownership against the live ledger.
-    for (const { session, dropped } of pending) prepared.set(session, { dropped, row: sessionRow(session, dropped) });
-  } while (pending.length);
-  return inserted;
+      if (changed) break;
+    }
+  } while (changed);
+  return { sessions: loaded.length, added };
 }
 
 if (require.main === module) {
