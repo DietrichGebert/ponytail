@@ -108,6 +108,16 @@ test('first save follows relative links to a missing configuration file', {
   assert.deepEqual(JSON.parse(fs.readFileSync(target, 'utf8')), { defaultMode: 'lite' });
 });
 
+test('a symlink ending in a separator cannot publish a regular file', {
+  skip: process.platform === 'win32',
+}, (t) => {
+  const { root, file } = fixture(t);
+  fs.symlinkSync('../missing.json/', file);
+  assert.throws(() => writeDefaultMode('lite'), { code: 'ENOENT' });
+  assert.equal(fs.readlinkSync(file), '../missing.json/');
+  assert.equal(fs.existsSync(path.join(root, 'missing.json')), false);
+});
+
 test('a cleanup error does not change the result of a committed or failed save', (t) => {
   const { file } = fixture(t);
   t.mock.method(fs, 'rmdirSync', () => { throw Object.assign(new Error('busy stage'), { code: 'EBUSY' }); });

@@ -145,7 +145,7 @@ function configWriteTarget(file) {
   let link;
   try { link = fs.readlinkSync(file); }
   catch (error) {
-    if (error.code !== 'ENOENT') throw error;
+    if (error.code !== 'ENOENT' || file.endsWith(path.sep) || file.endsWith('/')) throw error;
     return path.join(fs.realpathSync.native(path.dirname(file)), path.basename(file));
   }
   // Keep ".." for the OS to resolve after any symlink in the containing path.
@@ -176,7 +176,8 @@ function stageExistingConfig(source, staged, prior) {
     });
   } else {
     // cp -p preserves POSIX ACLs. Some systems silently skip an owner or group they cannot set.
-    execFileSync('/bin/cp', ['-p', source, staged], { stdio: 'pipe' });
+    const cp = fs.existsSync('/bin/cp') ? '/bin/cp' : 'cp';
+    execFileSync(cp, ['-p', source, staged], { stdio: 'pipe' });
     const copy = fs.statSync(staged);
     if (copy.uid !== prior.uid || copy.gid !== prior.gid || copy.mode !== prior.mode) {
       throw new Error('Cannot preserve config file ownership or permissions');
