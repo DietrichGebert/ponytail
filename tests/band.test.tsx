@@ -28,6 +28,8 @@ import {
   totalTokens,
   csvRow,
   CSV_HEADER,
+  DEF_PATHS,
+  GREP_DEFS,
   webhookRequest,
 } from '../hooks/band/metrics'
 
@@ -41,6 +43,10 @@ test('definition and caller searches skip binary files', async ($, on) => {
   on('session.usage', () => ({ value: { startedAt: 0, cost: { usd: 0 } } }) as never)
   const searches: string[][] = []
   on('process.run', ($, e) => {
+    if (e.argv.includes(GREP_DEFS)) {
+      expect(e.init?.env?.GIT_LITERAL_PATHSPECS).toBe('0')
+      expect(e.init?.env?.GIT_ICASE_PATHSPECS).toBe('0')
+    }
     if (e.argv[0] === 'git' && e.argv[1] === 'grep') searches.push(e.argv)
     return { value: { exitCode: 1, stdout: '', stderr: '' } } as never
   })
@@ -54,6 +60,7 @@ test('definition and caller searches skip binary files', async ($, on) => {
   await $.tool.call({ tool: 'Edit', file_path: '/repo/shop/cart.py', old_string: 'def total(items):\n    return sum(items)\n', new_string: '', replace_all: false } as never)
   await $.turn.complete({ answer: '', durationMs: 1000 } as never)
   expect(searches.map(argv => argv.includes('-I'))).toEqual([true, true])
+  expect(searches[0]).toEqual(['git', 'grep', '-I', '--untracked', '-nE', GREP_DEFS, '--', ...DEF_PATHS])
 })
 
 describe('board', () => {

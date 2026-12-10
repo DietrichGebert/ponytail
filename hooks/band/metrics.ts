@@ -1,39 +1,25 @@
 // Pure helpers for the band: no `$`, so the tests call them directly.
 
+import { definitionRules } from './definition-search.mjs'
 import { duration, elapsed, fmtTokens, parseCsv } from './board'
 import type { Band, Tokens } from './types'
 
+export { DEF_PATH_ENV, DEF_PATHS, GREP_DEFS } from './definition-search.mjs'
 export { duration, elapsed, fmtTokens }
 
 // Same skip rules as ponytail-map.js: tests, vendored and generated code are not "reuse".
 const SKIP_DIR = /(^|\/)(node_modules|\.git|dist|build|out|vendor|venv|\.venv|__pycache__|coverage|\.next|target|migrations|fixtures|tests?|__tests__|spec)(\/|$)/
 const SKIP_FILE = /(^|\/)(test_[^/]*|[^/]*(_test|\.test|\.spec|\.gen|\.min|\.d)\.[a-z]+)$/
 
-// Top-level definitions per language, close to ponytail-map.js, plus plain JS functions.
-// shortcut: regex, not a parser; nested and dynamic definitions are missed. Use tree-sitter if it matters.
-const DEFS: [RegExp, RegExp[]][] = [
-  [/\.py$/, [/^(?:async\s+)?def\s+([A-Za-z]\w*)/gm, /^class\s+([A-Za-z]\w*)/gm]],
-  [/\.[cm]?[jt]sx?$/, [
-    /^export\s+(?:default\s+)?(?:async\s+)?(?:function\*?|class|const|let|var)\s+([A-Za-z_$][\w$]*)/gm,
-    /^(?:async\s+)?function\*?\s+([A-Za-z_$][\w$]*)/gm,
-  ]],
-  [/\.go$/, [/^func\s+(?:\([^)]*\)\s*)?([A-Za-z]\w*)/gm]],
-  [/\.rs$/, [/^(?:pub\s+)?(?:async\s+)?fn\s+(\w+)/gm]],
-  [/\.rb$/, [/^\s*def\s+(?:self\.)?([A-Za-z]\w*[?!]?)/gm]],
-]
-
-// Lines worth a closer look; the per-language regexes above decide.
-export const GREP_DEFS = '^[[:space:]]*(export|async|def|class|function|func|pub|fn)[[:space:]]'
-
 // Names too generic to say anything about reuse.
 const GENERIC = new Set(['main', 'init', 'run', 'get', 'set', 'test', 'setup', 'open', 'close', 'read', 'write', 'start', 'stop', 'load', 'save', 'update', 'create', 'delete', 'handle', 'render', 'index', 'new', 'call', 'apply'])
 
-export const isCode = (file: string) => DEFS.some(([ext]) => ext.test(file))
+export const isCode = (file: string) => definitionRules(file) !== undefined
 
 export const isSource = (file: string) => isCode(file) && !SKIP_DIR.test(file) && !SKIP_FILE.test(file)
 
 export function defsIn(file: string, text: string): string[] {
-  const rules = DEFS.find(([ext]) => ext.test(file))?.[1] ?? []
+  const rules = definitionRules(file) ?? []
   const names = new Set<string>()
   for (const re of rules) for (const m of text.matchAll(re)) if (m[1]) names.add(m[1])
   return [...names]
