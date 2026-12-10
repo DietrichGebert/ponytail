@@ -174,6 +174,29 @@ test('a time-only live update preserves coverage when a fork later adds more too
   assert.deepEqual(rows().map(r => r.agent_minutes), ['5.2', '0.2', '1.2']);
 });
 
+test('a resumed main turn preserves the earlier agent receipt for a later fork', t => {
+  const { write, rows, dir } = fixture(t);
+  const started = [prompt('00:06', 'Worker'), priced('01:40', 'agent-reply', 11)];
+  const source = write('aaaa', parent);
+  write('aaaa/subagents/agent-worker', started);
+  run();
+  const first = rows()[0];
+  const resumed = [...parent, prompt('06:00', 'Resume'), priced('07:00', 'main-resume', 11)];
+  write('aaaa', resumed);
+  const live = [first.key, first.started, 'shop', 'Resumed A', first.cost_usd, 2, '2.7',
+    +first.tokens_total + 11, first.tokens_output, '', '', '', '', '', 'full', first.model, ''].join(',');
+  require('node:child_process').execFileSync(process.execPath, [require.resolve('../hooks/band/ledger')], { input: JSON.stringify({
+    file: path.join(dir, 'shop.csv'), header: CSV_HEADER, row: live, key: first.key,
+    legacyKey: first.key, restoredKey: first.key, transcript: source,
+  }) });
+  fs.unlinkSync(source);
+  write('bbbb', [...resumed, prompt('08:00', 'Fork'), priced('08:10', 'fork', 11)]);
+  write('bbbb/subagents/agent-worker', [...started,
+    { type: 'user', timestamp: at('05:06'), message: { content: [{ type: 'tool_result' }] } }]);
+  run();
+  assert.deepEqual(rows().map(r => r.agent_minutes), ['2.7', '3.6']);
+});
+
 test('parent and fork keep three replies, two turns and their own work', t => {
   const { write, rows, csv } = fixture(t);
   write('aaaa-parent', parent);

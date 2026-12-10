@@ -775,8 +775,8 @@ function saveReceipt(dir, stats, previous, cursors) {
 }
 
 function rowUsage(raw) {
-  const fields = /^(?:(?:"(?:[^"]|"")*"|[^",]*),){6}(\d+(?:\.\d+)?),(\d+),(\d+),/.exec(raw);
-  return fields && { minutes: Number(fields[1]), tokens: Number(fields[2]), output: Number(fields[3]) };
+  const fields = /^(?:(?:"(?:[^"]|"")*"|[^",]*),){5}(\d+),(\d+(?:\.\d+)?),(\d+),(\d+),/.exec(raw);
+  return fields && { turns: Number(fields[1]), minutes: Number(fields[2]), tokens: Number(fields[3]), output: Number(fields[4]) };
 }
 
 function readReceipt(raw, dir, session) {
@@ -856,15 +856,20 @@ function readReceipt(raw, dir, session) {
 
 // Live writes extend a resumed task's receipt while its transcript is still available.
 // The new file records only the increment, so earlier reply histories are not copied on every turn.
-function liveReceipt({ file, row, transcript, agentId }, priorRow) {
+function liveReceipt({ file, row, transcript, agentId, turnDurationMs }, priorRow) {
   if (path.basename(transcript) !== sessionOf(row) + '.jsonl') return;
   const dir = path.dirname(file);
   const target = rowUsage(row);
   const prior = readReceipt(priorRow, dir);
   if (!target || !prior || target.tokens < prior.tokens) return;
   const previous = rowUsage(priorRow);
-  const addedMs = (target.minutes - previous.minutes) * 60000;
-  const checkTime = addedMs > 0 && (agentId || target.tokens === prior.tokens);
+  const addedMs = Math.round((target.minutes - previous.minutes) * 60000);
+  const checkTime = prior.timeMatches && (addedMs > 0 || (agentId && turnDurationMs > 0));
+  const mainTurns = target.turns - previous.turns;
+  const billed = new Map(prior.items.map(i => [typeof i === 'string' ? i : i[0], i]));
+  // Each snapshot rounds to 0.1 minute. Their difference can be off by less than six seconds.
+  const fits = duration => duration > 0 && Math.abs(duration - addedMs) < 6000;
+  let mainMs = 0;
   if (target.tokens === prior.tokens && !checkTime) return;
 
   const agentTurns = [], mainIds = new Set();
@@ -876,7 +881,14 @@ function liveReceipt({ file, row, transcript, agentId }, priorRow) {
     if (checkTime) {
       if (name === 'main') {
         for (const id of messages.keys()) mainIds.add(id);
-      } else if (!agentId || name === `agent-${agentId}.jsonl`) {
+        if (mainTurns > 0) {
+          if (!agentId && mainTurns === 1 && Number.isFinite(turnDurationMs)) mainMs = turnDurationMs;
+          else {
+            const info = sessionInfo(records, promptRule(records), billed);
+            if (info?.turns === mainTurns) mainMs = info.agentMs;
+          }
+        }
+      } else if (!fits(mainMs) && (!agentId || name === `agent-${agentId}.jsonl`)) {
         collectAgentTurns(agentTurns, source.previous ? readRecords(filename) : records, mainIds);
       }
     }
@@ -892,7 +904,6 @@ function liveReceipt({ file, row, transcript, agentId }, priorRow) {
   } catch (e) {
     if (e.code !== 'ENOENT') throw e;
   }
-  const billed = new Map(prior.items.map(i => [typeof i === 'string' ? i : i[0], i]));
   const added = [], updates = [];
   let tokens = prior.tokens, output = prior.output;
   for (const [id, message] of messages) {
@@ -912,14 +923,13 @@ function liveReceipt({ file, row, transcript, agentId }, priorRow) {
   }
   if (tokens === target.tokens && output === target.output) {
     const stats = { own: savedCost(row), items: added };
-    if (prior.timeMatches && agentTurns.length) {
+    if (fits(mainMs)) stats.agentMs = target.minutes * 60000;
+    if (agentTurns.length) {
       const booked = new Map([...billed.keys()].map(id => [id, prior.agentWork.get(id) || null]));
       const { earned, history } = unpaidAgentTime(agentTurns, booked, prior.agentTraces);
       let measured = 0;
       for (const ranges of earned.values()) measured += rangeMs(ranges);
-      // The ledger rounds each snapshot to tenths of a minute. Extend only when the
-      // measured work accounts for the live increase within that rounding precision.
-      if (measured > 0 && Math.abs(measured - addedMs) < 6000) {
+      if (measured > 0 && fits(mainMs + measured)) {
         stats.agentMs = target.minutes * 60000;
         stats.agentWork = earned;
         stats.agentTraces = new Set();
@@ -930,7 +940,7 @@ function liveReceipt({ file, row, transcript, agentId }, priorRow) {
         }
       }
     }
-    if (!added.length && !stats.agentWork?.size) return;
+    if (!added.length && stats.agentMs === undefined) return;
     return saveReceipt(dir, stats, importUsageRef(priorRow), cursors);
   }
 }
