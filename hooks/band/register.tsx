@@ -22,6 +22,7 @@ import {
   isCode,
   isSource,
   isTestCommand,
+  legacyTaskKey,
   mainModel,
   markdown,
   metricsSvg,
@@ -173,9 +174,10 @@ async function record($: EngineInterface, b: Band, options: Options) {
     const file = ledgerFile(dir, b.project)
     // The engine's fs has no exclusive create. The shared Node writer takes the same
     // lock as the other band adapters and replaces the ledger atomically.
-    const stdin = JSON.stringify({ file, header: CSV_HEADER, key: row.key, row: csvRow(row) })
+    const stdin = JSON.stringify({ file, header: CSV_HEADER, key: row.key, legacyKey: legacyTaskKey(row.key), restoredKey: b.ledgerKey ?? null, row: csvRow(row) })
     const written = await $.process.run(['node', ledgerWriter], { stdin })
     if (written.exitCode !== 0) throw new Error(written.stderr || 'ledger writer failed')
+    if (b.ledgerKey !== row.key) await update($, band, current => current.session === b.session ? { ...current, ledgerKey: row.key } : current)
     // The board is a plain file a refresh rereads, so it is rebuilt with every row.
     try {
       await writeBoard($, dir)
@@ -223,8 +225,19 @@ async function openBoard($: EngineInterface) {
   await $.process.run(windows ? ['cmd', '/c', 'start', '', file] : [mac ? 'open' : 'xdg-open', file])
 }
 
+async function taskToResume($: EngineInterface, file: string, key: string, claimLegacy: boolean) {
+  const legacyKey = legacyTaskKey(key)
+  const csv = await $.fs.read(file).catch(() => undefined)
+  // Ordinary reads stay in the engine. Only a possible legacy match needs a locked lookup.
+  if (csv !== undefined && (!claimLegacy || key === legacyKey || !csv.includes(legacyKey.replace(/"/g, '""')))) return csv
+  if (csv === undefined && !(await $.fs.exists(file))) return ''
+  const stdin = JSON.stringify({ read: true, file, key, legacyKey, claimLegacy })
+  const found = await $.process.run(['node', ledgerWriter], { stdin })
+  return found.exitCode === 0 ? found.stdout : ''
+}
+
 // Sets the band up for a session (level, project, task row, cost baseline); returns the definitions that exist now.
-async function start($: EngineInterface): Promise<Map<string, string>> {
+async function start($: EngineInterface, options: Options): Promise<Map<string, string>> {
   const grep = await $.process.run(
     ['git', 'grep', '-I', '--untracked', '-nE', GREP_DEFS, '--', ...DEF_PATHS],
     { env: DEF_PATH_ENV },
@@ -236,9 +249,10 @@ async function start($: EngineInterface): Promise<Map<string, string>> {
   const session = await $.session.id()
   // The cost so far is the baseline for the last turn's own cost.
   const usage = await $.session.usage().catch(() => undefined)
-  const csv = usage ? await $.fs.read(ledgerFile(await ledgerDir($), project)).catch(() => '') : ''
+  const file = ledgerFile(await ledgerDir($), project)
   const key = usage ? taskKey(session, usage.startedAt) : ''
-  await update($, band, b => resume({ ...EMPTY, ...b, level, details, project, session, cost: usage?.cost?.usd ?? b.cost }, csv, key))
+  const csv = usage ? await taskToResume($, file, key, options.ledger !== false).catch(() => '') : ''
+  await update($, band, b => resume({ ...EMPTY, ...b, ledgerKey: undefined, level, details, project, session, cost: usage?.cost?.usd ?? b.cost }, csv, key))
   return grep?.exitCode === 0 ? parseDefs(grep.stdout) : new Map()
 }
 
@@ -247,7 +261,7 @@ export const register: Register = (on, options) => {
   let known = new Map<string, string>()
 
   on('session.start', async ($, e, next) => {
-    known = await start($)
+    known = await start($, options)
     return next(e)
   }).catch(($, e, next) => next(e))
 
@@ -260,7 +274,7 @@ export const register: Register = (on, options) => {
   on('command.run', { command: ['clear', 'resume', 'branch'] }, async ($, e, next) => {
     const session = await $.session.id()
     const result = await next(e)
-    if ((await $.session.id()) !== session) known = await start($).catch(() => known)
+    if ((await $.session.id()) !== session) known = await start($, options).catch(() => known)
     return result
   }).catch(($, e, next) => next(e))
 
@@ -375,7 +389,7 @@ export const register: Register = (on, options) => {
         openCallers: open,
       }
     })
-    await record($, b, options).catch(() => $.ui.status('ponytail band: could not write the task ledger'))
+    await record($, b, options).catch(() => $.ui.status('ponytail band: could not write the task ledger. Reopen the session to retry.'))
 
     return next(e)
   }).catch(($, e, next) => next(e))

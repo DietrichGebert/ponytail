@@ -192,20 +192,29 @@ export type Snapshot = {
 }
 
 // A task's row in the ledger: the session and when it started (a /clear starts a new one).
-export const taskKey = (session: string, startedAt: number) => `${session.slice(0, 8)}-${startedAt}`
+export const taskKey = (session: string, startedAt: number) => `${session}-${startedAt}`
+
+export const legacyTaskKey = (key: string) => {
+  const at = key.lastIndexOf('-')
+  return at < 0 ? key : key.slice(0, Math.min(at, 8)) + key.slice(at)
+}
 
 // A band that starts again mid-session (a reload, an update, a second copy) picks up the session's
 // row, so what only the band counts (tokens, agent time, the name) goes on instead of starting at zero.
 // shortcut: the ledger keeps only the token total and output, so a resumed band books the rest as input.
 export function resume(b: Band, csv: string, key: string): Band {
   const [head, ...rows] = parseCsv(csv)
-  const row = head ? rows.find(r => r[head.indexOf('key')] === key) : undefined
-  if (!head || !row) return b
+  if (!head) return b
+  const keyColumn = head.indexOf('key')
+  const legacy = legacyTaskKey(key)
+  const row = rows.find(r => r[keyColumn] === key) ?? rows.find(r => r[keyColumn] === legacy)
+  if (!row) return b
   const at = (col: string) => row[head.indexOf(col)] ?? ''
   const total = Number(at('tokens_total')) || 0
   const output = Number(at('tokens_output')) || 0
   return {
     ...b,
+    ledgerKey: row[keyColumn],
     name: b.name || at('name'),
     busyMs: Math.max(b.busyMs, (Number(at('agent_minutes')) || 0) * 60000),
     tokens: total > totalTokens(b.tokens) ? { input: total - output, output, cacheRead: 0, cacheWrite: 0 } : b.tokens,
@@ -261,7 +270,7 @@ export const CSV_HEADER = 'key,started,project,name,cost_usd,turns,agent_minutes
 
 const csvField = (v: string | number | null) => {
   const s = v === null ? '' : String(v)
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
 }
 
 export const csvRow = (s: Snapshot) =>
@@ -287,5 +296,7 @@ export function webhookRequest(url: string, token: string, sendNames: boolean, r
   if (target.protocol !== 'https:' && !(target.protocol === 'http:' && local)) return { refused: 'webhook needs https' }
   const headers: Record<string, string> = { 'content-type': 'application/json' }
   if (token !== '') headers.authorization = `Bearer ${token}`
-  return { url: target.href, init: { method: 'POST', headers, body: JSON.stringify(sendNames ? row : { ...row, name: '' }) } }
+  // Existing webhook boards update tasks by their original short key.
+  const body = JSON.stringify({ ...row, key: legacyTaskKey(row.key), name: sendNames ? row.name : '' })
+  return { url: target.href, init: { method: 'POST', headers, body } }
 }
