@@ -431,9 +431,9 @@ async function ledgerTurn(engine: Engine, on: On, opts: { usd: number; tokens?: 
     written.push(basename(e.path))
     return { value: undefined }
   })
-  const status: unknown[] = []
+  const status: (string | undefined)[] = []
   on('ui.status', ($, e) => {
-    status.push(e)
+    status.push(e.text)
     return { value: undefined }
   })
   on('session.start', ($, e) => ({ cwd: e.cwd }))
@@ -442,13 +442,13 @@ async function ledgerTurn(engine: Engine, on: On, opts: { usd: number; tokens?: 
   await engine.turn.complete({ answer: '', durationMs: 1000, usage: opts.tokens === undefined ? undefined : {
     input_tokens: opts.tokens, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0,
   } } as never)
-  return { written, status: JSON.stringify(status) }
+  return { written, status }
 }
 
 test('a session that used no tokens and cost nothing writes no ledger row or board', async ($, on) => {
   const { written, status } = await ledgerTurn($, on, { usd: 0 })
   expect(written).toEqual([])
-  expect(status).not.toContain('could not write')
+  expect(status).toEqual([])
 })
 
 test('a zero-cost session with tokens still updates the ledger and board', async ($, on) => {
@@ -459,15 +459,31 @@ test('a zero-cost session with tokens still updates the ledger and board', async
 test('a failed ledger write reports the ledger error and skips the board', async ($, on) => {
   const { written, status } = await ledgerTurn($, on, { usd: 0.5, fail: 'ledger' })
   expect(written).toEqual([])
-  expect(status).toContain('could not write the task ledger')
+  expect(status).toContain('ponytail band: could not write the task ledger')
 })
 
 for (const fail of ['list', 'read', 'board'] as const) {
   test(`a board failure at ${fail} keeps the row and reports the board error`, async ($, on) => {
     const { written, status } = await ledgerTurn($, on, { usd: 0.5, fail })
     expect(written).toEqual(['shop.csv'])
-    expect(status).toContain('could not write the board')
-    expect(status).not.toContain('could not write the task ledger')
+    expect(status).toContain('ponytail band: could not write the board')
+    expect(status).not.toContain('ponytail band: could not write the task ledger')
+  })
+}
+
+for (const [scenario, opts, warning] of [
+  ['an empty session', { usd: 0 }, undefined],
+  ['a failed board write', { usd: 0.5, fail: 'board' }, 'ponytail band: could not write the board'],
+] as const) {
+  test(`the webhook receives ${scenario} and keeps its board status`, { options: { webhookUrl: 'https://board.example.test/tasks' } }, async ($, on) => {
+    let sent = 0
+    on('http.fetch', () => {
+      sent++
+      return { value: { ok: true, status: 200, headers: {}, body: '' } } as never
+    })
+    const { status } = await ledgerTurn($, on, opts)
+    expect(sent).toBe(1)
+    expect(status.at(-1)).toBe(warning)
   })
 }
 

@@ -164,7 +164,9 @@ async function record($: EngineInterface, b: Band, options: Options) {
   const row = snapshot(b, startedAt)
   // Failed health probes can run every minute without ever reaching a model.
   const hasUsage = b.spent !== 0 || totalTokens(b.tokens) !== 0
-  if (hasUsage && options.ledger !== false && b.project !== '') {
+  const saveLedger = hasUsage && options.ledger !== false && b.project !== ''
+  let boardWarning: string | undefined
+  if (saveLedger) {
     const dir = await ledgerDir($)
     const file = ledgerFile(dir, b.project)
     // The engine's fs has no exclusive create. The shared Node writer takes the same
@@ -173,9 +175,15 @@ async function record($: EngineInterface, b: Band, options: Options) {
     const written = await $.process.run(['node', ledgerWriter], { stdin })
     if (written.exitCode !== 0) throw new Error(written.stderr || 'ledger writer failed')
     // The board is a plain file a refresh rereads, so it is rebuilt with every row.
-    await writeBoard($, dir).catch(() => $.ui.status('ponytail band: could not write the board'))
+    try {
+      await writeBoard($, dir)
+    } catch {
+      boardWarning = 'ponytail band: could not write the board'
+    }
   }
   const url = typeof options.webhookUrl === 'string' ? options.webhookUrl.trim() : ''
+  // Report this turn's result before sending. A late successful webhook must not clear a newer warning.
+  if (saveLedger || url !== '') await $.ui.status(boardWarning)
   if (url !== '') {
     const token = typeof options.webhookToken === 'string' ? options.webhookToken.trim() : ''
     const request = webhookRequest(url, token, options.sendNames !== false, row)
@@ -186,7 +194,9 @@ async function record($: EngineInterface, b: Band, options: Options) {
     // Not awaited: a slow endpoint must never hold up the turn.
     void $.http
       .fetch(request.url, request.init)
-      .then(r => $.ui.status(r.ok ? undefined : `ponytail band: webhook answered ${r.status}`))
+      .then(r => {
+        if (!r.ok) return $.ui.status(`ponytail band: webhook answered ${r.status}`)
+      })
       .catch(() => $.ui.status('ponytail band: webhook unreachable'))
   }
 }
