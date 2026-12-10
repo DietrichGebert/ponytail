@@ -198,6 +198,78 @@ test('a new fork retains replies appended to its parent after the first import',
   assert.equal(csv(), imported);
 });
 
+for (const legacy of [false, true]) {
+  test(`renames and later partial snapshots preserve the billed prefix (legacy: ${legacy})`, t => {
+    const { write, rows, csv, dir } = fixture(t);
+    const a = [prompt('00:00', 'A'), reply('00:10', 'a')];
+    write('aaaa', a);
+    run();
+    if (legacy) {
+      const file = path.join(dir, 'shop.csv');
+      fs.writeFileSync(file, csv().replace(/,import_usage(?=\n)/, '').replace(/,v1\.[A-Za-z0-9_-]+(?=\n)/g, ''));
+    }
+    const original = csv().split('\n')[1];
+    const partial = reply('02:05', 'c');
+    delete partial.message.usage;
+    const history = [...a, { type: 'custom-title', customTitle: 'Renamed' }, prompt('01:00', 'B'), reply('01:10', 'b'),
+      prompt('02:00', 'C'), partial, reply('02:10', 'c')];
+    write('aaaa', history);
+    write('bbbb', [...history, prompt('03:00', 'D'), reply('03:10', 'd')]);
+    run();
+    assert.equal(csv().split('\n')[1], original);
+    assert.deepEqual(rows().map(r => [+r.tokens_total, +r.turns]), [[1110, 1], [3330, 3]]);
+  });
+}
+
+test('a fuller saved reply counts only its extra usage, once, even after the original is removed', t => {
+  const { write, rows, csv } = fixture(t);
+  const a = [prompt('00:00', 'A'), reply('00:10', 'a')];
+  const file = write('aaaa', a);
+  run();
+  const original = csv();
+  fs.unlinkSync(file);
+  const b = [a[0], reply('00:10', 'a', 210), prompt('01:00', 'B'), reply('01:10', 'b')];
+  write('bbbb', b);
+  run();
+  assert.ok(csv().startsWith(original));
+  assert.deepEqual(rows().map(r => [+r.tokens_total, +r.tokens_output, +r.turns]), [[1110, 110, 1], [1210, 210, 1]]);
+  write('cccc', [...b, prompt('02:00', 'C'), reply('02:10', 'c')]);
+  run();
+  assert.deepEqual(rows().map(r => [+r.tokens_total, +r.tokens_output, +r.turns]), [[1110, 110, 1], [1210, 210, 1], [1110, 110, 1]]);
+});
+
+for (const incremental of [false, true]) {
+  test(`one updated reply keeps the same tokens, turns and price (incremental: ${incremental})`, t => {
+    const { write, rows } = fixture(t);
+    const a = [prompt('00:00', 'A'), reply('00:10', 'a', 100000)];
+    write('aaaa', a);
+    if (incremental) run();
+    write('bbbb', [a[0], reply('00:10', 'a', 200000), prompt('01:00', 'B'), reply('01:10', 'b', 100000)]);
+    run();
+    const total = col => rows().reduce((sum, r) => sum + Number(r[col]), 0);
+    assert.deepEqual([total('tokens_total'), total('tokens_output'), total('turns')], [302000, 300000, 2]);
+    assert.equal(total('cost_usd'), 6); // Each row rounds its own $0.004 input charge to cents.
+  });
+}
+
+test('one saved session in two project ledgers does not keep retrying the same write', t => {
+  const { write, rows, dir } = fixture(t);
+  write('prior', parent, 'aa');
+  write('new', child, 'zz');
+  fs.mkdirSync(dir, { recursive: true });
+  for (const project of ['aa', 'zz']) {
+    fs.writeFileSync(path.join(dir, project + '.csv'), CSV_HEADER + '\nprior-1,old,' + project + ',saved,0.01\n');
+  }
+  const mkdtemp = fs.mkdtempSync;
+  let attempts = 0;
+  t.mock.method(fs, 'mkdtempSync', (...args) => {
+    assert.ok(++attempts < 4, 'unchanged ledger retried');
+    return mkdtemp(...args);
+  });
+  assert.deepEqual(run(), { sessions: 2, added: 1 });
+  assert.equal(rows('zz').length, 2);
+});
+
 test('a later charge can cover new work when an existing row paid its full price', t => {
   const { write, rows, csv } = fixture(t);
   const a = [prompt('00:00', 'A, "quoted"'), priced('00:10', 'x', 250000)];

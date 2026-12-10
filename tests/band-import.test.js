@@ -209,7 +209,9 @@ try {
   assert.deepEqual(run(), { sessions: 3, added: 1 }, 'a single legacy transcript is imported');
   const all = fs.readFileSync(ledger, 'utf8');
   assert.ok(all.startsWith(both));
-  assert.equal(all.slice(both.length).trimEnd(), csvRow(legacyId, 'shop', sessionStats(legacy)));
+  const imported = all.slice(both.length).trimEnd();
+  assert.equal(imported.slice(0, imported.lastIndexOf(',')), csvRow(legacyId, 'shop', sessionStats(legacy)));
+  assert.match(imported.slice(imported.lastIndexOf(',') + 1), /^v1\.[A-Za-z0-9_-]+$/);
   fs.writeFileSync(path.join(worktree, legacyFile), jsonl(separateReplies(legacy, legacyId).map(r => ({ ...r, cwd: treeCwd }))));
   assert.deepEqual(run(), { sessions: 3, added: 0 }, 'adding a worktree copy does not duplicate the legacy session');
   assert.equal(fs.readFileSync(ledger, 'utf8'), all);
