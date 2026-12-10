@@ -60,22 +60,22 @@ const early = sessionStats([records[1], { type: 'cost-state', sessionId: 'abcd12
 assert.ok(Math.abs(early.cost - est) < 1e-9, 'a total written before later replies is not final');
 assert.equal(sessionStats([...records, { type: 'custom-title', customTitle: 'Cart totals' }]).name, 'Cart totals', 'the sidebar name wins');
 
-// Two copies of the same reply can carry complementary billing details.
+// A copied reply counts once regardless of which transcript supplies the complete counters or billing details.
 const splitUsage = { ...u(10, 5), cache_creation_input_tokens: 100, cache_creation: { ephemeral_1h_input_tokens: 100 } };
 const searchUsage = { ...u(10, 5), cache_creation_input_tokens: 100, server_tool_use: { web_search_requests: 3 } };
-for (const [main, copy] of [[splitUsage, searchUsage], [searchUsage, splitUsage]]) {
-  const stats = sessionStats([prompt('00:00', 'Search'), reply('00:10', 'one', main)], [reply('00:10', 'one', copy)]);
-  assert.equal(stats.tokens, 115);
-  assert.equal(stats.output, 5);
-  assert.equal(stats.cost, replyCost('claude-opus-5-5', { ...splitUsage, server_tool_use: searchUsage.server_tool_use }));
-}
-
 const allWrites = { cache_creation_input_tokens: 10000 };
 const partialWrites = { ...allWrites, cache_creation: { ephemeral_5m_input_tokens: 1000 } };
-for (const [main, copy] of [[partialWrites, allWrites], [allWrites, partialWrites]]) {
-  const stats = sessionStats([prompt('00:00', 'Cache'), reply('00:10', 'one', main)], [reply('00:10', 'one', copy)]);
-  assert.equal(stats.tokens, 10000);
-  assert.equal(stats.cost, 0.05, 'an incomplete cache split uses the aggregate write count');
+const lateOutput = { cache_creation: { ephemeral_5m_input_tokens: 10000 }, output_tokens: 100 };
+for (const [a, b, tokens, output, cost] of [
+  [splitUsage, searchUsage, 115, 5, replyCost('claude-opus-5-5', { ...splitUsage, server_tool_use: searchUsage.server_tool_use })],
+  [allWrites, partialWrites, 10000, 0, 0.05],
+  [{ ...allWrites, output_tokens: 1 }, lateOutput, 10100, 100, 0.052],
+  [u(12, 1), u(10, 3), 13, 3, replyCost('claude-opus-5-5', u(10, 3))],
+]) {
+  for (const [main, copy] of [[a, b], [b, a]]) {
+    const stats = sessionStats([prompt('00:00', 'Cache'), reply('00:10', 'one', main)], [reply('00:10', 'one', copy)]);
+    assert.deepEqual([stats.tokens, stats.output, stats.cost], [tokens, output, cost]);
+  }
 }
 
 // A session reopened a day later with a slash command: a new turn, and the day between is not work.

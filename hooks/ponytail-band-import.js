@@ -41,17 +41,19 @@ const WEB_SEARCH = 10 / 1000;
 const IDLE_MS = 30 * 60000;
 const modelId = m => m.replace(/\[.*\]$/, '').replace(/-\d{8}$/, '');
 
-const splitTokens = cc => (cc.ephemeral_5m_input_tokens || 0) + (cc.ephemeral_1h_input_tokens || 0);
+const splitTokens = cc => (cc?.ephemeral_5m_input_tokens || 0) + (cc?.ephemeral_1h_input_tokens || 0);
+const cacheWrites = u => u.cache_creation_input_tokens || splitTokens(u.cache_creation);
 const completeSplit = (cc, writes) => cc && (cc.ephemeral_5m_input_tokens !== undefined || cc.ephemeral_1h_input_tokens !== undefined)
-  && (!writes || splitTokens(cc) === writes);
+  && splitTokens(cc) === writes;
 
 // One reply's price from its usage, or null when the price is not known.
 function replyCost(model, u) {
   let p = PRICES[modelId(model)];
   if (!p || u.speed === 'fast') return null;
   const cc = u.cache_creation;
-  const split = completeSplit(cc, u.cache_creation_input_tokens);
-  const w5 = split ? cc.ephemeral_5m_input_tokens || 0 : u.cache_creation_input_tokens || 0;
+  const writes = cacheWrites(u);
+  const split = completeSplit(cc, writes);
+  const w5 = split ? cc.ephemeral_5m_input_tokens || 0 : writes;
   const w1 = split ? cc.ephemeral_1h_input_tokens || 0 : 0;
   const input = u.input_tokens || 0;
   const read = u.cache_read_input_tokens || 0;
@@ -113,11 +115,14 @@ function readRecords(file, source) {
 }
 
 const reply = r => r.type === 'assistant' && r.message && r.message.model && r.message.model !== '<synthetic>';
-const tokenCount = u => (u.input_tokens || 0) + (u.output_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
+const tokenCount = u => (u.input_tokens || 0) + (u.output_tokens || 0) + (u.cache_read_input_tokens || 0) + cacheWrites(u);
 
 // Keep one token snapshot per reply. Billing details can appear in either copy independently.
 function combineUsage(a, b) {
-  const [best, other] = tokenCount(b) > tokenCount(a) ? [b, a] : [a, b];
+  // A tie on total tokens prefers the more advanced output counter, then the cache counters.
+  const newer = tokenCount(b) - tokenCount(a) || (b.output_tokens || 0) - (a.output_tokens || 0)
+    || cacheWrites(b) - cacheWrites(a) || (b.cache_read_input_tokens || 0) - (a.cache_read_input_tokens || 0);
+  const [best, other] = newer > 0 ? [b, a] : [a, b];
   const usage = { ...best };
   if (other.speed === 'fast') usage.speed = 'fast';
   if ((other.server_tool_use?.web_search_requests || 0) > (usage.server_tool_use?.web_search_requests || 0)) {
@@ -125,9 +130,9 @@ function combineUsage(a, b) {
   }
   if (a.cache_creation || b.cache_creation) {
     // A partial breakdown must not hide writes that are present in the aggregate.
-    const splits = [a.cache_creation, b.cache_creation].filter(cc => completeSplit(cc, usage.cache_creation_input_tokens));
-    usage.cache_creation = splits.sort((x, y) => splitTokens(y) - splitTokens(x)
-      || (y.ephemeral_1h_input_tokens || 0) - (x.ephemeral_1h_input_tokens || 0))[0];
+    const writes = cacheWrites(best);
+    const splits = [a.cache_creation, b.cache_creation].filter(cc => completeSplit(cc, writes));
+    usage.cache_creation = splits.sort((x, y) => (y.ephemeral_1h_input_tokens || 0) - (x.ephemeral_1h_input_tokens || 0))[0];
   }
   return usage;
 }
