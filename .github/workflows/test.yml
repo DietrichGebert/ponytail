@@ -38,3 +38,13 @@ jobs:
       - name: Run benchmark selftest
         run: python3 benchmarks/agentic/run.py --selftest
 
+  windows-hooks:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - run: node --test tests/hooks-windows.test.js
+      - run: node --test tests/config-atomic-write.test.js
+
