@@ -81,7 +81,8 @@ export function tasksFrom(text: string): Task[] {
     const date = started.slice(0, 10)
     const midnight = new Date(date + 'T00:00:00Z')
     if (!Number.isFinite(midnight.getTime()) || midnight.toISOString().slice(0, 10) !== date) return []
-    if (!at(row, 'key').trim() || ![cost ?? 0, turns, agentMinutes, tokens, reuse ?? 0].every(Number.isFinite)) return []
+    if (!at(row, 'key').trim() || ![cost ?? 0, turns, agentMinutes, tokens, reuse ?? 0].every(n => Number.isFinite(n) && n >= 0)) return []
+    if (!Number.isSafeInteger(turns) || !Number.isSafeInteger(tokens) || (reuse !== null && reuse > 100)) return []
     return [{ started, project: at(row, 'project'), name: at(row, 'name'), cost, turns, agentMinutes, tokens, reuse,
       tests: at(row, 'tests'), level: at(row, 'level'), model: at(row, 'model') }]
   })
