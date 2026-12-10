@@ -2,7 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { createHash } = require('crypto');
-const { getClaudeDir, getQoderDir } = require('./ponytail-config');
+const { getClaudeDir, getQoderDir, readModeFlag, writeModeFlag } = require('./ponytail-config');
 
 const STATE_FILE = '.ponytail-active';
 
@@ -59,9 +59,7 @@ const projectStatePath = projectDir
 // The shared flag is still written, for the statusline and project-less hosts.
 function setMode(mode) {
   for (const file of [projectStatePath, statePath]) {
-    if (!file) continue;
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, mode);
+    if (file) writeModeFlag(file, mode);
   }
 }
 
@@ -72,12 +70,9 @@ function clearMode() {
 }
 
 // Live mode written by activate/mode-tracker. Absent flag = ponytail off.
+// Anything but a known mode counts as absent: callers echo it into the model's context.
 function readMode() {
-  try {
-    return fs.readFileSync(projectStatePath || statePath, 'utf8').trim() || null;
-  } catch (e) {
-    return null;
-  }
+  return readModeFlag(projectStatePath || statePath);
 }
 
 // Cursor's always-on project rule (.cursor/rules/ponytail.mdc) already puts the
