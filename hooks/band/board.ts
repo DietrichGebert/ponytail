@@ -21,7 +21,7 @@ export type Task = {
   started: string
   project: string
   name: string
-  cost: number
+  cost: number | null
   turns: number
   agentMinutes: number
   tokens: number
@@ -66,24 +66,22 @@ export function parseCsv(text: string): string[][] {
 
 export function tasksFrom(text: string): Task[] {
   const [head, ...rows] = parseCsv(text)
-  if (!head?.includes('key')) return []
+  if (!head?.includes('key') || !head.includes('cost_usd')) return []
   const at = (row: string[], col: string) => row[head.indexOf(col)] ?? ''
-  // Empty or malformed numbers are NaN, so a broken row is dropped instead of counting as zero.
-  const num = (row: string[], col: string) => (at(row, col) === '' ? NaN : Number(at(row, col)))
-  const tasks = rows.map(row => ({
-    started: at(row, 'started'),
-    project: at(row, 'project'),
-    name: at(row, 'name'),
-    cost: num(row, 'cost_usd'),
-    turns: num(row, 'turns'),
-    agentMinutes: num(row, 'agent_minutes'),
-    tokens: num(row, 'tokens_total'),
-    reuse: at(row, 'reuse_pct') === '' ? null : num(row, 'reuse_pct'),
-    tests: at(row, 'tests'),
-    level: at(row, 'level'),
-    model: at(row, 'model'),
-  }))
-  return tasks.filter(t => [t.cost, t.turns, t.agentMinutes, t.tokens, t.reuse ?? 0].every(Number.isFinite))
+  const num = (row: string[], col: string) => {
+    const value = at(row, col).trim()
+    return value ? Number(value) : NaN
+  }
+  return rows.flatMap(row => {
+    // The importer leaves the cost cell empty when pricing is unavailable.
+    const cost = row[head.indexOf('cost_usd')] === '' ? null : num(row, 'cost_usd')
+    const turns = num(row, 'turns'), agentMinutes = num(row, 'agent_minutes'), tokens = num(row, 'tokens_total')
+    const reuse = at(row, 'reuse_pct') === '' ? null : num(row, 'reuse_pct')
+    const started = at(row, 'started')
+    if (!at(row, 'key').trim() || !started.trim() || ![cost ?? 0, turns, agentMinutes, tokens, reuse ?? 0].every(Number.isFinite)) return []
+    return [{ started, project: at(row, 'project'), name: at(row, 'name'), cost, turns, agentMinutes, tokens, reuse,
+      tests: at(row, 'tests'), level: at(row, 'level'), model: at(row, 'model') }]
+  })
 }
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
@@ -205,16 +203,20 @@ const APP = `(function () {
   function dur(min) { return min < 60 ? min + 'm' : Math.floor(min / 60) + 'h ' + (min % 60) + 'm' }
   function time(ms) { var s = Math.round(ms / 1000); return s < 60 ? s + 's' : s < 3600 ? Math.floor(s / 60) + 'm ' + (s % 60) + 's' : dur(Math.round(s / 60)) }
   function tok(n) { return n < 1000 ? String(Math.round(n)) : n < 1e6 ? +(n / 1e3).toFixed(1) + 'k' : +(n / 1e6).toFixed(1) + 'M' }
-  function money(n) { return '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }
+  function money(n) { return n === null ? 'Unknown' : '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }
   function plural(n, word) { return n + ' ' + word + (n === 1 ? '' : 's') }
   function add(a, b) { return a + b }
   var METRICS = {
     sessions: { label: 'Sessions', pick: function () { return 1 }, fmt: String },
     time: { label: 'Agent time', pick: function (t) { return t.agentMinutes * 60000 }, fmt: time },
-    cost: { label: 'Cost', pick: function (t) { return t.cost }, fmt: money },
+    cost: { label: 'Known cost', pick: function (t) { return t.cost ?? 0 }, fmt: money },
     tokens: { label: 'Tokens', pick: function (t) { return t.tokens }, fmt: tok }
   }
   function total(list, pick) { return list.map(pick).reduce(add, 0) }
+  function priced(t) { return t.cost !== null }
+  function metricTotal(list, metric) {
+    return metric === METRICS.cost && list.length && !list.some(priced) ? null : total(list, metric.pick)
+  }
   function latest(name) { return tasks.filter(function (t) { return t.project === name }).reduce(function (m, t) { return t.started > m ? t.started : m }, '') }
   var names = Array.from(new Set(tasks.map(function (t) { return t.project }))).sort(function (a, b) { return latest(b).localeCompare(latest(a)) })
   function colorOf(name) { return PALETTE[names.indexOf(name) % PALETTE.length] }
@@ -289,10 +291,10 @@ const APP = `(function () {
     var list = scope(), n = span(), keys = days(n), wrap = byId('kpis'); wrap.textContent = ''
     var cur = inDays(list, keys), prev = state.period ? inDays(list, days(2 * n).slice(0, n)) : []
     KPI.forEach(function (k, i) {
-      var M = METRICS[k[0]], v = total(cur, M.pick), p = total(prev, M.pick)
+      var M = METRICS[k[0]], v = metricTotal(cur, M), p = metricTotal(prev, M)
       var card = h('div', 'card kpi'), value = h('div', 'kpi-value num', M.fmt(v)); card.style.setProperty('--k', k[2])
-      if (p > 0) { var pct = Math.round((v - p) / p * 100); value.append(h('span', 'delta ' + (pct >= 0 ? 'up' : 'down'), (pct >= 0 ? '↑' : '↓') + Math.abs(pct) + '%')) }
-      var note = !state.period ? 'all time' : p > 0 ? 'vs previous ' + n + ' days' : 'last ' + n + ' days'
+      if (v !== null && p > 0) { var pct = Math.round((v - p) / p * 100); value.append(h('span', 'delta ' + (pct >= 0 ? 'up' : 'down'), (pct >= 0 ? '↑' : '↓') + Math.abs(pct) + '%')) }
+      var note = !state.period ? 'all time' : v !== null && p > 0 ? 'vs previous ' + n + ' days' : 'last ' + n + ' days'
       card.append(h('div', 'kpi-label', M.label), value, h('div', 'kpi-note', note), sparkline(perDay(list, keys, M.pick), i, k))
       wrap.append(card)
     })
@@ -307,7 +309,7 @@ const APP = `(function () {
     var projects = shown.filter(function (p) { return !state.hidden[p] })
     var cur = inDays(list, keys).filter(function (t) { return !state.hidden[t.project] })
     byId('chart-sub').textContent = M.label + (state.period ? ', last ' + n + ' days' : ', all time')
-    byId('chart-total').textContent = M.fmt(total(cur, M.pick))
+    byId('chart-total').textContent = M.fmt(metricTotal(cur, M))
     legend(shown)
     var x = function (i) { return n > 1 ? i * W / (n - 1) : W / 2 }
     svg('line', { x1: 0, x2: W, y1: base + 22, y2: base + 22, 'class': 'base' }, box)
@@ -317,7 +319,12 @@ const APP = `(function () {
     var layers = raw
     var totals = keys.map(function (_, i) { return layers.reduce(function (a, r) { return a + r[i] }, 0) })
     var max = Math.max.apply(null, totals.concat([0]))
-    if (max <= 0) { svg('text', { x: W / 2, y: (top + base) / 2, 'text-anchor': 'middle', 'class': 'empty-chart' }, box).textContent = 'No sessions in this period'; return }
+    if (max <= 0) { svg('text', { x: W / 2, y: (top + base) / 2, 'text-anchor': 'middle', 'class': 'empty-chart' }, box).textContent = cur.length ? 'No ' + M.label.toLowerCase() + ' recorded in this period' : 'No sessions in this period'; return }
+    var dayHasPrice = new Map()
+    if (M === METRICS.cost) cur.forEach(function (t) {
+      var day = t.started.slice(0, 10)
+      dayHasPrice.set(day, dayHasPrice.get(day) || priced(t))
+    })
     var y = function (v) { return base - v / max * (base - top) }, acc = keys.map(function () { return 0 }), shapes = []
     layers.forEach(function (r, li) {
       var lower = acc, upper = acc.map(function (a, i) { return a + r[i] }), c = colorOf(projects[li]); acc = upper
@@ -338,7 +345,7 @@ const APP = `(function () {
     box.onmousemove = function (e) {
       var r = box.getBoundingClientRect(), i = Math.max(0, Math.min(n - 1, Math.round((e.clientX - r.left) / r.width * (n - 1))))
       hover.setAttribute('x1', x(i)); hover.setAttribute('x2', x(i)); hover.setAttribute('visibility', 'visible')
-      tip.textContent = ''; tip.append(h('div', 'tip-date', shortDate(keys[i])), h('div', 'tip-value', M.fmt(raw.reduce(function (a, rr) { return a + rr[i] }, 0))))
+      tip.textContent = ''; tip.append(h('div', 'tip-date', shortDate(keys[i])), h('div', 'tip-value', M.fmt(dayHasPrice.get(keys[i]) === false ? null : totals[i])))
       tip.style.left = x(i) / W * r.width + 'px'; tip.style.top = y(totals[i]) / H * r.height + 'px'; tip.hidden = false
     }
     box.onmouseleave = function () { hover.setAttribute('visibility', 'hidden'); tip.hidden = true }
@@ -429,10 +436,11 @@ const APP = `(function () {
     var cur = inDays(list, days(span())), byDay = {}, best = null
     cur.forEach(function (t) { var k = t.started.slice(0, 10); byDay[k] = (byDay[k] || 0) + t.agentMinutes; if (!best || t.agentMinutes > best.agentMinutes) best = t })
     var busiest = Object.keys(byDay).sort(function (a, b) { return byDay[b] - byDay[a] })[0], facts = byId('facts'); facts.textContent = ''
+    var pricedSessions = cur.filter(priced)
     ;[['Busiest day', busiest ? shortDate(busiest) + ' · ' + time(byDay[busiest] * 60000) : '–'],
       ['Longest session', best ? time(best.agentMinutes * 60000) : '–'],
       ['Average per session', cur.length ? time(total(cur, METRICS.time.pick) / cur.length) : '–'],
-      ['Average cost per session', cur.length ? money(total(cur, METRICS.cost.pick) / cur.length) : '–']].forEach(function (f) {
+      ['Average per priced session', pricedSessions.length ? money(total(pricedSessions, METRICS.cost.pick) / pricedSessions.length) : '–']].forEach(function (f) {
       var r = h('div', 'fact'); r.append(h('span', '', f[0]), h('span', 'num', f[1])); facts.append(r)
     })
   }
@@ -443,7 +451,7 @@ const APP = `(function () {
     var projects = names.filter(function (p) { return cur.some(function (t) { return t.project === p }) })
     byId('c-scope').textContent = (state.project || plural(projects.length, 'project')) + ' · ' + (state.period ? 'last ' + n + ' days' : 'all time')
     byId('c-time').textContent = time(total(cur, METRICS.time.pick))
-    byId('c-cost').textContent = money(total(cur, METRICS.cost.pick))
+    byId('c-cost').textContent = money(metricTotal(cur, METRICS.cost))
     byId('c-tokens').textContent = tok(total(cur, METRICS.tokens.pick))
     byId('c-sessions').textContent = String(cur.length)
     var g = byId('c-stream'), W = 1200, base = 600, topY = 380; g.textContent = ''
@@ -521,7 +529,7 @@ const CARD = `<svg id="card" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120
 <text x="134" y="98" font-family="${MONO}" font-size="28" font-weight="600" fill="#f3f2ee">ponytail</text>
 <text id="c-scope" x="1128" y="98" text-anchor="end" font-size="20" fill="#8d8b84"></text>
 <text x="72" y="196" font-size="22" fill="#8d8b84">Agent time</text><text id="c-time" x="66" y="292" font-family="${MONO}" font-size="104" font-weight="600" letter-spacing="-5" fill="#f3f2ee"></text>
-${cardStat(172, 'Cost', 'c-cost')}${cardStat(228, 'Tokens', 'c-tokens')}${cardStat(284, 'Sessions', 'c-sessions')}
+${cardStat(172, 'Known cost', 'c-cost')}${cardStat(228, 'Tokens', 'c-tokens')}${cardStat(284, 'Sessions', 'c-sessions')}
 <text x="72" y="621" font-family="${MONO}" font-size="15" fill="#5e5c55">measured in Claude Code</text><text x="1128" y="621" text-anchor="end" font-family="${MONO}" font-size="15" fill="#5fe08a">ponytail.dev</text></svg>`
 
 // JSON inside a script block: "<" is escaped so no name can close the block.

@@ -78,11 +78,20 @@ describe('board', () => {
     expect(tasksFrom('not,a,ledger\n1,2,3')).toEqual([])
   })
 
-  test('a malformed or truncated ledger row is dropped, a zero-cost row is kept', () => {
-    const head = CSV.split('\n')[0]
-    const csv = `${head}\nz-1,2026-10-15 12:00,shop,Free,0.00,0,0.0,0,0,,0,0,0,not run,full\n` +
-      'x-1,2026-10-15 12:00,shop,Bad,oops,2,1.0,500,50,,0,0,0,not run,full\nt-1,2026-10-15 12:00,shop\n'
-    expect(tasksFrom(csv).map(t => [t.name, t.cost])).toEqual([['Free', 0]])
+  test('skips damaged rows between valid sessions and preserves zero and unknown costs', () => {
+    const csv = [
+      CSV_HEADER,
+      'a,2026-10-19 10:00,shop,Free,0,0,0,0,0,,0,0,0,not run,full',
+      '\0',
+      'b,2026-10-20 10:00,shop,Bad cost,oops,2,1,500',
+      'c,2026-10-21 10:00,shop,Truncated',
+      'd,2026-10-22 10:00,shop,Missing turns,0, ,1,500',
+      'e,,shop,Missing start,0,1,1,500',
+      'f,2026-10-24 10:00,shop,Unknown price,,2,1,500,50,,,,,,import,unpriced-model',
+    ].join('\n')
+    const tasks = tasksFrom(csv)
+    expect(tasks.map(t => [t.name, t.cost, t.tokens])).toEqual([['Free', 0, 0], ['Unknown price', null, 500]])
+    expect(dataOf(boardHtml(tasks, Date.UTC(2026, 9, 25))).tasks).toEqual(tasks)
   })
 
   const dataOf = (html: string) => JSON.parse(/<script type="application\/json" id="board-data">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? 'null')
