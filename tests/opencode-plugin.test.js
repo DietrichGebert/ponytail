@@ -200,6 +200,24 @@ test('V2 bare /ponytail keeps a running level and switches an off session on (#6
   assert.equal(fs.readFileSync(statePath, 'utf8'), 'full');
 });
 
+test('V2 bare /ponytail reports the running level, and an unknown default level is reported (#1546)', async (t) => {
+  const { added } = await setupV2();
+  const log = t.mock.method(console, 'log', () => {});
+  fs.writeFileSync(statePath, 'ultra');
+  await added.commands.ponytail.execute({ sessionID: 's', prompt: { text: '' }, delivery: 'steer' });
+  assert.equal(fs.readFileSync(statePath, 'utf8'), 'ultra');
+  assert.deepEqual(log.mock.calls.at(-1).arguments, ['ponytail ultra']);
+
+  await added.commands.ponytail.execute({ sessionID: 's', prompt: { text: 'default ulra' }, delivery: 'steer' });
+  assert.deepEqual(log.mock.calls.at(-1).arguments, ['ponytail: unknown level "ulra"']);
+});
+
+test('V2 context hook survives a payload without system parts (#1546)', async () => {
+  const { hooks } = await setupV2();
+  await hooks.context({});
+  await hooks.compaction({});
+});
+
 test('V1 and V2 share one mode file, so a level set under either API applies to both', async () => {
   const { added } = await setupV2();
   await added.commands.ponytail.execute({ sessionID: 's', prompt: { text: 'lite' }, delivery: 'steer' });
