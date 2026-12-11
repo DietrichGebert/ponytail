@@ -1,7 +1,12 @@
-# Nexor AI — réplica landing (demo)
+# Nexor AI — clon landing (mirror)
 
-Réplica estática del landing de [getnexor.ai/es](https://www.getnexor.ai/es), hecha a partir de su contenido/documentación pública.
+Clon fiel del landing [getnexor.ai/es](https://www.getnexor.ai/es): HTML + bundles reales (React, three.js, CSS, fuentes Geist, imágenes) descargados desde su sitio público. Mismas animaciones y diseño.
 
-- **Stack:** HTML + Tailwind (CDN), sin build.
-- **Uso:** abrir `index.html` en el navegador, o `python3 -m http.server` dentro de esta carpeta.
-- Fines de demostración. Contenido y marca pertenecen a Nexor AI.
+- **Contenido:** `index.html` + `assets/` (57 archivos: JS/CSS/woff2/img).
+- **Uso:** servir desde esta carpeta (rutas `/assets/` absolutas):
+  ```
+  python3 -m http.server 8777
+  ```
+  Abrir http://localhost:8777/
+- Datos dinámicos (Supabase) apuntan al backend real y pueden no cargar offline; las animaciones three.js corren localmente.
+- Fines de demostración. Marca y contenido pertenecen a Nexor AI.
