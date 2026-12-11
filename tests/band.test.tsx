@@ -402,7 +402,7 @@ test('a resumed Windows session sends its old totals and both keys to the locked
   on('session.turns', () => ({ value: 2 }))
   on('session.usage', () => ({ value: { startedAt: 0, cost: { usd: 0.5 } } }) as never)
   let ledger: { file: string; key: string; legacyKey: string; restoredKey: string; row: string; transcript: string } | undefined
-  const old = CSV_HEADER + '\nabcd1234-0,1970-01-01 00:00,shop,Previous\rtask,0.40,1,1.5,120,20,50,2,2,1,stale,full,model\n'
+  const old = CSV_HEADER + '\nabcd1234-0,1970-01-01 00:00,shop,Previous\rtask,0.40,1,1.5,120,20,50,2,2,1,7 passed,full,model\n'
   on('process.run', ($, e) => {
     if (e.argv[0] === 'mkdir') return { deny: 'mkdir: not found' }
     if (e.argv[0] === 'node') {
@@ -435,11 +435,25 @@ test('a resumed Windows session sends its old totals and both keys to the locked
   })
   on('session.start', ($, e) => ({ cwd: e.cwd }))
   on('turn.complete', () => ({ text: '' }))
+  on('tool.call', { tool: 'Bash' }, () => ({ result: { stdout: '1 failed', stderr: '', interrupted: false }, text: '1 failed', isError: true }) as never)
+  let copied = ''
+  on('ui.copy', ($, e) => { copied = e.text; return { value: { isCopied: true as const } } })
+  on('ui.toast', () => ({ value: undefined }))
   await $.session.start({ cwd: 'C:/repo/shop', surface: null } as never)
+  const ui = await $.ui.mount({ plugin: 'ponytail', surface: 'terminal', ...BAND })
+  await ui.press({ key: 'details' })
+  expect(await ui.find({ type: 'Text', text: /^7 passed$/ })).toBeDefined()
+  await ui.press({ key: 'copy' })
+  expect(copied).toContain('| Tests | 7 passed |')
+  await $.tool.call({ tool: 'Bash', command: 'npm test' } as never)
+  expect(await ui.find({ type: 'Text', text: /^1 failed$/ })).toBeDefined()
+  await ui.press({ key: 'copy' })
+  expect(copied).toContain('| Tests | 1 failed |')
+  await ui.unmount()
   await $.turn.complete({ answer: '', agentId: 'worker-a', durationMs: 60000,
     usage: { input_tokens: 10, output_tokens: 2, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } as never)
   expect(ledger?.transcript.endsWith(session + '.jsonl')).toBe(true)
-  expect(parseCsv(ledger!.row)[0].slice(4, 16)).toEqual(['0.40', '1', '2.5', '132', '22', '50', '2', '2', '1', 'stale', 'full', 'model'])
+  expect(parseCsv(ledger!.row)[0].slice(4, 16)).toEqual(['0.40', '1', '2.5', '132', '22', '50', '2', '2', '1', '1 failed', 'full', 'model'])
   await $.turn.complete({ answer: '', durationMs: 6000, usage: { input_tokens: 10, output_tokens: 2, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } as never)
   expect(JSON.stringify(status)).not.toContain('could not write the task ledger')
   // Off Windows a C: path is relative, so the working dir comes in front of it: compare the end.

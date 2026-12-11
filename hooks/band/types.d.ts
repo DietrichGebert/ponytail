@@ -2,6 +2,7 @@ export type Tests = {
   state: 'none' | 'pass' | 'fail' | 'stale'
   passed?: number
   failed?: number
+  label?: string // Imported rows can have an empty or unfamiliar test result.
 }
 
 export type Tokens = { input: number; output: number; cacheRead: number; cacheWrite: number }
