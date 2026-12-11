@@ -1,12 +1,15 @@
-# Nexor AI — clon landing (mirror)
+# Benbuild — sitio
 
-Clon fiel del landing [getnexor.ai/es](https://www.getnexor.ai/es): HTML + bundles reales (React, three.js, CSS, fuentes Geist, imágenes) descargados desde su sitio público. Mismas animaciones y diseño.
+Landing + documentación de **Benbuild**, agente empresarial de IA para el backoffice (contabilidad, cobranzas, impuestos F29, compras, conciliación, auditoría, inventario, datos, nómina, planificación financiera / Balanced Scorecard).
 
-- **Contenido:** `index.html` + `assets/` (57 archivos: JS/CSS/woff2/img).
-- **Uso:** servir desde esta carpeta (rutas `/assets/` absolutas):
+No es un ERP, CRM ni plataforma de ventas.
+
+- **Archivos:** `index.html` (landing), `docs.html` (documentación local), `assets/benbuild-logo.png`.
+- **Stack:** HTML + Tailwind (CDN), sin build. Paleta: negro, blanco, violeta.
+- **Uso:**
   ```
   python3 -m http.server 8777
   ```
   Abrir http://localhost:8777/
-- Datos dinámicos (Supabase) apuntan al backend real y pueden no cargar offline; las animaciones three.js corren localmente.
-- Fines de demostración. Marca y contenido pertenecen a Nexor AI.
+
+Estructura/animaciones inspiradas en un landing SaaS; todo el contenido y la documentación son propios de Benbuild.

@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="es" class="scroll-smooth">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Documentación — Benbuild</title>
+<meta name="description" content="Documentación de Benbuild: agentes de IA para el backoffice. Conceptos, puesta en marcha, áreas, reglas, API y MCP." />
+<script src="https://cdn.tailwindcss.com"></script>
+<script>
+tailwind.config = { theme: { extend: {
+  colors: { ink:'#060509', panel:'#0d0b14', line:'#201b2e',
+    brand:{300:'#b7a4ff',400:'#9d85ff',500:'#7c5cff',600:'#6a3cff',700:'#5529e0'} },
+  fontFamily:{ sans:['Inter','system-ui','sans-serif'] }
+}}}
+</script>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+  body{font-family:'Inter',system-ui,sans-serif}
+  .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+  .prose h2{scroll-margin-top:6rem}
+  .step{counter-increment:s}
+</style>
+</head>
+<body class="bg-ink text-slate-300 antialiased">
+
+<!-- NAV -->
+<header class="sticky top-0 z-50 backdrop-blur bg-ink/80 border-b border-line">
+  <nav class="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between">
+    <a href="index.html" class="flex items-center gap-2"><img src="assets/benbuild-logo.png" alt="Benbuild" class="h-7 w-auto" /></a>
+    <div class="flex items-center gap-6 text-sm text-slate-400">
+      <a href="index.html" class="hover:text-white transition">Inicio</a>
+      <a href="index.html#areas" class="hover:text-white transition">Áreas</a>
+      <a href="#" class="font-semibold text-white">Docs</a>
+      <a href="index.html#cta" class="font-semibold px-4 py-2 rounded-lg bg-brand-500 text-white hover:bg-brand-400 transition">Agenda una demo</a>
+    </div>
+  </nav>
+</header>
+
+<div class="max-w-7xl mx-auto px-6 grid md:grid-cols-[220px_1fr] gap-10 py-12">
+  <!-- SIDEBAR -->
+  <aside class="hidden md:block">
+    <nav class="nav sticky top-24 text-sm space-y-1">
+      <p class="text-xs uppercase tracking-widest text-slate-500 mb-2">Guías</p>
+      <a href="#intro" class="block py-1.5 pl-3 border-l border-line text-slate-400 hover:text-white">Bienvenido a Benbuild</a>
+      <a href="#conceptos" class="block py-1.5 pl-3 border-l border-line text-slate-400 hover:text-white">Conceptos clave</a>
+      <a href="#quickstart" class="block py-1.5 pl-3 border-l border-line text-slate-400 hover:text-white">Puesta en marcha</a>
+      <a href="#como" class="block py-1.5 pl-3 border-l border-line text-slate-400 hover:text-white">Cómo funciona</a>
+      <a href="#areas" class="block py-1.5 pl-3 border-l border-line text-slate-400 hover:text-white">Áreas de especialización</a>
+      <a href="#reglas" class="block py-1.5 pl-3 border-l border-line text-slate-400 hover:text-white">Reglas y autorizaciones</a>
+      <p class="text-xs uppercase tracking-widest text-slate-500 mb-2 mt-6">Developers</p>
+      <a href="#api" class="block py-1.5 pl-3 border-l border-line text-slate-400 hover:text-white">API</a>
+      <a href="#mcp" class="block py-1.5 pl-3 border-l border-line text-slate-400 hover:text-white">Servidor MCP</a>
+      <a href="#changelog" class="block py-1.5 pl-3 border-l border-line text-slate-400 hover:text-white">Changelog</a>
+    </nav>
+  </aside>
+
+  <!-- CONTENT -->
+  <main class="prose prose-invert max-w-3xl">
+    <section id="intro">
+      <p class="text-brand-400 text-sm font-semibold">Guías · Introducción</p>
+      <h1 class="text-4xl font-extrabold text-white mt-2">Bienvenido a Benbuild</h1>
+      <p class="mt-4 text-slate-400">Benbuild te da agentes de IA que operan el backoffice de tu empresa: consultan información, automatizan procesos, detectan inconsistencias y ejecutan tareas bajo reglas y autorizaciones que tú defines. Se integran con los sistemas que ya usas.</p>
+      <p class="mt-4 text-slate-400">No llenas formularios largos para configurarlos. Describes tu operación a <strong class="text-white">Benbuild AI</strong>, el asistente de tu equipo, y él arma el agente. Cuando quieras un cambio, lo pides en el mismo chat.</p>
+      <div class="mt-6 p-4 rounded-xl border border-line bg-panel text-sm text-slate-400">
+        <strong class="text-white">Benbuild no es un ERP, un CRM ni una plataforma de ventas.</strong> Es una capa de agentes que conecta y automatiza tu backoffice sobre los datos que ya tienes.
+      </div>
+    </section>
+
+    <section id="conceptos" class="mt-16">
+      <h2 class="text-2xl font-bold text-white">Conceptos clave</h2>
+      <ul class="mt-4 space-y-3 text-slate-400 text-sm">
+        <li><strong class="text-white">Agente</strong> — un trabajador de IA especializado en un área (p. ej. conciliación bancaria). Tiene instrucciones, fuentes de datos, reglas y herramientas.</li>
+        <li><strong class="text-white">Tarea</strong> — un trabajo concreto que el agente realiza de punta a punta: conciliar un período, preparar el F29, revisar una nómina. Cada tarea tiene sus etapas.</li>
+        <li><strong class="text-white">Fuente de datos</strong> — un origen conectado: ERP, banco, planilla o API. El agente lee y, si lo autorizas, escribe sobre ellas.</li>
+        <li><strong class="text-white">Autorización</strong> — la regla que decide qué hace el agente solo y qué requiere aprobación humana.</li>
+      </ul>
+      <pre class="mono mt-6 text-xs bg-black/40 border border-line rounded-xl p-4 text-slate-400">Agente: Contabilidad
+├── Tarea: Cierre mensual
+├── Tarea: Conciliación bancaria
+└── Tarea: Preparación F29</pre>
+    </section>
+
+    <section id="quickstart" class="mt-16">
+      <h2 class="text-2xl font-bold text-white">Puesta en marcha</h2>
+      <p class="mt-4 text-slate-400 text-sm">Conecta tus fuentes, configura tu agente y define sus reglas.</p>
+      <div class="mt-6 grid sm:grid-cols-3 gap-4">
+        <div class="p-5 rounded-xl border border-line bg-panel"><h3 class="font-semibold text-white text-sm">1. Conecta fuentes</h3><p class="mt-2 text-xs text-slate-400">ERP, banco, planillas y APIs.</p></div>
+        <div class="p-5 rounded-xl border border-line bg-panel"><h3 class="font-semibold text-white text-sm">2. Configura el agente</h3><p class="mt-2 text-xs text-slate-400">Área, instrucciones y conocimiento.</p></div>
+        <div class="p-5 rounded-xl border border-line bg-panel"><h3 class="font-semibold text-white text-sm">3. Define reglas</h3><p class="mt-2 text-xs text-slate-400">Qué automatiza y qué requiere aprobación.</p></div>
+      </div>
+    </section>
+
+    <section id="como" class="mt-16">
+      <h2 class="text-2xl font-bold text-white">Cómo funciona</h2>
+      <ol class="mt-4 space-y-4 text-sm text-slate-400" style="counter-reset:s">
+        <li class="step flex gap-3"><span class="grid place-items-center h-6 w-6 shrink-0 rounded-full bg-brand-500 text-white text-xs font-bold">1</span><div><strong class="text-white">Describe tu operación.</strong> Cuéntale a Benbuild AI qué procesos manejas y qué quieres lograr. Crea tu agente.</div></li>
+        <li class="step flex gap-3"><span class="grid place-items-center h-6 w-6 shrink-0 rounded-full bg-brand-500 text-white text-xs font-bold">2</span><div><strong class="text-white">Acuerda las tareas.</strong> El agente propone los trabajos que hará y cómo avanza cada uno. Inician en pausa.</div></li>
+        <li class="step flex gap-3"><span class="grid place-items-center h-6 w-6 shrink-0 rounded-full bg-brand-500 text-white text-xs font-bold">3</span><div><strong class="text-white">Conecta fuentes.</strong> Enlaza de dónde salen los datos: ERP, banco, archivos o API.</div></li>
+        <li class="step flex gap-3"><span class="grid place-items-center h-6 w-6 shrink-0 rounded-full bg-brand-500 text-white text-xs font-bold">4</span><div><strong class="text-white">Pruébalo.</strong> Revisa resultados en un entorno seguro. Nada afecta tus sistemas reales hasta que lo autorices.</div></li>
+        <li class="step flex gap-3"><span class="grid place-items-center h-6 w-6 shrink-0 rounded-full bg-brand-500 text-white text-xs font-bold">5</span><div><strong class="text-white">Actívalo.</strong> Enciende cada tarea cuando esté lista. Puedes pausarla cuando quieras.</div></li>
+      </ol>
+    </section>
+
+    <section id="areas" class="mt-16">
+      <h2 class="text-2xl font-bold text-white">Áreas de especialización</h2>
+      <p class="mt-4 text-slate-400 text-sm">Cada área es un agente con sus fuentes, reglas y tareas:</p>
+      <ul class="mt-4 grid sm:grid-cols-2 gap-x-8 gap-y-2 text-sm text-slate-400">
+        <li>• Contabilidad y reportes financieros</li>
+        <li>• Crédito y cobranzas</li>
+        <li>• Impuestos y tributación F29</li>
+        <li>• Compras y proveedores</li>
+        <li>• Conciliación bancaria</li>
+        <li>• Auditoría interna</li>
+        <li>• Control de inventario</li>
+        <li>• Conexión y orígenes de datos</li>
+        <li>• Nómina y talento humano</li>
+        <li>• Planificación financiera y Balanced Scorecard</li>
+      </ul>
+    </section>
+
+    <section id="reglas" class="mt-16">
+      <h2 class="text-2xl font-bold text-white">Reglas y autorizaciones</h2>
+      <p class="mt-4 text-slate-400 text-sm">Tú decides qué hace el agente solo y qué pasa por aprobación. Cada acción queda registrada para auditoría.</p>
+      <pre class="mono mt-4 text-xs bg-black/40 border border-line rounded-xl p-4 text-slate-400"><span class="text-brand-400">regla</span> pago_proveedor:
+  si monto &lt;= 500000 → ejecutar
+  si monto &gt; 500000  → requiere aprobación de finanzas
+  registrar siempre en bitácora</pre>
+    </section>
+
+    <section id="api" class="mt-16">
+      <h2 class="text-2xl font-bold text-white">API</h2>
+      <p class="mt-4 text-slate-400 text-sm">Conecta orígenes de datos, define reglas y programa tareas del backoffice por API. Claves con alcance o de solo lectura.</p>
+      <pre class="mono mt-4 text-xs bg-black/40 border border-line rounded-xl p-4 text-slate-400"><span class="text-brand-400">POST</span> /v1/agents/contabilidad/tasks
+{
+  "task": "conciliacion_bancaria",
+  "source": "banco_principal",
+  "period": "2026-11"
+}</pre>
+    </section>
+
+    <section id="mcp" class="mt-16">
+      <h2 class="text-2xl font-bold text-white">Servidor MCP</h2>
+      <p class="mt-4 text-slate-400 text-sm">Cada acción de la API es también una herramienta MCP. Usa Benbuild desde tu editor para crear agentes, conectar fuentes y programar tareas.</p>
+      <pre class="mono mt-4 text-xs bg-black/40 border border-line rounded-xl p-4 text-slate-400">{
+  "mcpServers": {
+    "benbuild": { "command": "npx", "args": ["-y", "@benbuild/mcp"] }
+  }
+}</pre>
+    </section>
+
+    <section id="changelog" class="mt-16 mb-20">
+      <h2 class="text-2xl font-bold text-white">Changelog</h2>
+      <ul class="mt-4 space-y-2 text-sm text-slate-400">
+        <li><span class="text-brand-400 mono">v1.0</span> — Lanzamiento: agentes de backoffice, reglas de autorización y conectores de datos.</li>
+      </ul>
+    </section>
+  </main>
+</div>
+
+<footer class="border-t border-line">
+  <div class="max-w-7xl mx-auto px-6 py-10 flex items-center justify-between text-sm text-slate-500">
+    <img src="assets/benbuild-logo.png" alt="Benbuild" class="h-6 w-auto" />
+    <p>© 2026 Benbuild</p>
+  </div>
+</footer>
+
+</body>
+</html>
