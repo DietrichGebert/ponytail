@@ -317,6 +317,31 @@ test('the row takes bodyColumns only in the terminal, where a Button is as wide 
   }
 })
 
+test('a narrow band wraps whole items onto more lines instead of cutting them, buttons kept together', async ($, on) => {
+  mock.clock(on)
+  mock.store(on)
+  const wraps = async (ui: { find: (q: { key: string }) => Promise<{ props: Record<string, unknown> } | undefined> }, key: string) => {
+    const row = (await ui.find({ key }))?.props
+    expect(row?.flexWrap).toBe('wrap')
+    expect(row?.rowGap).toBe(0)
+  }
+  for (const surface of ['terminal', 'desktop', 'vscode'] as const) {
+    for (const bodyColumns of [40, 100]) {
+      const ui = await $.ui.mount({ plugin: 'ponytail', surface, ...BAND, props: { ...BAND.props, bodyColumns } })
+      await wraps(ui, 'compact')
+      await wraps(ui, 'stats')
+      expect((await ui.find({ key: 'compact' }))?.props.justifyContent).toBe('space-between')
+      for (const key of ['review', 'audit', 'board', 'details']) expect(await ui.find({ key: 'actions' }).then(a => JSON.stringify(a))).toContain(`"${key}"`)
+      await ui.press({ key: 'details' })
+      await wraps(ui, 'header')
+      if (surface === 'terminal') await wraps(ui, 'columns')
+      expect(await ui.find({ key: 'levels' }).then(a => JSON.stringify(a))).toContain('"level-ultra"')
+      await ui.press({ key: 'details' })
+      await ui.unmount()
+    }
+  }
+})
+
 test('the details view has its line without empty rows, and off the terminal its columns share the row', async ($, on) => {
   mock.clock(on)
   mock.store(on)
