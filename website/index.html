@@ -86,7 +86,7 @@ tailwind.config = { theme: { extend: {
     <!-- Chat en vivo -->
     <div class="rounded-xl border border-line bg-panel/80 backdrop-blur shadow-2xl shadow-black/50 overflow-hidden flex flex-col h-[440px]">
       <div class="flex items-center justify-between px-5 py-3 border-b border-line">
-        <div class="flex items-center gap-2 text-sm text-slate-300"><span class="h-2 w-2 rounded-full bg-ok"></span> Benbuild · Asistente</div>
+        <div class="flex items-center gap-2 text-sm text-slate-300"><span class="h-2 w-2 rounded-full bg-ok animate-pulse"></span> Benbuild · Asistente <span class="mono text-xs text-ok/80">en línea</span></div>
         <span class="mono text-xs text-slate-500">backoffice</span>
       </div>
       <div id="chat" class="flex-1 overflow-y-auto px-4 py-4 space-y-3"></div>
@@ -213,37 +213,44 @@ function areaRow([t,d],i){
 document.getElementById('col-a').innerHTML = AREAS.slice(0,5).map((a,i)=>areaRow(a,i)).join('');
 document.getElementById('col-b').innerHTML = AREAS.slice(5).map((a,i)=>areaRow(a,i+5)).join('');
 
-// ---- Hero: chat en vivo ----
+// ---- Hero: chat en vivo (respuestas en streaming) ----
 const CHAT = [
   {who:'user', t:'¿Hay facturas de compra duplicadas este mes?'},
-  {who:'bot',  t:'Sí: 2 coincidencias · proveedor <b class="text-white">#4471</b>. ¿Las marco para revisión?'},
+  {who:'bot',  t:'Sí: 2 coincidencias · proveedor #4471. ¿Las marco para revisión?', rich:'Sí: 2 coincidencias · proveedor <b class="text-white">#4471</b>. ¿Las marco para revisión?'},
   {who:'user', t:'Sí. Y concilia noviembre.'},
-  {who:'bot',  t:'Conciliado noviembre: 1 inconsistencia resuelta. <span class="text-ok">Cuadrado ✓</span>'},
+  {who:'bot',  t:'Conciliado noviembre: 1 inconsistencia resuelta. Cuadrado ✓', rich:'Conciliado noviembre: 1 inconsistencia resuelta. <span class="text-ok font-500">Cuadrado ✓</span>'},
 ];
 const chatEl = document.getElementById('chat');
 const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const wait = ms => new Promise(r=>setTimeout(r,ms));
-function bubble(m){
-  const u = m.who==='user';
-  return `<div class="flex ${u?'justify-end':'justify-start'}"><div class="max-w-[80%] rounded-2xl px-3.5 py-2 text-sm leading-snug ${u?'bg-violet text-white rounded-br-sm':'bg-ink border border-line text-slate-200 rounded-bl-sm'}">${m.t}</div></div>`;
+const bottom = () => chatEl.scrollTop = chatEl.scrollHeight;
+function row(who, inner){
+  const u = who==='user';
+  const av = u ? '' : '<div class="h-7 w-7 shrink-0 rounded-full bg-violet/20 border border-violet/40 grid place-items-center text-[11px] font-bold text-violet-soft mono mb-[2px]">B</div>';
+  return `<div class="flex items-end gap-2 ${u?'justify-end':'justify-start'}">${av}<div class="msg max-w-[78%] rounded-2xl px-3.5 py-2 text-sm leading-snug ${u?'bg-violet text-white rounded-br-sm':'bg-ink border border-line text-slate-200 rounded-bl-sm'}"></div></div>`;
 }
-function allStatic(){ chatEl.innerHTML = CHAT.map(bubble).join(''); chatEl.scrollTop = chatEl.scrollHeight; }
+function allStatic(){
+  chatEl.innerHTML = CHAT.map(m=>{const r=row(m.who,'');const d=document.createElement('div');d.innerHTML=r;d.querySelector('.msg').innerHTML=(m.who==='user'?m.t:(m.rich||m.t));return d.innerHTML;}).join('');
+  bottom();
+}
+function typing(){ chatEl.insertAdjacentHTML('beforeend','<div class="flex items-end gap-2 justify-start" id="typing"><div class="h-7 w-7 shrink-0 rounded-full bg-violet/20 border border-violet/40 grid place-items-center text-[11px] font-bold text-violet-soft mono">B</div><div class="rounded-2xl rounded-bl-sm bg-ink border border-line px-3.5 py-3"><span class="dot"></span><span class="dot"></span><span class="dot"></span></div></div>'); bottom(); }
+async function typeInto(el, text){ el.textContent=''; for(const ch of text){ el.textContent+=ch; bottom(); await wait(16); } }
 async function runChat(){
   if(reduce || typeof gsap==='undefined'){ allStatic(); return; }
   chatEl.innerHTML='';
   for(const m of CHAT){
-    if(m.who==='bot'){
-      chatEl.insertAdjacentHTML('beforeend','<div class="flex justify-start" id="typing"><div class="rounded-2xl rounded-bl-sm bg-ink border border-line px-3.5 py-3"><span class="dot"></span><span class="dot"></span><span class="dot"></span></div></div>');
-      chatEl.scrollTop=chatEl.scrollHeight; await wait(1100); document.getElementById('typing')?.remove();
-    } else { await wait(650); }
-    chatEl.insertAdjacentHTML('beforeend', bubble(m));
-    gsap.from(chatEl.lastElementChild,{opacity:0,y:8,duration:.35,ease:'power2.out'});
-    chatEl.scrollTop=chatEl.scrollHeight;
-    await wait(m.who==='bot'?1000:500);
+    if(m.who==='bot'){ typing(); await wait(950); document.getElementById('typing')?.remove(); }
+    else { await wait(600); }
+    chatEl.insertAdjacentHTML('beforeend', row(m.who,''));
+    const wrap = chatEl.lastElementChild; gsap.from(wrap,{opacity:0,y:8,duration:.3,ease:'power2.out'});
+    const body = wrap.querySelector('.msg');
+    if(m.who==='user'){ body.textContent = m.t; bottom(); }
+    else { await typeInto(body, m.t); body.innerHTML = m.rich || m.t; }
+    await wait(m.who==='bot'?1200:450);
   }
   await wait(2800); runChat(); // loop
 }
-setTimeout(()=>{ if(chatEl.children.length===0) allStatic(); }, 6000); // red de seguridad
+setTimeout(()=>{ if(chatEl.children.length===0) allStatic(); }, 7000); // red de seguridad
 runChat();
 
 // ---- Wordmark bloques (footer) ----
