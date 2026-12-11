@@ -63,6 +63,8 @@ const EMPTY: Band = {
 }
 // The counters of one task: what a new session or /clear starts over.
 const TASK = {
+  restoredRow: undefined,
+  ledgerKey: undefined,
   spent: 0,
   turns: 0,
   turnCosts: [],
@@ -147,6 +149,11 @@ async function findTranscript($: EngineInterface, session: string): Promise<stri
   return ''
 }
 
+async function sessionTranscript($: EngineInterface, session: string, saved: string) {
+  return base(saved) === `${session}.jsonl` && (await $.fs.exists(saved).catch(() => false))
+    ? saved : findTranscript($, session)
+}
+
 // Where the task ledgers and the board live.
 // shortcut: ~/.config only (XDG respected); Windows would want %APPDATA%.
 async function ledgerDir($: EngineInterface) {
@@ -176,10 +183,14 @@ async function record($: EngineInterface, b: Band, options: Options, send: (post
     const file = ledgerFile(dir, b.project)
     // The engine's fs has no exclusive create. The shared Node writer takes the same
     // lock as the other band adapters and replaces the ledger atomically.
-    const stdin = JSON.stringify({ file, header: CSV_HEADER, key: row.key, legacyKey: legacyTaskKey(row.key), restoredKey: current.ledgerKey ?? null, row: csvRow(row), transcript: b.transcript, turnDurationMs, agentId })
+    const transcript = agentId && b.ledgerKey ? await sessionTranscript($, b.session, b.transcript) : b.transcript
+    const stdin = JSON.stringify({ file, header: CSV_HEADER, key: row.key, legacyKey: legacyTaskKey(row.key), restoredKey: current.ledgerKey ?? null, row: csvRow(row, agentId ? b.restoredRow : undefined), transcript, turnDurationMs, agentId })
     const written = await $.process.run(['node', ledgerWriter], { stdin })
     if (written.exitCode !== 0) throw new Error(written.stderr || 'ledger writer failed')
-    if (current.ledgerKey !== row.key) await update($, band, current => current.session === b.session ? { ...current, ledgerKey: row.key } : current)
+    if (current.ledgerKey !== row.key || (transcript && !current.transcript)) {
+      await update($, band, current => current.session === b.session
+        ? { ...current, ledgerKey: row.key, transcript: current.transcript || transcript } : current)
+    }
     // The board is a plain file a refresh rereads, so it is rebuilt with every row.
     try {
       await writeBoard($, dir)
@@ -252,7 +263,10 @@ async function start($: EngineInterface, options: Options): Promise<Map<string, 
   const file = ledgerFile(await ledgerDir($), project)
   const key = usage ? taskKey(session, usage.startedAt) : ''
   const csv = usage ? await taskToResume($, file, key, options.ledger !== false).catch(() => '') : ''
-  await update($, band, b => resume({ ...EMPTY, ...b, ledgerKey: undefined, level, details, project, session, cost: usage?.cost?.usd ?? b.cost }, csv, key))
+  await update($, band, b => resume({
+    ...EMPTY, ...b, level, details, project, session, cost: usage?.cost?.usd ?? b.cost,
+    restoredRow: b.ledgerKey === key ? b.restoredRow : undefined, ledgerKey: undefined,
+  }, csv, key))
   return grep?.exitCode === 0 ? parseDefs(grep.stdout) : new Map()
 }
 
@@ -356,7 +370,7 @@ export const register: Register = (on, options) => {
           tokens: used ? addTokens(b.tokens ?? NO_TOKENS, used) : (b.tokens ?? NO_TOKENS),
           busyMs: (b.busyMs ?? 0) + durationMs,
         }))
-        if (b.turns > 0 && (options.ledger !== false || options.webhookUrl)) {
+        if ((b.ledgerKey || b.turns > 0) && (options.ledger !== false || options.webhookUrl)) {
           await save(() => record($, b, options, send, e.durationMs, e.agentId))
             .catch(() => $.ui.status('ponytail band: could not write the task ledger. Reopen the session to retry.'))
         }
@@ -370,8 +384,7 @@ export const register: Register = (on, options) => {
     const { removed, transcript: saved } = await load($)
     const session = await $.session.id()
     // Here, not at start: the first turn writes the file, and a new id (/clear, /resume) or a move (/cd, a worktree) changes it.
-    const kept = base(saved) === `${session}.jsonl` && (await $.fs.exists(saved).catch(() => false))
-    const transcript = kept ? saved : await findTranscript($, session)
+    const transcript = await sessionTranscript($, session, saved)
     const title = await readTitle($, transcript)
     const model = await readModel($, transcript)
 
@@ -399,6 +412,7 @@ export const register: Register = (on, options) => {
       return {
         ...b,
         level,
+        restoredRow: undefined,
         transcript,
         cost,
         // Cost and turns are the session's own totals, so a reload or a second band never starts them over.

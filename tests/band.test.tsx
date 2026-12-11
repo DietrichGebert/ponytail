@@ -158,7 +158,7 @@ describe('metrics', () => {
     expect(totalTokens(b.tokens)).toBe(107_900_000)
     expect(b.tokens.output).toBe(250_000)
     // A band that already counted more keeps its own numbers and name.
-    const ahead: Band = { ...BASE, busyMs: 4_000_000, tokens: { input: 0, output: 1, cacheRead: 200_000_000, cacheWrite: 0 } }
+    const ahead: Band = { ...BASE, spent: 50, turns: 35, busyMs: 4_000_000, tokens: { input: 0, output: 1, cacheRead: 200_000_000, cacheWrite: 0 } }
     expect(resume(ahead, csv, '4c69e3db-7')).toEqual({ ...ahead, ledgerKey: '4c69e3db-7' })
     expect(resume(fresh, csv, 'missing-1')).toEqual(fresh)
     expect(resume(fresh, '', '4c69e3db-7')).toEqual(fresh)
@@ -399,10 +399,10 @@ test('a resumed Windows session sends its old totals and both keys to the locked
   on('session.repo', () => ({ value: { root: 'C:/repo/shop' } }) as never)
   const session = 'abcd1234-1111-4111-8111-111111111111'
   on('session.id', () => ({ value: session }))
-  on('session.turns', () => ({ value: 1 }))
+  on('session.turns', () => ({ value: 2 }))
   on('session.usage', () => ({ value: { startedAt: 0, cost: { usd: 0.5 } } }) as never)
-  let ledger: { file: string; key: string; legacyKey: string; restoredKey: string; row: string } | undefined
-  const old = CSV_HEADER + '\nabcd1234-0,1970-01-01 00:00,shop,Previous\rtask,0.40,1,1.5,120,20,,,,,,full,model\n'
+  let ledger: { file: string; key: string; legacyKey: string; restoredKey: string; row: string; transcript: string } | undefined
+  const old = CSV_HEADER + '\nabcd1234-0,1970-01-01 00:00,shop,Previous\rtask,0.40,1,1.5,120,20,50,2,2,1,stale,full,model\n'
   on('process.run', ($, e) => {
     if (e.argv[0] === 'mkdir') return { deny: 'mkdir: not found' }
     if (e.argv[0] === 'node') {
@@ -418,7 +418,8 @@ test('a resumed Windows session sends its old totals and both keys to the locked
     }
     return { value: { exitCode: 1, stdout: '', stderr: '' } } as never
   })
-  on('fs.exists', ($, e) => ({ value: e.path.replace(/\\/g, '/').endsWith('/shop.csv') }))
+  on('fs.exists', ($, e) => ({ value: e.path.replace(/\\/g, '/').endsWith('/shop.csv') || e.path.endsWith(session + '.jsonl') }))
+  on('session.root', () => ({ value: 'C:/repo/shop' }))
   on('fs.read', () => ({ deny: 'file too large' }) as never)
   on('fs.list', () => ({ value: [] }))
   const written: string[] = []
@@ -435,6 +436,10 @@ test('a resumed Windows session sends its old totals and both keys to the locked
   on('session.start', ($, e) => ({ cwd: e.cwd }))
   on('turn.complete', () => ({ text: '' }))
   await $.session.start({ cwd: 'C:/repo/shop', surface: null } as never)
+  await $.turn.complete({ answer: '', agentId: 'worker-a', durationMs: 60000,
+    usage: { input_tokens: 10, output_tokens: 2, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } as never)
+  expect(ledger?.transcript.endsWith(session + '.jsonl')).toBe(true)
+  expect(parseCsv(ledger!.row)[0].slice(4, 16)).toEqual(['0.40', '1', '2.5', '132', '22', '50', '2', '2', '1', 'stale', 'full', 'model'])
   await $.turn.complete({ answer: '', durationMs: 6000, usage: { input_tokens: 10, output_tokens: 2, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } as never)
   expect(JSON.stringify(status)).not.toContain('could not write the task ledger')
   // Off Windows a C: path is relative, so the working dir comes in front of it: compare the end.
@@ -445,8 +450,8 @@ test('a resumed Windows session sends its old totals and both keys to the locked
   const [values] = parseCsv(ledger!.row)
   expect(values[0]).toBe(session + '-0')
   expect(values[3]).toBe('Previous\rtask')
-  expect(values.slice(6, 9)).toEqual(['1.6', '132', '22'])
-  expect(written.length).toBe(1)
+  expect(values.slice(6, 9)).toEqual(['2.6', '144', '24'])
+  expect(written.length).toBe(2)
   expect(written[0]?.endsWith('C:/Users/u/.config/ponytail/band/board.html')).toBe(true)
 })
 

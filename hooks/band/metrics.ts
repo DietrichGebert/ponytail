@@ -210,11 +210,18 @@ export function resume(b: Band, csv: string, key: string): Band {
   const row = rows.find(r => r[keyColumn] === key) ?? rows.find(r => r[keyColumn] === legacy)
   if (!row) return b
   const at = (col: string) => row[head.indexOf(col)] ?? ''
+  const turns = Number(at('turns')), spent = Number(at('cost_usd'))
   const total = Number(at('tokens_total')) || 0
   const output = Number(at('tokens_output')) || 0
+  const pickedUp = b.turns === 0 || turns > b.turns
+  const metadata = pickedUp ? csvColumns.filter(field => head.includes(field) && !workerFields.has(field)) : []
   return {
     ...b,
     ledgerKey: row[keyColumn],
+    ...(pickedUp ? { restoredRow: Object.fromEntries(metadata.map(field => [field, at(field)])) } : {}),
+    turns: Number.isSafeInteger(turns) ? Math.max(b.turns, turns) : b.turns,
+    spent: Number.isFinite(spent) ? Math.max(b.spent, spent) : b.spent,
+    model: b.model || at('model'),
     name: b.name || at('name'),
     busyMs: Math.max(b.busyMs, (Number(at('agent_minutes')) || 0) * 60000),
     tokens: total > totalTokens(b.tokens) ? { input: total - output, output, cacheRead: 0, cacheWrite: 0 } : b.tokens,
@@ -236,11 +243,11 @@ export function snapshot(b: Band, startedAt: number): Snapshot {
     turns: b.turns,
     agentMs: b.busyMs,
     tokens: b.tokens,
-    reuse: percent(b.reused.length, b.created.length) ?? null,
-    reused: b.reused.length,
-    created: b.created.length,
-    callersOpen: b.openCallers.length,
-    tests: testsLabel(b.tests),
+    reuse: b.restoredRow ? (b.restoredRow.reuse_pct ? Number(b.restoredRow.reuse_pct) : null) : percent(b.reused.length, b.created.length) ?? null,
+    reused: Number(b.restoredRow?.reused ?? b.reused.length),
+    created: Number(b.restoredRow?.new ?? b.created.length),
+    callersOpen: Number(b.restoredRow?.callers_open ?? b.openCallers.length),
+    tests: b.restoredRow?.tests ?? testsLabel(b.tests),
   }
 }
 
@@ -273,9 +280,14 @@ const csvField = (v: string | number | null) => {
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
 }
 
-export const csvRow = (s: Snapshot) =>
+const csvColumns = CSV_HEADER.split(',')
+const workerFields = new Set(['key', 'turns', 'agent_minutes', 'tokens_total', 'tokens_output', 'import_usage'])
+
+// A worker completing before the resumed main turn changes only its counters. Preserve
+// the saved fields verbatim, including an unknown price and tests from the previous run.
+export const csvRow = (s: Snapshot, restored?: Record<string, string>) =>
   [s.key, s.started, s.project, s.name, s.cost.toFixed(2), s.turns, (s.agentMs / 60000).toFixed(1), totalTokens(s.tokens), s.tokens.output, s.reuse, s.reused, s.created, s.callersOpen, s.tests, s.level, s.model, null]
-    .map(csvField)
+    .map((value, i) => csvField(restored && !workerFields.has(csvColumns[i]) ? restored[csvColumns[i]] ?? value : value))
     .join(',')
 
 // shortcut: no share below 3 functions, where one new helper would read as "0% reuse"; tune the 3 if it shows too late.
