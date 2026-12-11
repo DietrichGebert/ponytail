@@ -153,6 +153,10 @@ Logic with a branch, a loop, a parser, money or security leaves one small test b
 
 Ponytail is one prompt: [`skills/ponytail/SKILL.md`](skills/ponytail/SKILL.md). The compact version, for agents that read a rules file, is [`AGENTS.md`](AGENTS.md). Everything else in this repo loads that prompt into different agents.
 
+## The agent
+
+In Claude Code, an agent ([`agents/ponytail.md`](agents/ponytail.md)) chooses the right ponytail skill for you. Start a Claude session with `claude --agent ponytail` and say what you want in plain words ([details](INSTALL.md#claude-code)).
+
 ## Install
 
 **Claude Code**, as two separate prompts:
