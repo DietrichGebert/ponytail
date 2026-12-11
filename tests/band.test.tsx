@@ -253,6 +253,12 @@ describe('metrics', () => {
     expect(callsIn(added, known, ['parse_price'])).toEqual(['to_cents'])
   })
 
+  test('parses CRLF grep rows and treats CRLF/LF line endings as equivalent', () => {
+    const crlf = 'src/helpers.py:4:def to_cents(v):\r\nsrc/helpers.py:5:    return v / 100\r\n'
+    expect([...parseDefs(crlf).keys()]).toEqual(['to_cents'])
+    expect(addedLines('x = 1\r\ny = to_cents(p)\r\n', 'x = 1\ny = to_cents(p)\nz = load(f)\n')).toBe('z = load(f)')
+  })
+
   test('only files under the project root count, with either slash', () => {
     expect(inProject('/repo/shop/cart.py', '/repo/shop')).toBe(true)
     expect(inProject('/repo/shop/cart.py', '/repo/shop/')).toBe(true)
