@@ -230,9 +230,9 @@ function* workIntervals(prompt, work, identify) {
     const t = ms(r);
     if (!Number.isFinite(t)) continue;
     if (r.type === 'assistant' && (!Number.isFinite(prev) || t >= prev)) {
-      owner = identify ? identify(r) : r.message?.id;
+      owner = identify(r);
     }
-    if (Number.isFinite(prev) && t > prev && (identify || t - prev <= IDLE_MS)) yield [owner, prev, t];
+    if (Number.isFinite(prev) && t > prev) yield [owner, prev, t];
     prev = Math.max(Number.isFinite(prev) ? prev : t, t);
   }
 }
@@ -256,6 +256,7 @@ function sessionInfo(records, accepts = promptRule(records), dropped) {
   let turns = 0;
   let agentMs = 0;
   let firstOwnedPrompt;
+  const agentWork = new Map(), agentTraces = new Set();
   for (const { prompt, work } of transcriptTurns(records, accepts === human ? startsTurn : legacyTurn)) {
     if (!work.some(r => r.type === 'assistant' && !dropped?.has(r.message?.id) && (!copiedMain || reply(r)))) continue;
     turns++;
@@ -263,7 +264,14 @@ function sessionInfo(records, accepts = promptRule(records), dropped) {
       const text = promptText(prompt);
       if (readableTitle(text)) firstOwnedPrompt = text;
     }
-    for (const [id, start, end] of workIntervals(prompt, work)) if (!dropped?.has(id)) agentMs += end - start;
+    const clock = clockTurn(prompt, work, 'main', dropped);
+    agentTraces.add(clock.trace);
+    for (const id of clock.anchors.keys()) if (!dropped?.has(id) && !agentWork.has(id)) agentWork.set(id, []);
+    for (const [id, start, end] of clock.intervals) {
+      if (end - start > IDLE_MS) continue;
+      appendRange(agentWork, id, start, end);
+      agentMs += end - start;
+    }
   }
   if (turns === 0) return null;
 
@@ -275,7 +283,7 @@ function sessionInfo(records, accepts = promptRule(records), dropped) {
     name: (titled.length ? titled[titled.length - 1].customTitle.trim() : first.split('\n')[0]).slice(0, 60),
     model: models.sort((a, b) => replies[b] - replies[a])[0],
     turns,
-    agentMs,
+    agentMs, agentWork, agentTraces,
   };
 }
 
@@ -300,32 +308,35 @@ function withUsage(info, messages, own) {
 
 // A sidechain's own prompts start its clock. A local error also ends work, even when
 // Claude records no billable reply. Its event identity is used only for timing.
-function collectAgentTurns(turns, records, mainIds, source) {
+function clockTurn(prompt, work, source, dropped) {
+  const firstModel = work.find(r => reply(r) && r.message.id);
+  const identify = r => {
+    if (reply(r) && r.message.id) return r.message.id;
+    const event = r.uuid || (r.message?.id && r.message.id !== 'synthetic' && r.message.id !== '<synthetic>' ? r.message.id : '');
+    const scope = event || prompt.uuid || r.agentId || prompt.agentId || firstModel?.message.id || source;
+    return JSON.stringify(['agent-event', scope, prompt.timestamp, r.timestamp]);
+  };
+  const anchors = new Map();
+  for (const r of work) if (r.type === 'assistant') {
+    const t = ms(r);
+    const id = identify(r);
+    anchors.set(id, Math.max(anchors.get(id) ?? -Infinity, Number.isFinite(t) ? t : -Infinity));
+  }
+  if (!anchors.size) return;
+  const intervals = [], times = new Set();
+  const first = anchors.keys().next().value;
+  for (const [owner, start, end] of workIntervals(prompt, work, identify)) {
+    if (!dropped?.has(owner)) intervals.push([owner ?? first, start, end]);
+    times.add(start);
+    times.add(end);
+  }
+  return { anchors, intervals, trace: { anchors: [...anchors].filter(([, t]) => Number.isFinite(t)), times: [...times] } };
+}
+
+function collectAgentTurns(turns, records, source) {
   for (const { prompt, work } of transcriptTurns(records, startsTurn)) {
-    const identify = r => {
-      if (reply(r) && r.message.id) return r.message.id;
-      const event = r.uuid || (r.message?.id && r.message.id !== 'synthetic' && r.message.id !== '<synthetic>' ? r.message.id : '');
-      const scope = event || prompt.uuid || r.agentId || prompt.agentId || source;
-      return JSON.stringify(['agent-event', scope, prompt.timestamp, r.timestamp]);
-    };
-    const anchors = new Map();
-    for (const r of work) if (r.type === 'assistant') {
-      const t = ms(r);
-      const id = identify(r);
-      anchors.set(id, Math.max(anchors.get(id) ?? -Infinity, Number.isFinite(t) ? t : -Infinity));
-    }
-    if (!anchors.size) continue;
-    const intervals = [];
-    const first = anchors.keys().next().value;
-    for (const [owner, start, end] of workIntervals(prompt, work, identify)) {
-      const id = owner ?? first;
-      if (!mainIds.has(id)) intervals.push([id, start, end]);
-    }
-    if (intervals.length) {
-      const times = new Set();
-      for (const [, start, end] of intervals) { times.add(start); times.add(end); }
-      turns.push({ anchors, intervals, trace: { anchors: [...anchors].filter(([, t]) => Number.isFinite(t)), times: [...times] } });
-    }
+    const turn = clockTurn(prompt, work, source);
+    if (turn?.intervals.length) turns.push(turn);
   }
 }
 
@@ -340,11 +351,13 @@ function appendRange(ranges, id, start, end) {
 // Overlap counts for independent agents. Within copies of a turn, subtract the time
 // already seen for its replies, even if a partial copy attributes a whole gap to one ID.
 function unpaidAgentTime(turns, booked = new Map(), savedTraces = []) {
-  const claimed = new Map(), earned = new Map();
+  const history = new Map(), earned = new Map();
+  if (!turns.length) return { earned, history };
+  const claimed = new Map();
   for (const [id, ranges] of booked) if (ranges) claimed.set(id, ranges.map(r => [...r]));
   // A shared reply identifies the common prefix even if each copy omitted different
   // earlier replies. Work after the shared reply may belong to independent agents.
-  const history = new Map(), known = new Set();
+  const known = new Set();
   function remember(trace) {
     if (!trace.anchors.length) return;
     const key = JSON.stringify(trace);
@@ -416,15 +429,16 @@ function sessionStats(records, subagentRecords = [], sessionId = '') {
   if (!info) return null;
   const messages = new Map();
   collectUsage(messages, records);
-  const mainIds = new Set(messages.keys()), turns = [];
+  const { agentWork, agentTraces, ...stats } = info;
+  const turns = [];
   // Older callers pass a single flat transcript.
   const transcripts = Array.isArray(subagentRecords[0]) ? subagentRecords : [subagentRecords];
   for (const [index, agent] of transcripts.entries()) {
-    collectAgentTurns(turns, agent, mainIds, index);
+    collectAgentTurns(turns, agent, index);
     collectUsage(messages, agent);
   }
-  for (const ranges of unpaidAgentTime(turns).earned.values()) info.agentMs += rangeMs(ranges);
-  return withUsage(info, messages, finalCostRecord(records, sessionId)?.totalCostUSD ?? null);
+  for (const ranges of unpaidAgentTime(turns, agentWork, agentTraces).earned.values()) stats.agentMs += rangeMs(ranges);
+  return withUsage(stats, messages, finalCostRecord(records, sessionId)?.totalCostUSD ?? null);
 }
 
 // Same stamp and quoting as the band (hooks/band/metrics.ts), so the board reads both alike.
@@ -515,7 +529,6 @@ function readSession(id, copies) {
   if (!selected) return;
 
   const agentTurns = [];
-  const mainIds = new Set(messages.keys());
   for (const [name, files] of agentFiles) {
     // Worktrees may have overlapping or partial copies of the same agent's timeline.
     const copies = [];
@@ -525,9 +538,9 @@ function readSession(id, copies) {
       collectUsage(messages, records);
       copies.push(records);
     }
-    collectAgentTurns(agentTurns, copies.length > 1 ? mergeAgentCopies(copies) : copies[0] || [], mainIds, name);
+    collectAgentTurns(agentTurns, copies.length > 1 ? mergeAgentCopies(copies) : copies[0] || [], name);
   }
-  return { id, copies, accepts, ...selected, start, own, messages, mainIds, agentTurns };
+  return { id, copies, accepts, ...selected, start, own, messages, agentTurns };
 }
 
 // Shared events anchor partial copies. Between anchors take the earlier head of the two
@@ -606,8 +619,8 @@ function combinedMessages(sessions) {
   return best;
 }
 
-function retainedInfo(session, dropped, extra) {
-  if (!dropped.size) return { ...session.info, own: session.own };
+function prepareSession(session, dropped) {
+  if (!dropped.size) return { info: session.info, own: session.own };
   const models = new Map();
   let firstWorkMs = Infinity, lastWorkMs = -Infinity;
   for (const [id, message] of session.messages) {
@@ -616,7 +629,10 @@ function retainedInfo(session, dropped, extra) {
     lastWorkMs = Math.max(lastWorkMs, message.lastMs);
     models.set(message.model, (models.get(message.model) || 0) + 1);
   }
-  const { info, own, costTime } = forkInfo(session, dropped, lastWorkMs, !models.size);
+  return { ...forkInfo(session, dropped, lastWorkMs, !models.size), models, firstWorkMs };
+}
+
+function retainedInfo(session, { info, own, costTime, models, firstWorkMs }, extra) {
   if (info) return { ...info, own };
   if (!models.size && !(own > 0) && !extra) return null;
   // All main replies were copied. Subagent usage and updated counters do not start a turn.
@@ -879,10 +895,10 @@ function liveReceipt({ file, row, transcript, agentId, turnDurationMs }, priorRo
   const billed = new Map(prior.items.map(i => [typeof i === 'string' ? i : i[0], i]));
   // Each snapshot rounds to 0.1 minute. Their difference can be off by less than six seconds.
   const fits = duration => duration > 0 && Math.abs(duration - addedMs) < 6000;
-  let mainMs = 0;
+  let mainMs = 0, mainTiming;
   if (target.tokens === prior.tokens && !checkTime) return;
 
-  const agentTurns = [], mainIds = new Set();
+  const agentTurns = [];
   const messages = new Map(), cursors = {};
   const collect = (name, filename) => {
     const source = { previous: prior.cursors?.[name] };
@@ -890,16 +906,14 @@ function liveReceipt({ file, row, transcript, agentId, turnDurationMs }, priorRo
     collectUsage(messages, records);
     if (checkTime) {
       if (name === 'main') {
-        for (const id of messages.keys()) mainIds.add(id);
         if (mainTurns > 0) {
+          mainTiming = sessionInfo(records, promptRule(records), billed);
+          if (mainTiming?.turns !== mainTurns) mainTiming = null;
           if (!agentId && mainTurns === 1 && Number.isFinite(turnDurationMs)) mainMs = turnDurationMs;
-          else {
-            const info = sessionInfo(records, promptRule(records), billed);
-            if (info?.turns === mainTurns) mainMs = info.agentMs;
-          }
+          else if (mainTiming) mainMs = mainTiming.agentMs;
         }
       } else if (!fits(mainMs) && (!agentId || name === `agent-${agentId}.jsonl`)) {
-        collectAgentTurns(agentTurns, source.previous ? readRecords(filename) : records, mainIds, name);
+        collectAgentTurns(agentTurns, source.previous ? readRecords(filename) : records, name);
       }
     }
     if (source.cursor) cursors[name] = source.cursor;
@@ -933,18 +947,28 @@ function liveReceipt({ file, row, transcript, agentId, turnDurationMs }, priorRo
   }
   if (tokens === target.tokens && output === target.output) {
     const stats = { own: savedCost(row), items: added };
-    if (fits(mainMs)) stats.agentMs = target.minutes * 60000;
+    if (fits(mainMs)) {
+      stats.agentMs = target.minutes * 60000;
+      if (mainTiming && fits(mainTiming.agentMs)) {
+        stats.agentWork = mainTiming.agentWork;
+        stats.agentTraces = mainTiming.agentTraces;
+      }
+    }
     if (agentTurns.length) {
       const booked = new Map(prior.agentWork);
       for (const id of billed.keys()) if (!booked.has(id)) booked.set(id, null);
-      const { earned, history } = unpaidAgentTime(agentTurns, booked, prior.agentTraces);
+      if (mainTiming) for (const [id, ranges] of mainTiming.agentWork) {
+        if (booked.get(id) !== null) booked.set(id, (booked.get(id) || []).concat(ranges));
+      }
+      const { earned, history } = unpaidAgentTime(agentTurns, booked, [...prior.agentTraces, ...(mainTiming?.agentTraces || [])]);
       let measured = 0;
       for (const ranges of earned.values()) measured += rangeMs(ranges);
       if (measured > 0 && fits(mainMs + measured)) {
         stats.agentMs = target.minutes * 60000;
-        stats.agentWork = earned;
-        stats.agentTraces = new Set();
-        for (const id of earned.keys()) {
+        stats.agentWork = new Map(mainTiming?.agentWork);
+        stats.agentTraces = new Set(mainTiming?.agentTraces);
+        for (const [id, ranges] of earned) {
+          stats.agentWork.set(id, (stats.agentWork.get(id) || []).concat(ranges));
           for (const { trace } of history.get(id) || []) stats.agentTraces.add(trace);
         }
       }
@@ -1004,18 +1028,35 @@ function planRows(sessions, recorded, best, dir) {
     if (prefix) account(session.id, prefix, prefix.items, raw);
     else legacy.push(session);
   }
+  // Establish which main intervals each row actually owns before charging worker copies.
+  const pending = [...legacy, ...sessions.filter(s => !alreadyRecorded(recorded, s.id))];
+  const claimed = new Set(paid.keys()), prepared = new Map();
+  for (const session of pending) {
+    const dropped = new Set();
+    for (const id of session.messages.keys()) {
+      if (claimed.has(id)) dropped.add(id);
+      claimed.add(id);
+    }
+    const result = prepareSession(session, dropped);
+    prepared.set(session, result);
+    if (!result.info) continue;
+    for (const [id, ranges] of result.info.agentWork) {
+      if (booked.get(id) !== null) booked.set(id, (booked.get(id) || []).concat(ranges));
+    }
+    for (const trace of result.info.agentTraces) savedTraces.push(trace);
+  }
   const { earned, history } = unpaidAgentTime(sessions.flatMap(s => s.agentTurns), booked, savedTraces);
-  // With no demonstrable historical snapshot, keep the old row's first claim on unaccounted replies.
-  for (const session of [...legacy, ...sessions.filter(s => !alreadyRecorded(recorded, s.id))]) {
+  for (const session of pending) {
     const raw = olderRows.get(session.id) ?? olderRows.get(session.id.slice(0, 8));
-    const dropped = new Set(), items = [];
+    const base = prepared.get(session);
+    const items = [];
     let extra;
-    const agentWork = new Map(), agentTraces = new Set();
+    const agentWork = new Map(base.info?.agentWork), agentTraces = new Set(base.info?.agentTraces);
     let agentMs = 0;
     function bookTime(id, alreadyPaid) {
       const ranges = earned.get(id);
-      if (!session.mainIds.has(id) && (!alreadyPaid || ranges?.length)) {
-        agentWork.set(id, ranges || []);
+      if (!alreadyPaid || ranges?.length) {
+        agentWork.set(id, (agentWork.get(id) || []).concat(ranges || []));
         if (ranges) agentMs += rangeMs(ranges);
         for (const { trace } of history.get(id) || []) agentTraces.add(trace);
       }
@@ -1026,7 +1067,6 @@ function planRows(sessions, recorded, best, dir) {
       const prior = paid.get(id);
       bookTime(id, prior);
       if (!prior) { items.push(item); continue; }
-      dropped.add(id);
       item[1] = Math.max(0, item[1] - prior[0]);
       item[2] = Math.max(0, item[2] - prior[1]);
       item[3] = item[3] === null || prior[2] === null ? null : Math.max(0, item[3] - prior[2]);
@@ -1037,12 +1077,12 @@ function planRows(sessions, recorded, best, dir) {
     }
     for (const turn of session.agentTurns) {
       for (const [id, end] of turn.anchors) {
-        if (session.messages.has(id) || agentWork.has(id)) continue;
+        if (session.messages.has(id) || (agentWork.has(id) && !earned.has(id))) continue;
         if (earned.has(id)) extra ??= { lastMs: end };
         bookTime(id, booked.has(id));
       }
     }
-    const info = retainedInfo(session, dropped, extra);
+    const info = retainedInfo(session, base, extra);
     if (info) {
       info.agentMs += agentMs;
       info.agentWork = agentWork;

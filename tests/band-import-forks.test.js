@@ -195,6 +195,11 @@ test('a resumed main turn preserves the earlier agent receipt for a later fork',
     { type: 'user', timestamp: at('05:06'), message: { content: [{ type: 'tool_result' }] } }]);
   run();
   assert.deepEqual(rows().map(r => r.agent_minutes), ['2.7', '3.6']);
+  write('cccc', resumed);
+  write('cccc/subagents/agent-copy', [...resumed,
+    { type: 'user', timestamp: at('08:00'), message: { content: [{ type: 'tool_result' }] } }]);
+  run();
+  assert.deepEqual(rows().slice(-1).map(r => [r.agent_minutes, +r.turns, +r.tokens_total]), [['1.0', 0, 0]]);
 });
 
 test('a worker turn ending in an error keeps its time and contributes no billed reply', t => {
@@ -220,6 +225,36 @@ test('a worker turn ending in an error keeps its time and contributes no billed 
   write('cccc/subagents/agent-own', [{ ...scope, uuid: 'separate-failure' }, error]);
   run();
   assert.deepEqual(rows().slice(-1).map(r => [r.agent_minutes, +r.turns, +r.tokens_total]), [['1.0', 0, 0]]);
+});
+
+test('a worker copy keeps just the work after the measured main intervals', t => {
+  const { write, rows } = fixture(t);
+  const main = [prompt('00:00', 'Main'), priced('00:10', 'shared', 11)];
+  const error = { type: 'assistant', uuid: 'local-error', timestamp: at('01:10'), message: { model: '<synthetic>' } };
+  const failed = [...main, error];
+  const worker = [...failed, prompt('02:00', 'New work'), priced('02:10', 'worker', 11)];
+  const copied = sessionStats(failed, worker);
+  assert.deepEqual([copied.agentMs, copied.tokens, copied.turns], [80000, 22, 1]);
+  const extended = [...main, { type: 'user', timestamp: at('01:10'), message: { content: [{ type: 'tool_result' }] } }];
+  const tail = sessionStats(main, extended);
+  assert.deepEqual([tail.agentMs, tail.tokens, tail.turns], [70000, 11, 1]);
+  write('aaaa', failed);
+  write('aaaa/subagents/agent-copy', worker);
+  run();
+  assert.deepEqual(rows().map(r => [r.agent_minutes, +r.tokens_total, +r.turns]), [['1.3', 22, 1]]);
+});
+
+test('a later worker extends a main reply after the main transcript is removed', t => {
+  const { write, rows } = fixture(t);
+  const original = [prompt('00:00', 'Main'), priced('00:10', 'shared', 11)];
+  const file = write('aaaa', original);
+  run();
+  fs.unlinkSync(file);
+  write('bbbb', original);
+  write('bbbb/subagents/agent-copy', [...original,
+    { type: 'user', timestamp: at('01:10'), message: { content: [{ type: 'tool_result' }] } }]);
+  run();
+  assert.deepEqual(rows().map(r => [r.agent_minutes, +r.tokens_total, +r.turns]), [['0.2', 11, 1], ['1.0', 0, 0]]);
 });
 
 test('parent and fork keep three replies, two turns and their own work', t => {
