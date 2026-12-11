@@ -193,6 +193,12 @@ Merges two native hooks into `~/.cursor/hooks.json` (add `--project` to write `<
 
 Set the level for every new session with the `PONYTAIL_DEFAULT_MODE` env var (`lite`/`full`/`ultra`/`off`), or a `defaultMode` field in `~/.config/ponytail/config.json` (`%APPDATA%\ponytail\config.json` on Windows). The default is `full`.
 
+`/ponytail default <mode>` (`off`, `lite`, `full` or `ultra`) saves that default to the same config file from inside a session, so it survives restarts. A plain `/ponytail <mode>` changes only the current session. If the config file is not valid JSON, the save is refused and the file is left as it is.
+
+The codebase map, which SessionStart adds to the ruleset, lists the folders and top-level names of your source files. `PONYTAIL_MAP=0` turns it off. `PONYTAIL_MAP_CHARS` sets its size: the default is 2000 characters, values above 20000 are capped at 20000, and a value that is not a positive whole number keeps the default.
+
+In pi, `hideStatus` (or `PONYTAIL_HIDE_STATUS=1`) hides the status-bar badge, and `quietStartup` (or `PONYTAIL_QUIET_STARTUP=1`) silences the "Ponytail loaded" startup notice. Both can be set in `config.json`. An environment variable overrides the file.
+
 While active, the ruleset is also injected into every subagent spawned via the Agent tool. To scope that to specific agent types (say, keep it off read-only search agents), set the `PONYTAIL_SUBAGENT_MATCHER` env var to a regex tested against the subagent's `agent_type`. It is unanchored and case-insensitive: `explore|general` matches either, `^general$` is exact, and plugin agent types look like `plugin:name`. Unset means inject into every subagent (the default); an invalid regex, or a subagent whose type the platform doesn't report, also falls back to injecting.
 
 ## Skills CLI
@@ -226,6 +232,7 @@ Jules (Google) reads `AGENTS.md` from the repository root, which this repo ships
 | Host | Command |
 |------|---------|
 | Claude Code | `/plugin remove ponytail` |
+| GitHub Copilot CLI | `copilot plugin uninstall ponytail@ponytail`, then `copilot plugin marketplace remove ponytail` |
 | Codex | `codex plugin remove ponytail` |
 | Devin CLI | `devin plugins remove ponytail` |
 | Grok Build | `grok plugin uninstall ponytail` |
