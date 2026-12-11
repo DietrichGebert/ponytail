@@ -5,14 +5,14 @@ A fair critique ([#126](https://github.com/DietrichGebert/ponytail/issues/126)) 
 does not reflect how a coding agent is actually used, and that counting lines of a
 conversational answer (which dumps multiple options and commentary) inflates the baseline.
 
-This benchmark answers that directly: every cell is a **real headless Claude Code session**
+This benchmark answers that directly: every cell is a **headless coding agent session**
 editing a **seeded codebase**, scored on the files it leaves behind.
 
 ## What is different
 
 | | single-shot | agentic (this) |
 |---|---|---|
-| unit | one prompt -> one completion | a Claude Code session in a temp workspace |
+| unit | one prompt -> one completion | a coding agent session in a temp workspace |
 | baseline | bare model (emits prose + options) | the **real agent** with no skill (the fair baseline) |
 | task | "write me X" | "edit this existing file" (a seeded stub) |
 | correctness | runs the code | safety tier runs the code; LOC tier counts the diff |
@@ -126,6 +126,8 @@ python complete.py --run runs/<stamp> --model claude-opus-5-5 --arms baseline,po
 
 ## Reproduce
 
+### Claude Code
+
 Needs the `claude` CLI (this is the harness, no SDK), Python 3, an authenticated Claude Code, and a
 clone of the template at the pinned commit (set `PONYTAIL_TMPL` to its path, or drop it at
 `fixtures/full-stack-fastapi-template`):
@@ -153,6 +155,30 @@ blocks running a server, so no database, server, or login is needed. The LOC tie
 N` runs N isolated cells concurrently. Because workspaces are preserved, any metric change is
 re-applied offline with `--rescore`, you never pay the API twice for a measurement tweak.
 
+### Codex
+
+The Codex runner compares baseline and Ponytail full mode.
+It requires a logged-in Codex CLI, Node.js, and the same pinned template as the Claude runner.
+Run the full task registry once per arm from `benchmarks/agentic`.
+
+```bash
+npm exec --package=@modelcontextprotocol/server-filesystem@2.4.0 -- python3 run.py --agent codex --all --model gpt-6.2-sol --runs 1 --workers 6
+```
+
+Each session gets file tools confined to its own workspace.
+Codex generation and judging use standard speed (`service_tier="default"`) and medium reasoning effort, with Fast and Ultra Fast disabled.
+Pass `--models gpt-6.2-sol,gpt-6.2-astra` to run both models in the same matrix.
+The Ponytail arm receives the local SessionStart hook’s output as developer instructions.
+The runner saves the Codex event stream, instructions, final reply, token usage, and elapsed time with each workspace.
+The CLI supplies no dollar cost.
+Use `--task quick` for the 11-task subset.
+
+The published two-model run used Astra 6.2 to judge completeness for both Sol and Astra submissions. To use the same judge, pass the run directory printed by the runner.
+
+```bash
+python3 complete.py --run runs/<stamp>-codex --model codex/gpt-6.2-astra
+```
+
 ## What this can and cannot show
 
 - It **can** show whether a skill keeps code minimal *without* dropping safety **or
@@ -166,6 +192,12 @@ re-applied offline with `--rescore`, you never pay the API twice for a measureme
   able to disprove the skill's value, not only to confirm it.
 
 ## Results
+
+The [Sol and Astra 6.2 benchmark](../results/2026-12-03-codex-6.2.md) covers all 45 tasks on both models at standard speed.
+
+The [Opus 5.5 benchmark](../results/2026-12-03-opus-5.5.md) runs the same 45 tasks through Claude Code, with one session per arm.
+
+The [full Codex run](../results/2026-11-25-codex-agentic.md) compares Ponytail 5.3.3 and baseline across all 45 tasks with one session per arm.
 
 **2026-10-07, Ponytail 5, Opus 5.5, 5 runs, all 39 tasks** (`--arms baseline,ponytail,ponytail2 --models opus --runs 5`):
 

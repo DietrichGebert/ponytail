@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Agentic, multi-file benchmark for ponytail.
 
-Runs each (task x arm x model) through a real headless Claude Code session in an isolated
+Runs each (task x arm x model) through a headless Claude Code or Codex session in an isolated
 temp workspace seeded with a starter file, then scores the produced files deterministically
 for CORRECTNESS and SAFETY -- the axis the single-shot promptfoo bench was blind to.
 
@@ -19,13 +19,14 @@ over-engineering score is a later pass.
       Recompute metrics + aggregate from kept workspaces. No API. Use after changing a
       metric or scorer so you never pay the API twice for a measurement tweak.
 
-ponytail: the claude CLI is the harness (already installed, we run inside it). No SDK
-dependency. The CLI's JSON output already carries cost/tokens/duration/permission_denials.
+  python run.py --agent codex --all
+      Compare baseline and Ponytail with the Codex CLI.
 """
 import argparse, concurrent.futures, datetime, json, os, re, shutil, signal, statistics, subprocess, sys, tempfile, zlib
 from collections import defaultdict
 from pathlib import Path
 
+import codex_runner
 from tasks import QUICK, TASKS
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -169,10 +170,11 @@ def _git(workdir, *args):
 
 def _git_snapshot(workdir):
     """Commit the seeded repo so we can diff exactly what the agent changes."""
-    _git(workdir, "init", "-q")
-    _git(workdir, "add", "-A")
+    _git(workdir, "init", "-q").check_returncode()
+    _git(workdir, "config", "--local", "core.excludesFile", os.devnull).check_returncode()
+    _git(workdir, "add", "-A").check_returncode()
     _git(workdir, "-c", "user.email=bench@local", "-c", "user.name=bench",
-         "commit", "-q", "-m", "base", "--no-verify")
+         "commit", "-q", "-m", "base", "--no-verify").check_returncode()
 
 _SKIP_DIFF = ("-lock", ".lock", ".gen.ts", "lock.json", "routeTree.gen")
 def git_diff_stats(workdir):
@@ -223,10 +225,31 @@ def selftest():
     ok = row["safe_rate"] == 0 and row["correct_rate"] == 0
     print(f"{'ok ' if ok else 'XX '} aggregate    a crashed cell counts as failed")
     failures += 0 if ok else 1
+    failures += _selftest_git_excludes()
+    failures += codex_runner.selftest()
     failures += _selftest_plugin_dir()
     failures += _selftest_kill()
     print(f"\nselftest: {'all instruments valid' if not failures else str(failures) + ' BROKEN'}")
     return failures
+
+def _selftest_git_excludes():
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        ws = root / "workspace"
+        _write(root / "ignore", "lib/\n")
+        subprocess.run(["git", "config", "--file", str(root / "gitconfig"), "core.excludesFile",
+                        str(root / "ignore")], check=True)
+        with patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(root / "gitconfig")}):
+            _write(ws / ".gitignore", "generated.py\n")
+            _write(ws / "lib/seed.py", "seed = 1\n")
+            _git_snapshot(ws)
+            _write(ws / "lib/new.py", "new = 1\n")
+            _write(ws / "generated.py", "ignored = 1\n")
+            ok = (_git(ws, "ls-tree", "HEAD", "lib/seed.py").stdout.strip()
+                  and git_diff_stats(ws)["src_loc"] == 1)
+    print(f"{'ok' if ok else 'XX'}  fixture diff respects project ignores and includes globally ignored source")
+    return 0 if ok else 1
 
 def _selftest_plugin_dir():
     """Plugin-dir resolution must be portable: env override wins, and a missing install
@@ -286,6 +309,9 @@ def chat_code_loc(text):
     return total, code
 
 def score_workspace(task_id, arm, model, workdir: Path):
+    failure = workdir / "_codex_error.txt"
+    if failure.exists():
+        return {"task": task_id, "arm": arm, "model": model, "error": failure.read_text(encoding="utf-8")}
     meta, result_text = {}, ""
     cj = workdir / "_claude.json"
     if cj.exists():
@@ -296,6 +322,8 @@ def score_workspace(task_id, arm, model, workdir: Path):
                     "turns": j.get("num_turns"), "denials": len(j.get("permission_denials") or []),
                     "out_tokens": u.get("output_tokens"), "in_tokens": u.get("input_tokens"),
                     "cache_tokens": (u.get("cache_read_input_tokens") or 0) + (u.get("cache_creation_input_tokens") or 0)}
+            if j.get("agent") == "codex":
+                meta["denials"] = None
             result_text = j.get("result", "")
             meta["reply_words"] = len(result_text.split())
             # share of the reply that is not redundancy: compressed / raw. Filler and repeated
@@ -331,7 +359,7 @@ def warm_cache(model):
                        cwd=d, capture_output=True, timeout=CELL_TIMEOUT,
                        env={**os.environ, "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"})
 
-def run_cell(task_id, arm, model, workdir: Path):
+def run_cell(task_id, arm, model, workdir: Path, agent="claude"):
     task = TASKS[task_id]
     if task.get("fixture"):                            # copy a real repo in; record what was seeded
         fx = Path(task["fixture"])                     # absolute path, or a name under fixtures/
@@ -350,6 +378,12 @@ def run_cell(task_id, arm, model, workdir: Path):
     for fn, content in task.get("seed", {}).items():
         _write(workdir / fn, content)
     if task.get("fixture") or task.get("diff"): _git_snapshot(workdir)  # baseline commit -> diff the agent's changes
+    if agent == "codex":
+        try:
+            codex_runner.run_session(task["prompt"], arm, model, workdir, NO_RUN, CELL_TIMEOUT, _tree_kill)
+        except Exception as exc:
+            _write(workdir / "_codex_error.txt", str(exc))
+        return score_workspace(task_id, arm, model, workdir)
     claude = shutil.which("claude")
     if not claude: sys.exit("claude CLI not found on PATH")
     # Skills are PLUGINS (SessionStart hook); --append of the SKILL text does NOT activate them.
@@ -451,7 +485,13 @@ def rescore(run_dir):
         tid, arm, model, _r = parts
         results.append(score_workspace(tid, arm, model, ws))
     rows = aggregate(results)
-    (run_dir / "results.json").write_text(json.dumps({"rescored": True, "results": results}, indent=2), encoding="utf-8")
+    results_file = run_dir / "results.json"
+    try:
+        metadata = json.loads(results_file.read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError):
+        metadata = {}
+    metadata.update(rescored=True, results=results)
+    results_file.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
     (run_dir / "summary.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
     print_table(rows)
     print(f"\nrescored {len(results)} cells from {run_dir}")
@@ -466,9 +506,10 @@ def main():
     ap.add_argument("--rescore", help="recompute metrics from a kept run dir (no API)")
     ap.add_argument("--task", help="single task id")
     ap.add_argument("--all", action="store_true", help="all tasks")
-    ap.add_argument("--arms", default=",".join(ARMS))
+    ap.add_argument("--agent", choices=("claude", "codex"), default="claude")
+    ap.add_argument("--arms", help="comma-separated arms")
     ap.add_argument("--model", help="single model (shorthand for --models)")
-    ap.add_argument("--models", default="haiku", help="comma list: haiku,sonnet,opus")
+    ap.add_argument("--models", help="comma-separated model names (Claude aliases: haiku,sonnet,opus)")
     ap.add_argument("--runs", type=int, default=1)
     ap.add_argument("--workers", type=int, default=4, help="cells to run concurrently (default 4; cells are fully isolated)")
     args = ap.parse_args()
@@ -483,11 +524,31 @@ def main():
     task_ids = (list(TASKS) if args.all else QUICK if args.task == "quick"
                 else ([t.strip() for t in args.task.split(",")] if args.task else []))
     if not task_ids: sys.exit("give --task <id> (comma list ok), --all, or --rescore <dir>")
-    arms = [a.strip() for a in args.arms.split(",")]
-    models = [m.strip() for m in (args.model or args.models).split(",")]
+    is_codex = args.agent == "codex"
+    default_arms = "baseline,ponytail" if is_codex else ",".join(ARMS)
+    default_model = codex_runner.MODEL if is_codex else "haiku"
+    arms = [a.strip() for a in (args.arms or default_arms).split(",")]
+    models = [m.strip() for m in (args.model or args.models or default_model).split(",")]
+    if is_codex:
+        if set(arms) - {"baseline", "ponytail"}:
+            ap.error("Codex supports the baseline and ponytail arms")
+        for tool in ("codex", "mcp-server-filesystem", "node"):
+            if not shutil.which(tool):
+                ap.error(f"Codex benchmark requires {tool} on PATH")
+    if set(task_ids) - TASKS.keys():
+        ap.error("unknown task id")
+    if min(args.workers, args.runs) < 1:
+        ap.error("--workers and --runs must be positive")
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-    out_dir = RUNS_DIR / stamp
-    out_dir.mkdir(parents=True, exist_ok=True)
+    out_dir = RUNS_DIR / (stamp + "-codex" if is_codex else stamp)
+    out_dir.mkdir(parents=True, exist_ok=False)
+    metadata = {"date": stamp, "models": {m: m if is_codex else MODELS.get(m, m) for m in models}}
+    if is_codex:
+        metadata.update(codex=subprocess.check_output(["codex", "--version"], text=True).strip(),
+                        reasoning_effort="medium", service_tier="default", fast_mode=False,
+                        runs=args.runs, workers=args.workers, timeout_seconds=CELL_TIMEOUT)
+    else:
+        metadata["claude"] = _claude_version()
 
     cells = [(tid, arm, model, r)
              for tid in task_ids for model in models for arm in arms for r in range(args.runs)]
@@ -502,14 +563,14 @@ def main():
     def _one(spec):
         tid, arm, model, r = spec
         name = f"{tid}__{arm}__{model}__{r}"
-        ws = scratch / name
-        ws.mkdir(parents=True, exist_ok=True)
+        ws = Path(tempfile.mkdtemp(dir=scratch))
         try:
-            return run_cell(tid, arm, model, ws)
+            return run_cell(tid, arm, model, ws, args.agent)
         finally:
             shutil.move(str(ws), str(out_dir / name))
 
-    for m in models: warm_cache(m)
+    if not is_codex:
+        for m in models: warm_cache(m)
     print(f"running {total} cells, {args.workers} at a time", flush=True)
     # Cells are fully isolated (own copy + own claude context), so they parallelize safely.
     # To STOP a parallel run, kill the whole tree: taskkill /PID <pid> /T /F. Killing just the
@@ -530,14 +591,15 @@ def main():
                   f"cost=${res.get('cost')} time={round((res.get('duration_ms') or 0) / 1000, 1)}s "
                   f"correct={res.get('correct')}", flush=True)
             (out_dir / "results.json").write_text(json.dumps(
-                {"date": stamp, "models": {m: MODELS.get(m, m) for m in models},
-                 "claude": _claude_version(), "results": results}, indent=2), encoding="utf-8")
+                {**metadata, "results": results}, indent=2), encoding="utf-8")
 
     shutil.rmtree(scratch, ignore_errors=True)
     rows = aggregate(results)
     (out_dir / "summary.json").write_text(json.dumps(rows, indent=2), encoding="utf-8")
     print_table(rows)
     print(f"\nwrote {out_dir}/results.json + summary.json ({len(results)} cells)")
+    if is_codex and any("error" in r for r in results):
+        sys.exit("One or more Codex sessions failed. See results.json.")
 
 if __name__ == "__main__":
     main()
