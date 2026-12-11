@@ -90,11 +90,13 @@ function promptRule(records, current = legacyPrompt) {
 // Only what the numbers need from one record: a long session's transcript can pass 500 MB.
 function slim(r) {
   const m = r.message || {};
+  const timingIdentity = startsTurn(r) || (r.type === 'assistant' && !(reply(r) && m.id));
   const c = human(r) || (!hasOrigin(r) && legacyPrompt(r)) ? m.content : undefined;
   const text = typeof c === 'string' ? c.slice(0, 500)
     : Array.isArray(c) ? c.filter(b => b && b.type === 'text').slice(0, 1).map(b => ({ type: 'text', text: String(b.text).slice(0, 500) })) : undefined;
   return {
-    type: r.type, timestamp: r.timestamp, turnOrigin: r.turnOrigin, origin: r.origin && { kind: r.origin.kind },
+    type: r.type, uuid: timingIdentity ? r.uuid : undefined, agentId: timingIdentity ? r.agentId : undefined,
+    timestamp: r.timestamp, turnOrigin: r.turnOrigin, origin: r.origin && { kind: r.origin.kind },
     isMeta: r.isMeta, isSidechain: r.isSidechain, entrypoint: r.entrypoint, toolResult: toolResult(r),
     sessionId: r.sessionId, customTitle: r.customTitle, totalCostUSD: r.totalCostUSD,
     message: { id: m.id, model: m.model, usage: m.usage, content: text },
@@ -204,6 +206,37 @@ function finalCostRecord(records, sessionId, dropped) {
   return null;
 }
 
+function* transcriptTurns(records, starts) {
+  let prompt;
+  let work = [];
+  for (const r of records) {
+    if (starts(r)) {
+      if (prompt && work.length) yield { prompt, work };
+      prompt = r;
+      work = [];
+    } else if (prompt && (r.type === 'assistant' || (r.type === 'user' && toolResult(r)))) {
+      work.push(r);
+    }
+  }
+  if (prompt && work.length) yield { prompt, work };
+}
+
+// Each reply owns the preceding interval and any following tool results. A copied reply
+// remains a time boundary. Long waits and timestamps that move backwards add no time.
+function* workIntervals(prompt, work, identify) {
+  let prev = ms(prompt);
+  let owner;
+  for (const r of work) {
+    const t = ms(r);
+    if (r.type === 'assistant' && (!Number.isFinite(t) || !Number.isFinite(prev) || t >= prev)) {
+      owner = identify(r);
+    }
+    if (!Number.isFinite(t)) continue;
+    if (Number.isFinite(prev) && t > prev) yield [owner, prev, t];
+    prev = Math.max(Number.isFinite(prev) ? prev : t, t);
+  }
+}
+
 function sessionInfo(records, accepts = promptRule(records), dropped) {
   const prompts = records.filter(accepts);
   if (prompts.length === 0) return null;
@@ -220,33 +253,24 @@ function sessionInfo(records, accepts = promptRule(records), dropped) {
   const models = Object.keys(replies);
   if (models.length === 0) return null;
 
-  // A turn starts with any new message: a typed prompt, a slash command (not marked as typed) or a
-  // background notification. It lasts until the model's last reply or tool result before the next
-  // one, so time waiting between messages, even days before a session is reopened, never counts.
   let turns = 0;
   let agentMs = 0;
   let firstOwnedPrompt;
-  const starts = accepts === human ? startsTurn : legacyTurn;
-  const at = records.map((r, i) => (starts(r) ? i : -1)).filter(i => i >= 0);
-  for (let k = 0; k < at.length; k++) {
-    const work = records.slice(at[k] + 1, k + 1 < at.length ? at[k + 1] : records.length)
-      .filter(r => r.type === 'assistant' || (r.type === 'user' && toolResult(r)));
+  const agentWork = new Map(), agentTraces = new Set();
+  for (const { prompt, work } of transcriptTurns(records, accepts === human ? startsTurn : legacyTurn)) {
     if (!work.some(r => r.type === 'assistant' && !dropped?.has(r.message?.id) && (!copiedMain || reply(r)))) continue;
     turns++;
-    const prompt = records[at[k]];
     if (copiedMain && !firstOwnedPrompt && accepts(prompt)) {
       const text = promptText(prompt);
       if (readableTitle(text)) firstOwnedPrompt = text;
     }
-    // A copied reply is still a time boundary within a partly copied turn.
-    let prev = ms(prompt);
-    let owned = true;
-    for (const r of work) {
-      const t = ms(r);
-      if (!Number.isFinite(t)) continue;
-      if (r.type === 'assistant' && (!Number.isFinite(prev) || t >= prev)) owned = !dropped?.has(r.message?.id);
-      if (owned && Number.isFinite(prev) && t > prev && t - prev <= IDLE_MS) agentMs += t - prev;
-      prev = Math.max(Number.isFinite(prev) ? prev : t, t);
+    const clock = clockTurn(prompt, work, 'main', dropped);
+    agentTraces.add(clock.trace);
+    for (const id of clock.anchors.keys()) if (!dropped?.has(id) && !agentWork.has(id)) agentWork.set(id, []);
+    for (const [id, start, end] of clock.intervals) {
+      if (end - start > IDLE_MS) continue;
+      appendRange(agentWork, id, start, end);
+      agentMs += end - start;
     }
   }
   if (turns === 0) return null;
@@ -259,7 +283,7 @@ function sessionInfo(records, accepts = promptRule(records), dropped) {
     name: (titled.length ? titled[titled.length - 1].customTitle.trim() : first.split('\n')[0]).slice(0, 60),
     model: models.sort((a, b) => replies[b] - replies[a])[0],
     turns,
-    agentMs,
+    agentMs, agentWork, agentTraces,
   };
 }
 
@@ -282,13 +306,140 @@ function withUsage(info, messages, own) {
   return { ...info, tokens, output, own, estimate, cost: known.length ? Math.max(...known) : null };
 }
 
+// A sidechain's own prompts start its clock. A local error also ends work, even when
+// Claude records no billable reply. Its event identity is used only for timing.
+function clockTurn(prompt, work, source, dropped) {
+  const firstModel = work.find(r => reply(r) && r.message.id);
+  const identify = r => {
+    if (reply(r) && r.message.id) return r.message.id;
+    const event = r.uuid || (r.message?.id && r.message.id !== 'synthetic' && r.message.id !== '<synthetic>' ? r.message.id : '');
+    const scope = event || prompt.uuid || r.agentId || prompt.agentId || firstModel?.message.id || source;
+    return JSON.stringify(['agent-event', scope, prompt.timestamp, r.timestamp]);
+  };
+  const anchors = new Map();
+  for (const r of work) if (r.type === 'assistant') {
+    const t = ms(r);
+    const id = identify(r);
+    anchors.set(id, Math.max(anchors.get(id) ?? -Infinity, Number.isFinite(t) ? t : -Infinity));
+  }
+  if (!anchors.size) return;
+  const intervals = [], times = new Set();
+  const first = anchors.keys().next().value;
+  for (const [owner, start, end] of workIntervals(prompt, work, identify)) {
+    const id = owner ?? first;
+    if (!dropped?.has(id)) intervals.push([id, start, end]);
+    times.add(start);
+    times.add(end);
+  }
+  return { anchors, intervals, trace: { anchors: [...anchors].filter(([, t]) => Number.isFinite(t)), times: [...times] } };
+}
+
+function collectAgentTurns(turns, records, source) {
+  for (const { prompt, work } of transcriptTurns(records, startsTurn)) {
+    const turn = clockTurn(prompt, work, source);
+    if (turn) turns.push(turn);
+  }
+}
+
+function appendRange(ranges, id, start, end) {
+  if (!ranges.has(id)) ranges.set(id, []);
+  const list = ranges.get(id);
+  const last = list[list.length - 1];
+  if (last && last[1] === start) last[1] = end;
+  else list.push([start, end]);
+}
+
+// Overlap counts for independent agents. Within copies of a turn, subtract the time
+// already seen for its replies, even if a partial copy attributes a whole gap to one ID.
+function unpaidAgentTime(turns, booked = new Map(), savedTraces = []) {
+  const history = new Map(), earned = new Map();
+  if (!turns.length) return { earned, history };
+  const claimed = new Map();
+  for (const [id, ranges] of booked) if (ranges) claimed.set(id, ranges.map(r => [...r]));
+  // A shared reply identifies the common prefix even if each copy omitted different
+  // earlier replies. Work after the shared reply may belong to independent agents.
+  const known = new Set();
+  function remember(trace) {
+    if (!trace.anchors.length) return;
+    const key = JSON.stringify(trace);
+    if (known.has(key)) return;
+    known.add(key);
+    for (const [id, end] of trace.anchors) {
+      if (!history.has(id)) history.set(id, []);
+      history.get(id).push({ trace, end });
+    }
+  }
+  for (const trace of savedTraces) remember(trace);
+  for (const turn of turns) remember(turn.trace);
+  for (const { anchors, intervals } of turns.sort((a, b) => b.anchors.size - a.anchors.size || b.intervals.length - a.intervals.length)) {
+    const covered = [], prefixes = new Map();
+    for (const [id, end] of anchors) {
+      for (const range of claimed.get(id) || []) covered.push(range);
+      for (const old of history.get(id) || []) {
+        const until = Math.min(end, old.end);
+        prefixes.set(old.trace, Math.max(prefixes.get(old.trace) ?? -Infinity, until));
+      }
+    }
+    const boundaries = new Set();
+    for (const [trace, until] of prefixes) {
+      for (const t of trace.times) if (t <= until) boundaries.add(t);
+      for (const [id] of trace.anchors) for (const [from, to] of claimed.get(id) || []) {
+        if (from < until) covered.push([from, Math.min(to, until)]);
+      }
+    }
+    covered.sort((a, b) => a[0] - b[0]);
+    const times = [...boundaries].sort((a, b) => a - b);
+    let i = 0, j = 0;
+    function book(id, start, end) {
+      let at = start;
+      const add = until => {
+        if (until <= at) return;
+        appendRange(claimed, id, at, until);
+        if (booked.get(id) !== null) appendRange(earned, id, at, until);
+      };
+      while (i < covered.length && covered[i][0] < end) {
+        const [from, to] = covered[i];
+        add(from);
+        at = Math.max(at, to);
+        if (to > end) break;
+        i++;
+      }
+      add(end);
+    }
+    for (const [id, start, end] of intervals) {
+      // A gap looks idle in a partial transcript until another copy supplies a checkpoint.
+      let prev = start;
+      if (end - start > IDLE_MS) {
+        while (j < times.length && times[j] < end) {
+          const t = times[j++];
+          if (t <= prev) continue;
+          if (t - prev <= IDLE_MS) book(id, prev, t);
+          prev = t;
+        }
+      }
+      if (end - prev <= IDLE_MS) book(id, prev, end);
+    }
+  }
+  return { earned, history };
+}
+
+const rangeMs = ranges => ranges.reduce((sum, [from, to]) => sum + to - from, 0);
+
 function sessionStats(records, subagentRecords = [], sessionId = '') {
   const info = sessionInfo(records);
   if (!info) return null;
   const messages = new Map();
   collectUsage(messages, records);
-  collectUsage(messages, subagentRecords);
-  return withUsage(info, messages, finalCostRecord(records, sessionId)?.totalCostUSD ?? null);
+  const { agentWork, agentTraces, ...stats } = info;
+  const turns = [];
+  // Older callers pass a single flat transcript.
+  const transcripts = Array.isArray(subagentRecords[0]) ? subagentRecords : [subagentRecords];
+  for (const [index, agent] of transcripts.entries()) {
+    collectAgentTurns(turns, agent, index);
+    collectUsage(messages, agent);
+  }
+  for (const ranges of unpaidAgentTime(turns, agentWork, agentTraces).earned.values()) stats.agentMs += rangeMs(ranges);
+  return withUsage(stats, messages, finalCostRecord(records, sessionId)?.totalCostUSD ?? null);
 }
 
 // Same stamp and quoting as the band (hooks/band/metrics.ts), so the board reads both alike.
@@ -347,6 +498,7 @@ function readSession(id, copies) {
   let own = null;
   let start = Infinity;
   const messages = new Map();
+  const agentFiles = new Map();
   for (const copy of copies) {
     let records;
     try { records = readRecords(copy.p, copy); } catch (e) { records = []; }
@@ -370,13 +522,60 @@ function readSession(id, copies) {
     let files;
     try { files = fs.readdirSync(copy.sub); } catch (e) { continue; }
     for (const file of files.filter(f => /^agent-.*\.jsonl$/.test(f))) {
-      let agent;
-      try { agent = readRecords(path.join(copy.sub, file)); } catch (e) { continue; }
-      collectUsage(messages, agent);
+      if (!agentFiles.has(file)) agentFiles.set(file, []);
+      agentFiles.get(file).push(path.join(copy.sub, file));
     }
   }
   const selected = best.get(accepts);
-  return selected && { id, copies, accepts, ...selected, start, own, messages };
+  if (!selected) return;
+
+  const agentTurns = [];
+  for (const [name, files] of agentFiles) {
+    // Worktrees may have overlapping or partial copies of the same agent's timeline.
+    const copies = [];
+    for (const file of files) {
+      let records;
+      try { records = readRecords(file); } catch (e) { continue; }
+      collectUsage(messages, records);
+      copies.push(records);
+    }
+    collectAgentTurns(agentTurns, copies.length > 1 ? mergeAgentCopies(copies) : copies[0] || [], name);
+  }
+  return { id, copies, accepts, ...selected, start, own, messages, agentTurns };
+}
+
+// Shared events anchor partial copies. Between anchors take the earlier head of the two
+// remaining streams. Sorting a single stream would turn out-of-order replies into active time.
+function mergeAgentCopies(copies) {
+  let merged = new Map();
+  for (const records of copies) {
+    const incoming = new Map();
+    for (const r of records) {
+      const kind = startsTurn(r) ? 'prompt' : r.type === 'assistant' ? 'reply' : toolResult(r) ? 'tool' : '';
+      if (!kind) continue;
+      incoming.set(JSON.stringify([r.timestamp, kind, r.message?.id]), r);
+    }
+    const next = new Map();
+    const left = merged.entries(), right = incoming.entries();
+    let a = left.next().value, b = right.next().value;
+    while (a || b) {
+      if (!a || (b && !merged.has(b[0]) && (incoming.has(a[0]) || ms(b[1]) < ms(a[1])))) {
+        next.set(b[0], b[1]);
+        incoming.delete(b[0]);
+        b = right.next().value;
+      } else {
+        next.set(a[0], a[1]);
+        merged.delete(a[0]);
+        if (b && a[0] === b[0]) {
+          incoming.delete(b[0]);
+          b = right.next().value;
+        }
+        a = left.next().value;
+      }
+    }
+    merged = next;
+  }
+  return [...merged.values()];
 }
 
 // Only reply IDs and usage survive the scan. Reread main transcripts for timing only when a fork lost replies.
@@ -421,8 +620,8 @@ function combinedMessages(sessions) {
   return best;
 }
 
-function retainedInfo(session, dropped, extra) {
-  if (!dropped.size) return { ...session.info, own: session.own };
+function prepareSession(session, dropped) {
+  if (!dropped.size) return { info: session.info, own: session.own };
   const models = new Map();
   let firstWorkMs = Infinity, lastWorkMs = -Infinity;
   for (const [id, message] of session.messages) {
@@ -431,7 +630,10 @@ function retainedInfo(session, dropped, extra) {
     lastWorkMs = Math.max(lastWorkMs, message.lastMs);
     models.set(message.model, (models.get(message.model) || 0) + 1);
   }
-  const { info, own, costTime } = forkInfo(session, dropped, lastWorkMs, !models.size);
+  return { ...forkInfo(session, dropped, lastWorkMs, !models.size), models, firstWorkMs };
+}
+
+function retainedInfo(session, { info, own, costTime, models, firstWorkMs }, extra) {
   if (info) return { ...info, own };
   if (!models.size && !(own > 0) && !extra) return null;
   // All main replies were copied. Subagent usage and updated counters do not start a turn.
@@ -587,7 +789,11 @@ function usageItem(id, { model, usage }) {
 // A string is a copied reply. A tuple records only the tokens, output and price booked in this row.
 // Publish the immutable receipt first. The CSV's hash commits to exactly those counters.
 function saveReceipt(dir, stats, previous, cursors) {
-  const data = JSON.stringify(previous ? [stats.own, stats.items, previous, cursors] : [stats.own, stats.items]);
+  const chunk = previous ? [stats.own, stats.items, previous, cursors] : [stats.own, stats.items];
+  if (stats.agentWork?.size) chunk[4] = [...stats.agentWork];
+  if (stats.agentTraces?.size) chunk[5] = [...stats.agentTraces];
+  if (stats.agentMs !== undefined) chunk[6] = Number((stats.agentMs / 60000).toFixed(1));
+  const data = JSON.stringify(chunk);
   const hash = createHash('sha256').update(data).digest('hex');
   const folder = path.join(dir, 'import-usage');
   fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
@@ -596,15 +802,15 @@ function saveReceipt(dir, stats, previous, cursors) {
 }
 
 function rowUsage(raw) {
-  const fields = /^(?:(?:"(?:[^"]|"")*"|[^",]*),){7}(\d+),(\d+),/.exec(raw);
-  return fields && { tokens: Number(fields[1]), output: Number(fields[2]) };
+  const fields = /^(?:(?:"(?:[^"]|"")*"|[^",]*),){5}(\d+),(\d+(?:\.\d+)?),(\d+),(\d+),/.exec(raw);
+  return fields && { turns: Number(fields[1]), minutes: Number(fields[2]), tokens: Number(fields[3]), output: Number(fields[4]) };
 }
 
 function readReceipt(raw, dir, session) {
   let ref = importUsageRef(raw);
   if (!ref) return;
-  const merged = new Map(), visited = new Set();
-  let own, cursors, tokens = 0, output = 0;
+  const merged = new Map(), visited = new Set(), agentWork = new Map(), agentTraces = [];
+  let own, cursors, verifiedMinutes, tokens = 0, output = 0;
   while (ref) {
     if (visited.has(ref)) throw new Error('Circular import receipt');
     visited.add(ref);
@@ -619,10 +825,25 @@ function readReceipt(raw, dir, session) {
     let chunk;
     try { chunk = JSON.parse(data); } catch { return; }
     if (!Array.isArray(chunk)) return;
-    const [bill, items, previous, positions] = chunk;
+    const [bill, items, previous, positions, timing, traces, minutes] = chunk;
+    if (verifiedMinutes === undefined && Number.isFinite(minutes)) verifiedMinutes = minutes;
     const money = n => n === null || Number.isFinite(n) && n >= 0;
     const count = n => Number.isSafeInteger(n) && n >= 0;
     if (!money(bill) || !Array.isArray(items)) return;
+    if (timing != null) {
+      if (!Array.isArray(timing)) return;
+      for (const entry of timing) {
+        if (!Array.isArray(entry) || typeof entry[0] !== 'string' || !Array.isArray(entry[1])) return;
+        if (!entry[1].every(r => Array.isArray(r) && r.length === 2 && r.every(Number.isSafeInteger) && r[0] < r[1])) return;
+        agentWork.set(entry[0], (agentWork.get(entry[0]) || []).concat(entry[1]));
+      }
+    }
+    if (traces != null) {
+      if (!Array.isArray(traces) || !traces.every(trace => Array.isArray(trace?.times) && trace.times.every(Number.isSafeInteger)
+        && Array.isArray(trace.anchors) && trace.anchors.every(
+          anchor => Array.isArray(anchor) && typeof anchor[0] === 'string' && Number.isSafeInteger(anchor[1])))) return;
+      for (const trace of traces) agentTraces.push(trace);
+    }
     if (visited.size === 1) { own = bill; cursors = positions; }
     for (const item of items) {
       if (typeof item === 'string') {
@@ -643,6 +864,7 @@ function readReceipt(raw, dir, session) {
   }
   const totals = rowUsage(raw);
   if (!totals || tokens > totals.tokens || output > totals.output) return;
+  const timeMatches = verifiedMinutes === totals.minutes;
   const items = [...merged.values()];
   if (session && tokens < totals.tokens) {
     const extra = [];
@@ -654,36 +876,12 @@ function readReceipt(raw, dir, session) {
       output += item[2];
       if (tokens >= totals.tokens) break;
     }
-    if (tokens === totals.tokens && output === totals.output) return { own: savedCost(raw), items: items.concat(extra) };
+    if (tokens === totals.tokens && output === totals.output) return { own: savedCost(raw), items: items.concat(extra), agentWork, agentTraces, timeMatches };
   }
-  return { own, items, cursors, tokens, output };
+  return { own, items, cursors, tokens, output, agentWork, agentTraces, timeMatches };
 }
 
-// Live writes extend a resumed task's receipt while its transcript is still available.
-// The new file records only the increment, so earlier reply histories are not copied on every turn.
-function liveReceipt({ file, row, transcript }, priorRow) {
-  if (path.basename(transcript) !== sessionOf(row) + '.jsonl') return;
-  const dir = path.dirname(file);
-  const target = rowUsage(row);
-  const prior = readReceipt(priorRow, dir);
-  if (!target || !prior || target.tokens <= prior.tokens) return;
-  const messages = new Map(), cursors = {};
-  const collect = (name, filename) => {
-    const source = { previous: prior.cursors?.[name] };
-    collectUsage(messages, readRecords(filename, source));
-    if (source.cursor) cursors[name] = source.cursor;
-  };
-  try {
-    collect('main', transcript);
-    const sub = path.join(path.dirname(transcript), sessionOf(row), 'subagents');
-    const names = fs.readdirSync(sub, { withFileTypes: true });
-    for (const entry of names) {
-      if (entry.isFile() && /^agent-.*\.jsonl$/.test(entry.name)) collect(entry.name, path.join(sub, entry.name));
-    }
-  } catch (e) {
-    if (e.code !== 'ENOENT') throw e;
-  }
-  const billed = new Map(prior.items.map(i => [typeof i === 'string' ? i : i[0], i]));
+function matchedUsage(messages, billed, prior, target) {
   const added = [], updates = [];
   let tokens = prior.tokens, output = prior.output;
   for (const [id, message] of messages) {
@@ -701,8 +899,101 @@ function liveReceipt({ file, row, transcript }, priorRow) {
   if (tokens !== target.tokens || output !== target.output) {
     for (const item of updates) { added.push(item); tokens += item[1]; output += item[2]; }
   }
-  if (tokens === target.tokens && output === target.output) {
-    return saveReceipt(dir, { own: savedCost(row), items: added }, importUsageRef(priorRow), cursors);
+  if (tokens === target.tokens && output === target.output) return added;
+}
+
+// Live writes extend a resumed task's receipt while its transcript is still available.
+// The new file records only the increment, so earlier reply histories are not copied on every turn.
+function liveReceipt({ file, row, transcript, agentId, turnDurationMs }, priorRow) {
+  if (path.basename(transcript) !== sessionOf(row) + '.jsonl') return;
+  const dir = path.dirname(file);
+  const target = rowUsage(row);
+  const prior = readReceipt(priorRow, dir);
+  if (!target || !prior || target.tokens < prior.tokens) return;
+  const previous = rowUsage(priorRow);
+  const addedMs = Math.round((target.minutes - previous.minutes) * 60000);
+  const mainTurns = target.turns - previous.turns;
+  const checkTime = prior.timeMatches && (addedMs > 0 || mainTurns > 0 || (agentId && Number.isFinite(turnDurationMs) && turnDurationMs >= 0));
+  const billed = new Map(prior.items.map(i => [typeof i === 'string' ? i : i[0], i]));
+  // Each snapshot rounds to 0.1 minute. Their difference can be off by less than six seconds.
+  const fits = duration => Number.isFinite(duration) && duration >= 0 && Math.abs(duration - addedMs) < 6000;
+  let mainMs, mainTiming;
+  if (target.tokens === prior.tokens && !checkTime) return;
+
+  const agentTurns = [];
+  const messages = new Map(), cursors = { ...prior.cursors };
+  const collect = (name, filename) => {
+    const source = { previous: prior.cursors?.[name] };
+    const records = readRecords(filename, source);
+    collectUsage(messages, records);
+    if (checkTime) {
+      if (name === 'main') {
+        if (mainTurns > 0) {
+          mainTiming = sessionInfo(records, promptRule(records), billed);
+          if (mainTiming?.turns !== mainTurns) mainTiming = null;
+          if (!agentId && mainTurns === 1 && Number.isFinite(turnDurationMs)) mainMs = turnDurationMs;
+          else if (mainTiming) mainMs = mainTiming.agentMs;
+        }
+      } else if (!fits(mainMs) && (!agentId || name === `agent-${agentId}.jsonl`)) {
+        collectAgentTurns(agentTurns, source.previous ? readRecords(filename) : records, name);
+      }
+    }
+    if (source.cursor) cursors[name] = source.cursor;
+    else delete cursors[name];
+  };
+  let added;
+  try {
+    if (!agentId) {
+      collect('main', transcript);
+      added = matchedUsage(messages, billed, prior, target);
+    }
+    // A worker can already be logging tokens while another completion is being saved.
+    // Read only the completing worker. Keep the other files' cursors for their own events.
+    if (agentId || !added || (checkTime && !fits(mainMs))) {
+      const sub = path.join(path.dirname(transcript), sessionOf(row), 'subagents');
+      for (const entry of fs.readdirSync(sub, { withFileTypes: true })) {
+        if (entry.isFile() && /^agent-.*\.jsonl$/.test(entry.name) && (!agentId || entry.name === `agent-${agentId}.jsonl`)) {
+          collect(entry.name, path.join(sub, entry.name));
+        }
+      }
+      added = matchedUsage(messages, billed, prior, target);
+    }
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+  }
+  if (added) {
+    const stats = { own: savedCost(row), items: added };
+    if (fits(mainMs)) {
+      stats.agentMs = target.minutes * 60000;
+      if (mainTiming && fits(mainTiming.agentMs)) {
+        stats.agentWork = mainTiming.agentWork;
+        stats.agentTraces = mainTiming.agentTraces;
+      }
+    }
+    if (agentTurns.length) {
+      const booked = new Map(prior.agentWork);
+      for (const id of billed.keys()) if (!booked.has(id)) booked.set(id, null);
+      if (mainTiming) for (const [id, ranges] of mainTiming.agentWork) {
+        if (booked.get(id) !== null) booked.set(id, (booked.get(id) || []).concat(ranges));
+      }
+      const { earned, history } = unpaidAgentTime(agentTurns, booked, [...prior.agentTraces, ...(mainTiming?.agentTraces || [])]);
+      let measured = 0;
+      for (const ranges of earned.values()) measured += rangeMs(ranges);
+      if ((measured > 0 || (agentId && turnDurationMs === 0)) && fits((mainMs ?? 0) + measured)) {
+        stats.agentMs = target.minutes * 60000;
+        stats.agentWork = new Map(mainTiming?.agentWork);
+        stats.agentTraces = new Set(mainTiming?.agentTraces);
+        for (const turn of agentTurns) for (const id of turn.anchors.keys()) {
+          if (!billed.has(id) && !stats.agentWork.has(id)) stats.agentWork.set(id, []);
+        }
+        for (const [id, ranges] of earned) {
+          stats.agentWork.set(id, (stats.agentWork.get(id) || []).concat(ranges));
+          for (const { trace } of history.get(id) || []) stats.agentTraces.add(trace);
+        }
+      }
+    }
+    if (!added.length && stats.agentMs === undefined) return;
+    return saveReceipt(dir, stats, importUsageRef(priorRow), cursors);
   }
 }
 
@@ -710,12 +1001,21 @@ function planRows(sessions, recorded, best, dir) {
   const planned = new Map();
   if (sessions.every(s => alreadyRecorded(recorded, s.id))) return planned;
   const pricing = [];
-  const paid = new Map();
+  const paid = new Map(), booked = new Map(), savedTraces = [];
   function account(id, info, items, raw) {
     const stats = { ...info, tokens: 0, output: 0, estimate: 0 };
+    if (raw !== undefined) {
+      for (const trace of info.agentTraces || []) savedTraces.push(trace);
+      for (const [key, ranges] of info.agentWork || []) {
+        if (info.timeMatches === false || booked.get(key) === null) booked.set(key, null);
+        else booked.set(key, (booked.get(key) || []).concat(ranges));
+      }
+    }
     for (const item of items) {
       if (typeof item === 'string') continue;
       const [key, tokens, output, price] = item;
+      // Old receipts identify the reply but cannot prove how much of its time was saved.
+      if (raw !== undefined && !info.agentWork?.has(key)) booked.set(key, null);
       stats.tokens += tokens;
       stats.output += output;
       stats.estimate = price === null || stats.estimate === null ? null : stats.estimate + price;
@@ -747,26 +1047,67 @@ function planRows(sessions, recorded, best, dir) {
     if (prefix) account(session.id, prefix, prefix.items, raw);
     else legacy.push(session);
   }
-  // With no demonstrable historical snapshot, keep the old row's first claim on unaccounted replies.
-  for (const session of [...legacy, ...sessions.filter(s => !alreadyRecorded(recorded, s.id))]) {
+  // Establish which main intervals each row actually owns before charging worker copies.
+  const pending = [...legacy, ...sessions.filter(s => !alreadyRecorded(recorded, s.id))];
+  const claimed = new Set(paid.keys()), prepared = new Map();
+  for (const session of pending) {
+    const dropped = new Set();
+    for (const id of session.messages.keys()) {
+      if (claimed.has(id)) dropped.add(id);
+      claimed.add(id);
+    }
+    const result = prepareSession(session, dropped);
+    prepared.set(session, result);
+    if (!result.info) continue;
+    for (const [id, ranges] of result.info.agentWork) {
+      if (booked.get(id) !== null) booked.set(id, (booked.get(id) || []).concat(ranges));
+    }
+    for (const trace of result.info.agentTraces) savedTraces.push(trace);
+  }
+  const { earned, history } = unpaidAgentTime(sessions.flatMap(s => s.agentTurns), booked, savedTraces);
+  for (const session of pending) {
     const raw = olderRows.get(session.id) ?? olderRows.get(session.id.slice(0, 8));
-    const dropped = new Set(), items = [];
+    const base = prepared.get(session);
+    const items = [];
     let extra;
+    const agentWork = new Map(base.info?.agentWork), agentTraces = new Set(base.info?.agentTraces);
+    let agentMs = 0;
+    function bookTime(id, alreadyPaid) {
+      const ranges = earned.get(id);
+      if (!alreadyPaid || ranges?.length) {
+        agentWork.set(id, (agentWork.get(id) || []).concat(ranges || []));
+        if (ranges) agentMs += rangeMs(ranges);
+        for (const { trace } of history.get(id) || []) agentTraces.add(trace);
+      }
+      earned.delete(id);
+    }
     for (const [id, message] of session.messages) {
       const item = usageItem(id, best.get(id));
       const prior = paid.get(id);
+      bookTime(id, prior);
       if (!prior) { items.push(item); continue; }
-      dropped.add(id);
       item[1] = Math.max(0, item[1] - prior[0]);
       item[2] = Math.max(0, item[2] - prior[1]);
       item[3] = item[3] === null || prior[2] === null ? null : Math.max(0, item[3] - prior[2]);
-      if (item[1] || item[2] || item[3] > 1e-10) {
+      if (item[1] || item[2] || item[3] > 1e-10 || agentWork.get(id)?.length) {
         items.push(item);
         extra ??= message;
       } else items.push(id);
     }
-    const info = retainedInfo(session, dropped, extra);
-    if (info) account(session.id, info, items, raw);
+    for (const turn of session.agentTurns) {
+      for (const [id, end] of turn.anchors) {
+        if (session.messages.has(id) || (agentWork.has(id) && !earned.has(id))) continue;
+        if (earned.has(id)) extra ??= { lastMs: end };
+        bookTime(id, booked.has(id));
+      }
+    }
+    const info = retainedInfo(session, base, extra);
+    if (info) {
+      info.agentMs += agentMs;
+      info.agentWork = agentWork;
+      info.agentTraces = agentTraces;
+      account(session.id, info, items, raw);
+    }
   }
   coverSharedPrices(pricing);
   for (const row of pricing.values()) {

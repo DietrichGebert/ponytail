@@ -92,6 +92,16 @@ const waited = sessionStats([prompt('00:00', 'deploy it'), reply('00:10', 'w1', 
   { ...tool('00:20'), timestamp: '2026-10-01T15:00:20Z' }, { ...reply('00:00', 'w2', u(1, 1)), timestamp: '2026-10-01T15:00:30Z' }]);
 assert.equal(waited.agentMs, 10000 + 10000, 'the five hours waiting for approval drop out');
 
+// Two parallel agents each contribute their own active time, even while the main turn runs.
+const parallel = sessionStats(
+  [prompt('00:00', 'delegate'), reply('00:10', 'main', u(1, 1))],
+  [
+    [prompt('00:05', 'agent 1'), reply('00:25', 'sub-1', u(1, 1))],
+    [prompt('00:06', 'agent 2'), reply('00:36', 'sub-2', u(1, 1))],
+  ],
+);
+assert.deepEqual([parallel.agentMs, parallel.turns, parallel.tokens], [60000, 1, 6]);
+
 // Unmarked interactive history uses the same metrics as a marked session.
 const legacy = records.map(({ origin, turnOrigin, ...record }) => record);
 const sdk = legacy.map(record => ({ ...record, entrypoint: 'sdk-cli' }));
