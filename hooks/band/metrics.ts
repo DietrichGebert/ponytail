@@ -140,7 +140,14 @@ export const stamp = (ms: number) => {
 }
 
 export const testsLabel = (t: Band['tests']) =>
-  t.state === 'pass' ? `${t.passed ?? ''} passed`.trim() : t.state === 'fail' ? `${t.failed ?? ''} failed`.trim() : t.state === 'stale' ? 'stale' : 'not run'
+  t.state === 'pass' ? `${t.passed ?? ''} passed`.trim() : t.state === 'fail' ? `${t.failed ?? ''} failed`.trim() : t.state === 'stale' ? 'stale' : t.label ?? 'not run'
+
+function savedTests(label: string): Band['tests'] {
+  if (label === 'stale') return { state: 'stale' }
+  if (/^(?:\d+ )?passed$/.test(label)) return { state: 'pass', ...testCounts(label) }
+  if (/^(?:\d+ )?failed$/.test(label)) return { state: 'fail', ...testCounts(label) }
+  return { state: 'none', label }
+}
 
 // Claude Code writes the session's sidebar name into its transcript on every rename.
 export const TITLE_RECORD = '"type":"custom-title"'
@@ -210,11 +217,19 @@ export function resume(b: Band, csv: string, key: string): Band {
   const row = rows.find(r => r[keyColumn] === key) ?? rows.find(r => r[keyColumn] === legacy)
   if (!row) return b
   const at = (col: string) => row[head.indexOf(col)] ?? ''
+  const turns = Number(at('turns')), spent = Number(at('cost_usd'))
   const total = Number(at('tokens_total')) || 0
   const output = Number(at('tokens_output')) || 0
+  const pickedUp = b.turns === 0 || turns > b.turns
+  const metadata = pickedUp ? csvColumns.filter(field => head.includes(field) && !snapshotFields.has(field)) : []
   return {
     ...b,
     ledgerKey: row[keyColumn],
+    ...(pickedUp ? { restoredRow: Object.fromEntries(metadata.map(field => [field, at(field)])) } : {}),
+    turns: Number.isSafeInteger(turns) ? Math.max(b.turns, turns) : b.turns,
+    spent: Number.isFinite(spent) ? Math.max(b.spent, spent) : b.spent,
+    tests: pickedUp && b.tests.state === 'none' && head.includes('tests') ? savedTests(at('tests')) : b.tests,
+    model: b.model || at('model'),
     name: b.name || at('name'),
     busyMs: Math.max(b.busyMs, (Number(at('agent_minutes')) || 0) * 60000),
     tokens: total > totalTokens(b.tokens) ? { input: total - output, output, cacheRead: 0, cacheWrite: 0 } : b.tokens,
@@ -236,10 +251,10 @@ export function snapshot(b: Band, startedAt: number): Snapshot {
     turns: b.turns,
     agentMs: b.busyMs,
     tokens: b.tokens,
-    reuse: percent(b.reused.length, b.created.length) ?? null,
-    reused: b.reused.length,
-    created: b.created.length,
-    callersOpen: b.openCallers.length,
+    reuse: b.restoredRow ? (b.restoredRow.reuse_pct ? Number(b.restoredRow.reuse_pct) : null) : percent(b.reused.length, b.created.length) ?? null,
+    reused: Number(b.restoredRow?.reused ?? b.reused.length),
+    created: Number(b.restoredRow?.new ?? b.created.length),
+    callersOpen: Number(b.restoredRow?.callers_open ?? b.openCallers.length),
     tests: testsLabel(b.tests),
   }
 }
@@ -266,16 +281,20 @@ export function markdown(s: Snapshot): string {
   return [`## ${cell(s.name || 'Untitled session')}`, '', '| | |', '|---|---|', ...rows.map(([k, v]) => `| ${k} | ${cell(v ?? '')} |`)].join('\n')
 }
 
-export const CSV_HEADER = 'key,started,project,name,cost_usd,turns,agent_minutes,tokens_total,tokens_output,reuse_pct,reused,new,callers_open,tests,level,model'
+export const CSV_HEADER = 'key,started,project,name,cost_usd,turns,agent_minutes,tokens_total,tokens_output,reuse_pct,reused,new,callers_open,tests,level,model,import_usage'
 
 const csvField = (v: string | number | null) => {
   const s = v === null ? '' : String(v)
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
 }
 
-export const csvRow = (s: Snapshot) =>
-  [s.key, s.started, s.project, s.name, s.cost.toFixed(2), s.turns, (s.agentMs / 60000).toFixed(1), totalTokens(s.tokens), s.tokens.output, s.reuse, s.reused, s.created, s.callersOpen, s.tests, s.level, s.model]
-    .map(csvField)
+const csvColumns = CSV_HEADER.split(',')
+const snapshotFields = new Set(['key', 'turns', 'agent_minutes', 'tokens_total', 'tokens_output', 'tests', 'import_usage'])
+
+// Keep saved metadata such as an unknown price until the first resumed main turn.
+export const csvRow = (s: Snapshot, restored?: Record<string, string>) =>
+  [s.key, s.started, s.project, s.name, s.cost.toFixed(2), s.turns, (s.agentMs / 60000).toFixed(1), totalTokens(s.tokens), s.tokens.output, s.reuse, s.reused, s.created, s.callersOpen, s.tests, s.level, s.model, null]
+    .map((value, i) => csvField(restored && !snapshotFields.has(csvColumns[i]) ? restored[csvColumns[i]] ?? value : value))
     .join(',')
 
 // shortcut: no share below 3 functions, where one new helper would read as "0% reuse"; tune the 3 if it shows too late.

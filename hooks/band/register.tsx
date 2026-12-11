@@ -63,6 +63,9 @@ const EMPTY: Band = {
 }
 // The counters of one task: what a new session or /clear starts over.
 const TASK = {
+  ledgerReadFailed: false,
+  restoredRow: undefined,
+  ledgerKey: undefined,
   spent: 0,
   turns: 0,
   turnCosts: [],
@@ -147,6 +150,11 @@ async function findTranscript($: EngineInterface, session: string): Promise<stri
   return ''
 }
 
+async function sessionTranscript($: EngineInterface, session: string, saved: string) {
+  return base(saved) === `${session}.jsonl` && (await $.fs.exists(saved).catch(() => false))
+    ? saved : findTranscript($, session)
+}
+
 // Where the task ledgers and the board live.
 // shortcut: ~/.config only (XDG respected); Windows would want %APPDATA%.
 async function ledgerDir($: EngineInterface) {
@@ -162,7 +170,9 @@ export function ledgerWriterPath(moduleUrl: string) {
 const ledgerWriter = ledgerWriterPath(import.meta.url)
 
 // After every turn: the task's row in a CSV per project, and the same row to a webhook if one is set.
-async function record($: EngineInterface, b: Band, options: Options) {
+async function record($: EngineInterface, b: Band, options: Options, send: (post: () => Promise<void>) => void, turnDurationMs?: number, agentId?: string) {
+  const current = await load($)
+  if (current.session !== b.session || current.ledgerReadFailed) return
   const startedAt = (await $.session.usage()).startedAt
   const row = snapshot(b, startedAt)
   // Failed health probes can run every minute without ever reaching a model.
@@ -174,10 +184,14 @@ async function record($: EngineInterface, b: Band, options: Options) {
     const file = ledgerFile(dir, b.project)
     // The engine's fs has no exclusive create. The shared Node writer takes the same
     // lock as the other band adapters and replaces the ledger atomically.
-    const stdin = JSON.stringify({ file, header: CSV_HEADER, key: row.key, legacyKey: legacyTaskKey(row.key), restoredKey: b.ledgerKey ?? null, row: csvRow(row) })
+    const transcript = agentId && b.ledgerKey ? await sessionTranscript($, b.session, b.transcript) : b.transcript
+    const stdin = JSON.stringify({ file, header: CSV_HEADER, key: row.key, legacyKey: legacyTaskKey(row.key), restoredKey: current.ledgerKey ?? null, row: csvRow(row, agentId ? b.restoredRow : undefined), transcript, turnDurationMs, agentId })
     const written = await $.process.run(['node', ledgerWriter], { stdin })
     if (written.exitCode !== 0) throw new Error(written.stderr || 'ledger writer failed')
-    if (b.ledgerKey !== row.key) await update($, band, current => current.session === b.session ? { ...current, ledgerKey: row.key } : current)
+    if (current.ledgerKey !== row.key || (transcript && !current.transcript)) {
+      await update($, band, current => current.session === b.session
+        ? { ...current, ledgerKey: row.key, transcript: current.transcript || transcript } : current)
+    }
     // The board is a plain file a refresh rereads, so it is rebuilt with every row.
     try {
       await writeBoard($, dir)
@@ -195,13 +209,11 @@ async function record($: EngineInterface, b: Band, options: Options) {
       $.ui.status(`ponytail band: ${request.refused}`)
       return
     }
-    // Not awaited: a slow endpoint must never hold up the turn.
-    void $.http
-      .fetch(request.url, request.init)
-      .then(r => {
-        if (!r.ok) return $.ui.status(`ponytail band: webhook answered ${r.status}`)
-      })
-      .catch(() => $.ui.status('ponytail band: webhook unreachable'))
+    send(async () => {
+      const response = await $.http.fetch(request.url, request.init).catch(() => undefined)
+      if (!response) await $.ui.status('ponytail band: webhook unreachable')
+      else if (!response.ok) await $.ui.status(`ponytail band: webhook answered ${response.status}`)
+    })
   }
 }
 
@@ -225,34 +237,22 @@ async function openBoard($: EngineInterface) {
   await $.process.run(windows ? ['cmd', '/c', 'start', '', file] : [mac ? 'open' : 'xdg-open', file])
 }
 
-// A session keeps its key when its folder, and so its project, changes (#1611): its row is then in another project's
-// ledger. Plain reads find it; the writer moves it under the lock only when there is one.
-async function adoptedTask($: EngineInterface, file: string, key: string, legacyKey: string) {
-  const dir = await ledgerDir($)
-  for (const f of await $.fs.list(dir).catch(() => [])) {
-    const from = `${dir}/${f.name}`
-    if (f.kind !== 'file' || !f.name.endsWith('.csv') || from === file) continue
-    const text = await $.fs.read(from).catch(() => '')
-    if (!text.includes(key) && !text.includes(legacyKey)) continue
-    const moved = await $.process.run(['node', ledgerWriter], { stdin: JSON.stringify({ adopt: true, file, from, key, legacyKey }) })
-    if (moved.exitCode === 0 && moved.stdout !== '') return moved.stdout
-  }
-  return undefined
-}
-
-async function taskToResume($: EngineInterface, file: string, key: string, claimLegacy: boolean) {
+async function taskToResume($: EngineInterface, dir: string, project: string, key: string, claimLegacy: boolean) {
+  const file = ledgerFile(dir, project)
   const legacyKey = legacyTaskKey(key)
   const csv = await $.fs.read(file).catch(() => undefined)
-  if (claimLegacy && !(csv?.includes(key) || csv?.includes(legacyKey))) {
-    const adopted = await adoptedTask($, file, key, legacyKey)
-    if (adopted !== undefined) return adopted
+  // One native read handles every project, including ledgers above the engine's read limit.
+  const scan = claimLegacy && await $.fs.list(dir)
+    .then(entries => entries.some(e => e.kind === 'file' && e.name.endsWith('.csv') && `${dir}/${e.name}` !== file))
+    .catch(() => $.fs.exists(dir))
+  if (!scan) {
+    if (csv !== undefined && (!claimLegacy || key === legacyKey || !csv.includes(legacyKey.replace(/"/g, '""')))) return csv
+    if (csv === undefined && !(await $.fs.exists(file))) return ''
   }
-  // Ordinary reads stay in the engine. Only a possible legacy match needs a locked lookup.
-  if (csv !== undefined && (!claimLegacy || key === legacyKey || !csv.includes(legacyKey.replace(/"/g, '""')))) return csv
-  if (csv === undefined && !(await $.fs.exists(file))) return ''
-  const stdin = JSON.stringify({ read: true, file, key, legacyKey, claimLegacy })
+  const stdin = JSON.stringify({ read: true, file, key, legacyKey, claimLegacy, ...(scan ? { project } : {}) })
   const found = await $.process.run(['node', ledgerWriter], { stdin })
-  return found.exitCode === 0 ? found.stdout : ''
+  if (found.exitCode !== 0) throw new Error(found.stderr || 'could not read the task ledger')
+  return found.stdout
 }
 
 // Sets the band up for a session (level, project, task row, cost baseline); returns the definitions that exist now.
@@ -268,16 +268,39 @@ async function start($: EngineInterface, options: Options): Promise<Map<string, 
   const session = await $.session.id()
   // The cost so far is the baseline for the last turn's own cost.
   const usage = await $.session.usage().catch(() => undefined)
-  const file = ledgerFile(await ledgerDir($), project)
   const key = usage ? taskKey(session, usage.startedAt) : ''
-  const csv = usage ? await taskToResume($, file, key, options.ledger !== false).catch(() => '') : ''
-  await update($, band, b => resume({ ...EMPTY, ...b, ledgerKey: undefined, level, details, project, session, cost: usage?.cost?.usd ?? b.cost }, csv, key))
+  let csv = '', ledgerReadFailed = false
+  if (usage) {
+    try {
+      csv = await taskToResume($, await ledgerDir($), project, key, options.ledger !== false)
+    } catch (error) {
+      ledgerReadFailed = true
+      await $.ui.status(`ponytail band: could not restore the task ledger. Reopen the session to retry. ${String(error)}`)
+    }
+  }
+  await update($, band, b => resume({
+    ...EMPTY, ...b, level, details, project, session, ledgerReadFailed, cost: usage?.cost?.usd ?? b.cost,
+    restoredRow: b.ledgerKey === key ? b.restoredRow : undefined, ledgerKey: undefined,
+  }, csv, key))
   return grep?.exitCode === 0 ? parseDefs(grep.stdout) : new Map()
 }
 
 export const register: Register = (on, options) => {
   // Definitions that existed when the session started: what new code can reuse.
   let known = new Map<string, string>()
+
+  // Keep each completed turn with its own snapshot, even when two saves overlap.
+  let pendingSave = Promise.resolve()
+  const save = (write: () => Promise<void>) => {
+    pendingSave = pendingSave.then(write, write)
+    return pendingSave
+  }
+
+  // A slow receiver must apply snapshots in order without holding up local saves or turns.
+  let pendingPost = Promise.resolve()
+  const send = (post: () => Promise<void>) => {
+    pendingPost = pendingPost.then(post, post).catch(() => {})
+  }
 
   on('session.start', async ($, e, next) => {
     known = await start($, options)
@@ -354,8 +377,19 @@ export const register: Register = (on, options) => {
   on('turn.complete', async ($, e, next) => {
     const used = e.usage
     if (e.agentId !== undefined) {
-      // A subagent's tokens count; its cost is already in the session cost the main turn reads.
-      if (used) await update($, band, b => ({ ...EMPTY, ...b, tokens: addTokens(b.tokens ?? NO_TOKENS, used) }))
+      // Subagents add work even in parallel. Their cost is already in the session total.
+      const durationMs = e.durationMs || 0
+      if (used || durationMs) {
+        const b = await update($, band, b => ({
+          ...EMPTY, ...b,
+          tokens: used ? addTokens(b.tokens ?? NO_TOKENS, used) : (b.tokens ?? NO_TOKENS),
+          busyMs: (b.busyMs ?? 0) + durationMs,
+        }))
+        if ((b.ledgerKey || b.turns > 0) && (options.ledger !== false || options.webhookUrl)) {
+          await save(() => record($, b, options, send, e.durationMs, e.agentId))
+            .catch(() => $.ui.status('ponytail band: could not write the task ledger. Reopen the session to retry.'))
+        }
+      }
       return next(e)
     }
 
@@ -365,8 +399,7 @@ export const register: Register = (on, options) => {
     const { removed, transcript: saved } = await load($)
     const session = await $.session.id()
     // Here, not at start: the first turn writes the file, and a new id (/clear, /resume) or a move (/cd, a worktree) changes it.
-    const kept = base(saved) === `${session}.jsonl` && (await $.fs.exists(saved).catch(() => false))
-    const transcript = kept ? saved : await findTranscript($, session)
+    const transcript = await sessionTranscript($, session, saved)
     const title = await readTitle($, transcript)
     const model = await readModel($, transcript)
 
@@ -394,6 +427,7 @@ export const register: Register = (on, options) => {
       return {
         ...b,
         level,
+        restoredRow: undefined,
         transcript,
         cost,
         // Cost and turns are the session's own totals, so a reload or a second band never starts them over.
@@ -408,7 +442,8 @@ export const register: Register = (on, options) => {
         openCallers: open,
       }
     })
-    await record($, b, options).catch(() => $.ui.status('ponytail band: could not write the task ledger. Reopen the session to retry.'))
+    await save(() => record($, b, options, send, e.durationMs))
+      .catch(() => $.ui.status('ponytail band: could not write the task ledger. Reopen the session to retry.'))
 
     return next(e)
   }).catch(($, e, next) => next(e))

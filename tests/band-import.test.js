@@ -92,6 +92,16 @@ const waited = sessionStats([prompt('00:00', 'deploy it'), reply('00:10', 'w1', 
   { ...tool('00:20'), timestamp: '2026-10-01T15:00:20Z' }, { ...reply('00:00', 'w2', u(1, 1)), timestamp: '2026-10-01T15:00:30Z' }]);
 assert.equal(waited.agentMs, 10000 + 10000, 'the five hours waiting for approval drop out');
 
+// Two parallel agents each contribute their own active time, even while the main turn runs.
+const parallel = sessionStats(
+  [prompt('00:00', 'delegate'), reply('00:10', 'main', u(1, 1))],
+  [
+    [prompt('00:05', 'agent 1'), reply('00:25', 'sub-1', u(1, 1))],
+    [prompt('00:06', 'agent 2'), reply('00:36', 'sub-2', u(1, 1))],
+  ],
+);
+assert.deepEqual([parallel.agentMs, parallel.turns, parallel.tokens], [60000, 1, 6]);
+
 // Unmarked interactive history uses the same metrics as a marked session.
 const legacy = records.map(({ origin, turnOrigin, ...record }) => record);
 const sdk = legacy.map(record => ({ ...record, entrypoint: 'sdk-cli' }));
@@ -132,6 +142,8 @@ const worktree = path.join(path.dirname(projects), '-work-shop--claude-worktrees
 const projectAgents = path.join(projects, firstId, 'subagents');
 const treeAgents = path.join(worktree, firstId, 'subagents');
 fs.mkdirSync(treeAgents, { recursive: true });
+const separateReplies = (rows, session) => rows.map(r => r.message?.id
+  ? { ...r, message: { ...r.message, id: session + '-' + r.message.id } } : r);
 const jsonl = rows => rows.map(r => JSON.stringify(r)).join('\n') + '\n';
 fs.writeFileSync(path.join(projects, firstId + '.jsonl'), jsonl(records.map(withCwd)));
 const treeCwd = '/work/shop/.claude/worktrees/brave-otter';
@@ -169,9 +181,9 @@ try {
 
   // A second UUID with the same prefix and start time is its own session.
   const secondId = 'abcd1234-2222-4222-8222-222222222222';
-  fs.writeFileSync(path.join(worktree, secondId + '.jsonl'), jsonl(records.map(r => ({ ...r, cwd: treeCwd }))));
-  fs.writeFileSync(path.join(projects, secondId + '.jsonl'), jsonl([withCwd(records[1]), records[2],
-    { type: 'cost-state', sessionId: secondId, totalCostUSD: 1.5 }]));
+  fs.writeFileSync(path.join(worktree, secondId + '.jsonl'), jsonl(separateReplies(records, secondId).map(r => ({ ...r, cwd: treeCwd }))));
+  fs.writeFileSync(path.join(projects, secondId + '.jsonl'), jsonl(separateReplies([withCwd(records[1]), records[2],
+    { type: 'cost-state', sessionId: secondId, totalCostUSD: 1.5 }], secondId)));
 
   assert.deepEqual(run(), { sessions: 2, added: 1 });
   const both = fs.readFileSync(ledger, 'utf8');
@@ -203,19 +215,21 @@ try {
   process.env.XDG_CONFIG_HOME = path.join(temp, 'config');
   const legacyId = 'feed0000-1111';
   const legacyFile = legacyId + '.jsonl';
-  fs.writeFileSync(path.join(projects, legacyFile), jsonl(legacy.map(withCwd)));
+  fs.writeFileSync(path.join(projects, legacyFile), jsonl(separateReplies(legacy, legacyId).map(withCwd)));
   assert.deepEqual(run(), { sessions: 3, added: 1 }, 'a single legacy transcript is imported');
   const all = fs.readFileSync(ledger, 'utf8');
   assert.ok(all.startsWith(both));
-  assert.equal(all.slice(both.length).trimEnd(), csvRow(legacyId, 'shop', sessionStats(legacy)));
-  fs.writeFileSync(path.join(worktree, legacyFile), jsonl(legacy.map(r => ({ ...r, cwd: treeCwd }))));
+  const imported = all.slice(both.length).trimEnd();
+  assert.equal(imported.slice(0, imported.lastIndexOf(',')), csvRow(legacyId, 'shop', sessionStats(legacy)));
+  assert.match(imported.slice(imported.lastIndexOf(',') + 1), /^v2\.[a-f0-9]{64}$/);
+  fs.writeFileSync(path.join(worktree, legacyFile), jsonl(separateReplies(legacy, legacyId).map(r => ({ ...r, cwd: treeCwd }))));
   assert.deepEqual(run(), { sessions: 3, added: 0 }, 'adding a worktree copy does not duplicate the legacy session');
   assert.equal(fs.readFileSync(ledger, 'utf8'), all);
 
   for (const [cli, automated] of [[projects, worktree], [worktree, projects]]) {
     const id = cli === projects ? 'cafe0001-1111' : 'cafe0002-1111';
-    fs.writeFileSync(path.join(cli, id + '.jsonl'), jsonl([withCwd(cliPrompt), records[2]]));
-    fs.writeFileSync(path.join(automated, id + '.jsonl'), jsonl([withCwd(sdkPrompt), records[5]]));
+    fs.writeFileSync(path.join(cli, id + '.jsonl'), jsonl(separateReplies([withCwd(cliPrompt), records[2]], id)));
+    fs.writeFileSync(path.join(automated, id + '.jsonl'), jsonl(separateReplies([withCwd(sdkPrompt), records[5]], id)));
   }
   assert.deepEqual(run(), { sessions: 5, added: 2 }, 'an explicit CLI prompt survives SDK evidence in either copy');
   const mixedRows = fs.readFileSync(ledger, 'utf8').slice(all.length).trimEnd().split('\n');
