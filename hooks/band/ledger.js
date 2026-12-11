@@ -334,6 +334,7 @@ function movedRow(row, key, project) {
 }
 
 function adoptTask({ file, key, legacyKey, project }) {
+  let changed = false;
   const dir = path.dirname(file);
   return withLedgerWriter(dir, edit => {
     const matches = [];
@@ -387,6 +388,7 @@ function adoptTask({ file, key, legacyKey, project }) {
       }
       selected = header + '\n' + moved;
       if (own === moved && header === headerOf(csv)) return null;
+      changed = true;
       if (own) rows[rows.indexOf(own)] = moved;
       else rows.push(moved);
       return [header, ...rows, ''].join('\n');
@@ -397,9 +399,10 @@ function adoptTask({ file, key, legacyKey, project }) {
       const i = rows.indexOf(row);
       if (i < 0) throw new Error('source row changed while moving the task');
       rows.splice(i, 1);
+      changed = true;
       return [headerOf(csv), ...rows, ''].join('\n');
     });
-    return selected;
+    return { csv: selected, changed };
   });
 }
 
@@ -408,7 +411,7 @@ module.exports = { atomicWrite, updateLedger, upsertLedger, ledgerRows, rowKey, 
 if (require.main === module) {
   try {
     const input = JSON.parse(fs.readFileSync(0, 'utf8'));
-    if (input.read && input.claimLegacy && input.project !== undefined) process.stdout.write(adoptTask(input));
+    if (input.read && input.claimLegacy && input.project !== undefined) process.stdout.write(JSON.stringify(adoptTask(input)));
     else if (input.read) process.stdout.write(readTask(input));
     else {
       const refresh = input.transcript && (prior => {

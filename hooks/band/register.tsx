@@ -251,7 +251,12 @@ async function taskToResume($: EngineInterface, dir: string, project: string, ke
   const stdin = JSON.stringify({ read: true, file, key, legacyKey, claimLegacy, ...(claimLegacy ? { project } : {}) })
   const found = await $.process.run(['node', ledgerWriter], { stdin })
   if (found.exitCode !== 0) throw new Error(found.stderr || 'could not read the task ledger')
-  return found.stdout
+  if (!claimLegacy) return found.stdout
+  const restored = JSON.parse(found.stdout) as { csv: string; changed: boolean }
+  if (restored.changed) {
+    await writeBoard($, dir).catch(() => $.ui.status('ponytail band: could not write the board'))
+  }
+  return restored.csv
 }
 
 // Sets the band up for a session (level, project, task row, cost baseline); returns the definitions that exist now.
@@ -263,7 +268,8 @@ async function start($: EngineInterface, options: Options): Promise<Map<string, 
   const level = await readLevel($)
   const details = (await $.store.get('details')) === true
   const repo = await $.session.repo().catch(() => null)
-  const project = base(repo?.root ?? (await $.session.cwd()))
+  const root = repo?.root ?? (await $.session.cwd())
+  const project = base(root) || root
   const session = await $.session.id()
   // The cost so far is the baseline for the last turn's own cost.
   const usage = await $.session.usage().catch(() => undefined)

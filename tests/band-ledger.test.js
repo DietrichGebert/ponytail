@@ -347,14 +347,15 @@ test('moving a live task preserves both ledgers, its import receipt and its next
   fs.writeFileSync(own, [CSV_HEADER, mine, ''].join('\n'));
   const request = { file: own, read: true, claimLegacy: true, key: 's1-0', legacyKey: 's1-0', project: 'shop' };
   const moved = row.replace(',old,', ',shop,');
-  assert.equal(await runWriter(request), CSV_HEADER + '\n' + moved);
+  assert.deepEqual(JSON.parse(await runWriter(request)), { csv: CSV_HEADER + '\n' + moved, changed: true });
   assert.equal(fs.readFileSync(old, 'utf8'), [CSV_HEADER, other, ''].join('\n'));
   assert.equal(fs.readFileSync(own, 'utf8'), [CSV_HEADER, mine, moved, ''].join('\n'));
 
   // As after an interruption between publishing the destination and removing the source.
   fs.appendFileSync(old, row + '\n');
-  assert.equal(await runWriter(request), CSV_HEADER + '\n' + moved);
+  assert.deepEqual(JSON.parse(await runWriter(request)), { csv: CSV_HEADER + '\n' + moved, changed: true });
   assert.equal(fs.readFileSync(old, 'utf8'), [CSV_HEADER, other, ''].join('\n'));
+  assert.equal(JSON.parse(await runWriter(request)).changed, false);
   const next = moved.replace('3,12.0,9000,100', '4,13.0,9044,110');
   await runWriter({ file: own, header: CSV_HEADER, key: 's1-0', row: next.slice(0, -receipt.length), restoredKey: 's1-0' });
   assert.equal(fs.readFileSync(own, 'utf8'), [CSV_HEADER, mine, next, ''].join('\n'));
@@ -369,7 +370,7 @@ test('moving a short key claims it before a colliding session can resume', async
   const requests = ['first', 'second'].map(id => ({
     file: path.join(dir, id + '.csv'), read: true, claimLegacy: true, key: `abcdefgh-${id}-0`, legacyKey: 'abcdefgh-0', project: id,
   }));
-  const restored = await Promise.all(requests.map(runWriter));
+  const restored = (await Promise.all(requests.map(runWriter))).map(text => JSON.parse(text).csv);
   assert.equal(restored.filter(Boolean).length, 1);
   const i = restored.findIndex(Boolean);
   assert.equal(restored[i], HEADER + '\n' + requests[i].key + ',legacy');

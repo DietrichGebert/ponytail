@@ -411,7 +411,7 @@ test('a resumed Windows session sends its old totals and both keys to the locked
       if (input.read) {
         expect(input.key).toBe(session + '-0')
         expect(input.claimLegacy).toBe(true)
-        return { value: { exitCode: 0, stdout: old.replace(input.legacyKey, input.key), stderr: '' } } as never
+        return { value: { exitCode: 0, stdout: JSON.stringify({ csv: old.replace(input.legacyKey, input.key), changed: false }), stderr: '' } } as never
       }
       ledger = input
       return { value: { exitCode: 0, stdout: '', stderr: '' } } as never
@@ -485,7 +485,7 @@ async function ledgerTurn(engine: Engine, on: On, opts: { usd: number; tokens?: 
   on('process.run', ($, e) => {
     if (e.argv[0] === 'node' && opts.fail !== 'ledger') {
       const ledger = JSON.parse(e.init!.stdin!)
-      if (ledger.read) return { value: { exitCode: opts.fail === 'restore' ? 1 : 0, stdout: '', stderr: '' } } as never
+      if (ledger.read) return { value: { exitCode: opts.fail === 'restore' ? 1 : 0, stdout: JSON.stringify({ csv: '', changed: false }), stderr: '' } } as never
       snapshots.push(ledger)
       written.push(basename(ledger.file))
       return { value: { exitCode: 0, stdout: '', stderr: '' } } as never
@@ -665,18 +665,19 @@ for (const sendNames of [undefined, false, true]) {
   })
 }
 
-for (const [before, after] of [['old', 'shop'], ['my app', 'my_app']]) {
+for (const [before, after] of [['old', 'shop'], ['my app', 'my_app'], ['shop', '/']]) {
   test(`a task moving from ${before} to ${after} keeps its counters and project on a worker save`, async ($, on) => {
     mock.clock(on)
     mock.store(on)
     const dir = '/home/u/.config/ponytail/band'
-    const file = (name: string) => `${dir}/${name.replace(/ /g, '_')}.csv`
+    const file = (name: string) => `${dir}/${name.replace(/[^\w.-]/g, '_')}.csv`
     const row = `s1-0,1970-01-01 00:00,${before},Fix cart,0.50,3,12.0,9000,100,,0,0,0,not run,full`
     const files: Record<string, string> = { [file(before)]: CSV_HEADER + '\n' + row }
     const projects: string[] = []
     let project = before, saved = ''
+    const pages: string[] = []
     on('env.get', ($, e) => ({ value: e.name === 'XDG_CONFIG_HOME' ? '/home/u/.config' : undefined }))
-    on('session.repo', () => ({ value: { root: '/repo/' + project } }) as never)
+    on('session.repo', () => ({ value: { root: project === '/' ? '/' : '/repo/' + project } }) as never)
     on('session.id', () => ({ value: 's1' }))
     on('session.usage', () => ({ value: { startedAt: 0, cost: { usd: 0.5 } } }) as never)
     on('process.run', ($, e) => {
@@ -684,8 +685,13 @@ for (const [before, after] of [['old', 'shop'], ['my app', 'my_app']]) {
       const input = JSON.parse(e.init!.stdin!)
       if (input.read) {
         projects.push(input.project)
-        const stdout = CSV_HEADER + '\n' + row.replace(',' + before + ',', ',' + input.project + ',')
-        return { value: { exitCode: 0, stdout, stderr: '' } } as never
+        const csv = CSV_HEADER + '\n' + row.replace(',' + before + ',', ',' + input.project + ',')
+        const changed = input.project !== before
+        if (changed) {
+          files[file(before)] = CSV_HEADER
+          files[file(project)] = csv
+        }
+        return { value: { exitCode: 0, stdout: JSON.stringify({ csv, changed }), stderr: '' } } as never
       }
       saved = input.row
       return { value: { exitCode: 0, stdout: '', stderr: '' } } as never
@@ -693,13 +699,19 @@ for (const [before, after] of [['old', 'shop'], ['my app', 'my_app']]) {
     on('fs.exists', ($, e) => ({ value: e.path in files }))
     on('fs.read', ($, e) => (e.path in files ? { value: files[e.path] } : { deny: 'missing' }) as never)
     on('fs.list', ($, e) => ({ value: e.path === dir ? Object.keys(files).map(p => ({ name: p.slice(dir.length + 1), kind: 'file' })) : [] }) as never)
-    on('fs.write', () => ({ value: undefined }))
+    on('fs.write', ($, e) => {
+      if (e.path.endsWith('/board.html')) pages.push(e.text)
+      return { value: undefined }
+    })
     on('session.start', ($, e) => ({ cwd: e.cwd }))
     on('turn.complete', () => ({ text: '' }))
     await $.session.start({ cwd: '/repo/' + before, surface: null } as never)
     project = after
     await $.session.start({ cwd: '/repo/' + after, surface: null } as never)
     expect(projects).toEqual([before, after])
+    expect(pages.length).toBe(1)
+    const data = JSON.parse(/<script type="application\/json" id="board-data">([\s\S]*?)<\/script>/.exec(pages[0])?.[1] ?? 'null')
+    expect(data?.tasks.map((t: { project: string }) => t.project)).toEqual([after])
     const ui = await $.ui.mount({ plugin: 'ponytail', surface: 'terminal', ...BAND })
     await ui.press({ key: 'details' })
     for (const text of [/^12m 0s$/, /^9k$/, /^3 turns$/]) expect(await ui.find({ type: 'Text', text })).toBeDefined()
