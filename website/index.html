@@ -11,21 +11,36 @@ tailwind.config = {
   theme: { extend: {
     colors: {
       ink: '#060509', panel: '#0d0b14', line: '#201b2e',
+      amber: '#f5a623',
       brand: { 300:'#b7a4ff', 400:'#9d85ff', 500:'#7c5cff', 600:'#6a3cff', 700:'#5529e0' }
     },
-    fontFamily: { sans: ['Inter','system-ui','sans-serif'] }
+    fontFamily: { sans: ['Inter','system-ui','sans-serif'], mono: ['"Geist Mono"','ui-monospace','monospace'], serif: ['"Instrument Serif"','Georgia','serif'] }
   }}
 }
 </script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Geist+Mono:wght@400;500&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
 <style>
   body{font-family:'Inter',system-ui,sans-serif}
   .glow{background:radial-gradient(55% 55% at 50% 0%,rgba(124,92,255,.22),transparent 70%)}
   .card{background:linear-gradient(180deg,rgba(255,255,255,.035),rgba(255,255,255,.01));border:1px solid #201b2e}
   .card:hover{border-color:rgba(124,92,255,.4)}
   .chip{background:rgba(124,92,255,.1);border:1px solid rgba(124,92,255,.3)}
-  .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+  .mono{font-family:'Geist Mono',ui-monospace,monospace}
+  .serif{font-family:'Instrument Serif',Georgia,serif}
+  .lbl{font-family:'Geist Mono',monospace;font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:#9d85ff}
+  /* scroll reveal (estilo nexor) */
+  [data-reveal]{opacity:0;transform:translateY(24px);transition:opacity .7s cubic-bezier(.16,1,.3,1),transform .7s cubic-bezier(.16,1,.3,1)}
+  [data-reveal].in{opacity:1;transform:none}
+  [data-reveal].d1{transition-delay:.08s}[data-reveal].d2{transition-delay:.16s}[data-reveal].d3{transition-delay:.24s}[data-reveal].d4{transition-delay:.32s}
+  /* bloques wordmark (estilo velum) */
+  #wordmark{display:flex;gap:10px;justify-content:center;flex-wrap:wrap}
+  .wm-letter{display:grid;grid-auto-rows:var(--c);gap:3px}
+  .wm-cell{width:var(--c);height:var(--c);border-radius:3px;background:#fff;opacity:0;transform:scale(.3);transition:opacity .5s ease,transform .5s cubic-bezier(.34,1.56,.64,1)}
+  .wm-cell.on{opacity:1;transform:none}
+  .wm-cell.v{background:#7c5cff}.wm-cell.a{background:#f5a623}
+  @media(max-width:640px){#wordmark{--c:9px}}
 </style>
 </head>
 <body class="bg-ink text-slate-200 antialiased selection:bg-brand-500/30">
@@ -52,36 +67,36 @@ tailwind.config = {
 <!-- HERO -->
 <section class="relative glow">
   <div class="max-w-7xl mx-auto px-6 pt-24 pb-20 text-center">
-    <span class="chip inline-flex items-center gap-2 text-xs font-medium text-brand-300 px-3 py-1 rounded-full mb-6">
+    <span data-reveal class="chip inline-flex items-center gap-2 text-xs font-medium text-brand-300 px-3 py-1 rounded-full mb-6 mono">
       ● Agente empresarial de IA para el backoffice
     </span>
-    <h1 class="text-4xl sm:text-6xl font-extrabold tracking-tight text-white max-w-4xl mx-auto leading-[1.05]">
-      Convierte el backoffice de tu empresa en una <span class="bg-gradient-to-r from-brand-300 to-brand-600 bg-clip-text text-transparent">operación inteligente</span>
+    <h1 data-reveal class="d1 text-4xl sm:text-6xl font-extrabold tracking-tight text-white max-w-4xl mx-auto leading-[1.05]">
+      Convierte el backoffice de tu empresa en una <span class="serif italic font-normal bg-gradient-to-r from-brand-300 to-brand-600 bg-clip-text text-transparent">operación inteligente</span>
     </h1>
-    <p class="mt-6 text-lg text-slate-400 max-w-2xl mx-auto">
+    <p data-reveal class="d2 mt-6 text-lg text-slate-400 max-w-2xl mx-auto">
       Benbuild es un agente de IA que consulta información, automatiza procesos, detecta inconsistencias y ejecuta tareas bajo tus reglas y autorizaciones. Se integra con los sistemas que ya usas.
     </p>
-    <div class="mt-8 flex items-center justify-center gap-4 flex-wrap">
+    <div data-reveal class="d3 mt-8 flex items-center justify-center gap-4 flex-wrap">
       <a href="#cta" class="px-6 py-3 rounded-xl bg-brand-500 text-white font-semibold hover:bg-brand-400 transition">Agenda una demo</a>
       <a href="docs.html" class="px-6 py-3 rounded-xl border border-line text-slate-200 font-semibold hover:bg-white/5 transition">Ver la documentación</a>
     </div>
-    <p class="mt-10 text-sm text-slate-500">No somos un ERP · No somos un CRM · No somos una plataforma de ventas</p>
+    <p data-reveal class="d4 mt-10 lbl">No somos un ERP · No somos un CRM · No somos una plataforma de ventas</p>
   </div>
 </section>
 
 <!-- QUE ES -->
 <section id="que-es" class="max-w-7xl mx-auto px-6 py-24">
   <div class="flex items-end justify-between flex-wrap gap-4 mb-10">
-    <div>
-      <p class="text-brand-400 text-sm font-semibold mb-2">Nuestra propuesta</p>
-      <h2 class="text-3xl sm:text-4xl font-bold text-white">¿Qué es Benbuild?</h2>
+    <div data-reveal>
+      <p class="lbl mb-2">[01] · Nuestra propuesta</p>
+      <h2 class="text-3xl sm:text-5xl font-bold text-white">¿Qué es <span class="serif italic font-normal">Benbuild</span>?</h2>
     </div>
-    <span class="chip text-brand-300 text-sm px-4 py-2 rounded-full">Operación conectada y automatizada</span>
+    <span data-reveal class="chip text-brand-300 text-sm px-4 py-2 rounded-full mono">Operación conectada y automatizada</span>
   </div>
   <div class="grid md:grid-cols-2 gap-6">
-    <div class="card rounded-2xl p-8 transition">
+    <div data-reveal class="card rounded-2xl p-8 transition">
       <h3 class="text-xl font-semibold text-white">Una fuerza de trabajo con IA para tu backoffice</h3>
-      <p class="text-slate-500 text-sm mt-1">Agentes especializados, impulsados por LLMs</p>
+      <p class="text-slate-500 text-sm mt-1 mono">Agentes especializados · LLMs</p>
       <ul class="mt-6 space-y-3 text-slate-300 text-sm">
         <li class="flex gap-3"><span class="text-brand-400">◆</span> Consulta información dispersa en toda la empresa</li>
         <li class="flex gap-3"><span class="text-brand-400">◆</span> Automatiza procesos repetitivos del backoffice</li>
@@ -89,9 +104,9 @@ tailwind.config = {
         <li class="flex gap-3"><span class="text-brand-400">◆</span> Ejecuta tareas bajo reglas y autorizaciones empresariales</li>
       </ul>
     </div>
-    <div class="card rounded-2xl p-8 transition">
+    <div data-reveal class="d1 card rounded-2xl p-8 transition">
       <h3 class="text-xl font-semibold text-white">Se integra con lo que ya usas</h3>
-      <p class="text-slate-500 text-sm mt-1">Si tiene API o datos, nos conectamos</p>
+      <p class="text-slate-500 text-sm mt-1 mono">Si tiene API o datos, nos conectamos</p>
       <p class="mt-6 text-slate-300 text-sm">Benbuild no reemplaza tus sistemas: los conecta. Lee y escribe sobre tus orígenes de datos, cruza información entre áreas y mantiene tu operación al día, con trazabilidad de cada acción.</p>
       <pre class="mono mt-6 text-xs bg-black/40 border border-line rounded-xl p-4 overflow-x-auto text-slate-400"><span class="text-brand-400">on</span> conciliacion.diaria · VM aislada
 
@@ -103,39 +118,48 @@ tailwind.config = {
 
 <!-- AREAS -->
 <section id="areas" class="max-w-7xl mx-auto px-6 py-24 border-t border-line">
-  <h2 class="text-3xl sm:text-4xl font-bold text-white max-w-2xl">Áreas de especialización</h2>
-  <p class="mt-4 text-slate-400 max-w-2xl">Agentes dedicados a los procesos críticos del backoffice, cada uno con sus reglas, fuentes y autorizaciones.</p>
+  <div data-reveal>
+    <p class="lbl mb-2">[02] · Capacidades</p>
+    <h2 class="text-3xl sm:text-5xl font-bold text-white max-w-2xl">Áreas de <span class="serif italic font-normal">especialización</span></h2>
+    <p class="mt-4 text-slate-400 max-w-2xl">Agentes dedicados a los procesos críticos del backoffice, cada uno con sus reglas, fuentes y autorizaciones.</p>
+  </div>
   <div class="mt-12 grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
-    <div class="card rounded-2xl p-6 transition"><div class="text-brand-400 text-lg">▣</div><h3 class="mt-3 font-semibold text-white">Contabilidad y reportes financieros</h3><p class="mt-2 text-sm text-slate-400">Centraliza asientos, estados y reportes. Genera y revisa cierres con trazabilidad.</p></div>
-    <div class="card rounded-2xl p-6 transition"><div class="text-brand-400 text-lg">▣</div><h3 class="mt-3 font-semibold text-white">Crédito y cobranzas</h3><p class="mt-2 text-sm text-slate-400">Prioriza cartera, agenda recordatorios y da seguimiento a facturas vencidas.</p></div>
-    <div class="card rounded-2xl p-6 transition"><div class="text-brand-400 text-lg">▣</div><h3 class="mt-3 font-semibold text-white">Impuestos y tributación F29</h3><p class="mt-2 text-sm text-slate-400">Prepara, valida y revisa el F29 y obligaciones tributarias con reglas vigentes.</p></div>
-    <div class="card rounded-2xl p-6 transition"><div class="text-brand-400 text-lg">▣</div><h3 class="mt-3 font-semibold text-white">Compras y proveedores</h3><p class="mt-2 text-sm text-slate-400">Controla órdenes, facturas y cuentas por pagar; detecta duplicados y desvíos.</p></div>
-    <div class="card rounded-2xl p-6 transition"><div class="text-brand-400 text-lg">▣</div><h3 class="mt-3 font-semibold text-white">Conciliación bancaria</h3><p class="mt-2 text-sm text-slate-400">Cruza movimientos de banco con tus libros y señala diferencias al instante.</p></div>
-    <div class="card rounded-2xl p-6 transition"><div class="text-brand-400 text-lg">▣</div><h3 class="mt-3 font-semibold text-white">Auditoría interna</h3><p class="mt-2 text-sm text-slate-400">Revisa transacciones, identifica inconsistencias y deja evidencia auditable.</p></div>
-    <div class="card rounded-2xl p-6 transition"><div class="text-brand-400 text-lg">▣</div><h3 class="mt-3 font-semibold text-white">Control de inventario</h3><p class="mt-2 text-sm text-slate-400">Monitorea stock, alertas de quiebre y cuadra existencias con registros.</p></div>
-    <div class="card rounded-2xl p-6 transition"><div class="text-brand-400 text-lg">▣</div><h3 class="mt-3 font-semibold text-white">Conexión y orígenes de datos</h3><p class="mt-2 text-sm text-slate-400">Integra ERPs, bancos, planillas y APIs. Unifica datos dispersos en un solo lugar.</p></div>
-    <div class="card rounded-2xl p-6 transition"><div class="text-brand-400 text-lg">▣</div><h3 class="mt-3 font-semibold text-white">Nómina y talento humano</h3><p class="mt-2 text-sm text-slate-400">Valida nóminas, cruza asistencia y revisa cálculos antes de pagar.</p></div>
-    <div class="card rounded-2xl p-6 transition lg:col-span-3 sm:col-span-2"><div class="text-brand-400 text-lg">▣</div><h3 class="mt-3 font-semibold text-white">Planificación financiera y Balanced Scorecard</h3><p class="mt-2 text-sm text-slate-400">Consolida indicadores, compara presupuesto vs. real y da seguimiento a objetivos estratégicos con un Balanced Scorecard vivo.</p></div>
+    <div data-reveal class="card rounded-2xl p-6 transition"><div class="lbl">01</div><h3 class="mt-3 font-semibold text-white">Contabilidad y reportes financieros</h3><p class="mt-2 text-sm text-slate-400">Centraliza asientos, estados y reportes. Genera y revisa cierres con trazabilidad.</p></div>
+    <div data-reveal class="d1 card rounded-2xl p-6 transition"><div class="lbl">02</div><h3 class="mt-3 font-semibold text-white">Crédito y cobranzas</h3><p class="mt-2 text-sm text-slate-400">Prioriza cartera, agenda recordatorios y da seguimiento a facturas vencidas.</p></div>
+    <div data-reveal class="d2 card rounded-2xl p-6 transition"><div class="lbl">03</div><h3 class="mt-3 font-semibold text-white">Impuestos y tributación F29</h3><p class="mt-2 text-sm text-slate-400">Prepara, valida y revisa el F29 y obligaciones tributarias con reglas vigentes.</p></div>
+    <div data-reveal class="card rounded-2xl p-6 transition"><div class="lbl">04</div><h3 class="mt-3 font-semibold text-white">Compras y proveedores</h3><p class="mt-2 text-sm text-slate-400">Controla órdenes, facturas y cuentas por pagar; detecta duplicados y desvíos.</p></div>
+    <div data-reveal class="d1 card rounded-2xl p-6 transition"><div class="lbl">05</div><h3 class="mt-3 font-semibold text-white">Conciliación bancaria</h3><p class="mt-2 text-sm text-slate-400">Cruza movimientos de banco con tus libros y señala diferencias al instante.</p></div>
+    <div data-reveal class="d2 card rounded-2xl p-6 transition"><div class="lbl">06</div><h3 class="mt-3 font-semibold text-white">Auditoría interna</h3><p class="mt-2 text-sm text-slate-400">Revisa transacciones, identifica inconsistencias y deja evidencia auditable.</p></div>
+    <div data-reveal class="card rounded-2xl p-6 transition"><div class="lbl">07</div><h3 class="mt-3 font-semibold text-white">Control de inventario</h3><p class="mt-2 text-sm text-slate-400">Monitorea stock, alertas de quiebre y cuadra existencias con registros.</p></div>
+    <div data-reveal class="d1 card rounded-2xl p-6 transition"><div class="lbl">08</div><h3 class="mt-3 font-semibold text-white">Conexión y orígenes de datos</h3><p class="mt-2 text-sm text-slate-400">Integra ERPs, bancos, planillas y APIs. Unifica datos dispersos en un solo lugar.</p></div>
+    <div data-reveal class="d2 card rounded-2xl p-6 transition"><div class="lbl">09</div><h3 class="mt-3 font-semibold text-white">Nómina y talento humano</h3><p class="mt-2 text-sm text-slate-400">Valida nóminas, cruza asistencia y revisa cálculos antes de pagar.</p></div>
+    <div data-reveal class="card rounded-2xl p-6 transition lg:col-span-3 sm:col-span-2"><div class="lbl">10</div><h3 class="mt-3 font-semibold text-white">Planificación financiera y Balanced Scorecard</h3><p class="mt-2 text-sm text-slate-400">Consolida indicadores, compara presupuesto vs. real y da seguimiento a objetivos estratégicos con un Balanced Scorecard vivo.</p></div>
   </div>
 </section>
 
 <!-- COMO FUNCIONA -->
 <section id="como" class="max-w-7xl mx-auto px-6 py-24 border-t border-line">
-  <h2 class="text-3xl sm:text-4xl font-bold text-white max-w-2xl">Cómo funciona</h2>
-  <p class="mt-4 text-slate-400 max-w-2xl">De la información dispersa a una operación automatizada, en pasos claros y bajo tu control.</p>
+  <div data-reveal>
+    <p class="lbl mb-2">[03] · Flujo</p>
+    <h2 class="text-3xl sm:text-5xl font-bold text-white max-w-2xl">Cómo <span class="serif italic font-normal">funciona</span></h2>
+    <p class="mt-4 text-slate-400 max-w-2xl">De la información dispersa a una operación automatizada, en pasos claros y bajo tu control.</p>
+  </div>
   <div class="mt-12 grid md:grid-cols-5 gap-5">
-    <div class="card rounded-2xl p-6"><div class="text-brand-400 font-bold">01</div><h3 class="mt-2 font-semibold text-white text-sm">Conecta tus fuentes</h3><p class="mt-2 text-xs text-slate-400">ERP, banco, planillas y APIs.</p></div>
-    <div class="card rounded-2xl p-6"><div class="text-brand-400 font-bold">02</div><h3 class="mt-2 font-semibold text-white text-sm">Define reglas</h3><p class="mt-2 text-xs text-slate-400">Qué puede hacer y qué requiere autorización.</p></div>
-    <div class="card rounded-2xl p-6"><div class="text-brand-400 font-bold">03</div><h3 class="mt-2 font-semibold text-white text-sm">Consulta y detecta</h3><p class="mt-2 text-xs text-slate-400">Responde y señala inconsistencias.</p></div>
-    <div class="card rounded-2xl p-6"><div class="text-brand-400 font-bold">04</div><h3 class="mt-2 font-semibold text-white text-sm">Ejecuta tareas</h3><p class="mt-2 text-xs text-slate-400">Automatiza bajo tus autorizaciones.</p></div>
-    <div class="card rounded-2xl p-6"><div class="text-brand-400 font-bold">05</div><h3 class="mt-2 font-semibold text-white text-sm">Supervisa</h3><p class="mt-2 text-xs text-slate-400">Trazabilidad de cada acción.</p></div>
+    <div data-reveal class="card rounded-2xl p-6"><div class="lbl text-brand-400">01</div><h3 class="mt-2 font-semibold text-white text-sm">Conecta tus fuentes</h3><p class="mt-2 text-xs text-slate-400">ERP, banco, planillas y APIs.</p></div>
+    <div data-reveal class="d1 card rounded-2xl p-6"><div class="lbl text-brand-400">02</div><h3 class="mt-2 font-semibold text-white text-sm">Define reglas</h3><p class="mt-2 text-xs text-slate-400">Qué puede hacer y qué requiere autorización.</p></div>
+    <div data-reveal class="d2 card rounded-2xl p-6"><div class="lbl text-brand-400">03</div><h3 class="mt-2 font-semibold text-white text-sm">Consulta y detecta</h3><p class="mt-2 text-xs text-slate-400">Responde y señala inconsistencias.</p></div>
+    <div data-reveal class="d3 card rounded-2xl p-6"><div class="lbl text-brand-400">04</div><h3 class="mt-2 font-semibold text-white text-sm">Ejecuta tareas</h3><p class="mt-2 text-xs text-slate-400">Automatiza bajo tus autorizaciones.</p></div>
+    <div data-reveal class="d4 card rounded-2xl p-6"><div class="lbl text-brand-400">05</div><h3 class="mt-2 font-semibold text-white text-sm">Supervisa</h3><p class="mt-2 text-xs text-slate-400">Trazabilidad de cada acción.</p></div>
   </div>
 </section>
 
 <!-- DEV -->
 <section id="dev" class="max-w-7xl mx-auto px-6 py-24 border-t border-line">
-  <h2 class="text-3xl sm:text-4xl font-bold text-white max-w-2xl">Sin código por defecto, <span class="text-slate-500">con herramientas para desarrolladores.</span></h2>
-  <div class="mt-10 card rounded-2xl p-8 max-w-3xl">
+  <div data-reveal>
+    <p class="lbl mb-2">[04] · Developers</p>
+    <h2 class="text-3xl sm:text-5xl font-bold text-white max-w-2xl">Sin código por defecto, <span class="serif italic font-normal text-slate-400">con herramientas para desarrolladores.</span></h2>
+  </div>
+  <div data-reveal class="d1 mt-10 card rounded-2xl p-8 max-w-3xl">
     <h3 class="text-xl font-semibold text-white">Configura agentes por API o MCP</h3>
     <p class="mt-2 text-slate-400">Cada acción de la API es también una herramienta MCP. Conecta orígenes de datos, define reglas de autorización y programa tareas del backoffice desde tu editor.</p>
     <ul class="mt-6 space-y-2 text-sm text-slate-300">
@@ -152,26 +176,90 @@ tailwind.config = {
 
 <!-- CTA -->
 <section id="cta" class="max-w-7xl mx-auto px-6 py-24">
-  <div class="card glow rounded-3xl p-12 text-center">
-    <h2 class="text-3xl sm:text-5xl font-extrabold text-white">Pon a trabajar tu primer agente.</h2>
+  <div data-reveal class="card glow rounded-3xl p-12 text-center">
+    <h2 class="text-3xl sm:text-5xl font-extrabold text-white">Pon a trabajar tu <span class="serif italic font-normal">primer agente</span>.</h2>
     <p class="mt-4 text-slate-400 max-w-xl mx-auto">Conectamos tus fuentes, definimos tus reglas y dejamos tu backoffice operando con IA. Lo armamos contigo.</p>
     <a href="mailto:hola@benbuild.ai" class="mt-8 inline-block px-8 py-3.5 rounded-xl bg-brand-500 text-white font-semibold hover:bg-brand-400 transition">Agenda una demo</a>
   </div>
 </section>
 
 <!-- FOOTER -->
-<footer class="border-t border-line">
-  <div class="max-w-7xl mx-auto px-6 py-12 flex flex-col sm:flex-row items-center justify-between gap-6 text-sm text-slate-500">
-    <img src="assets/benbuild-logo.png" alt="Benbuild" class="h-6 w-auto" />
-    <div class="flex gap-6">
-      <a href="docs.html" class="hover:text-white transition">Docs</a>
-      <a href="#que-es" class="hover:text-white transition">Producto</a>
-      <a href="#areas" class="hover:text-white transition">Áreas</a>
-      <a href="#cta" class="hover:text-white transition">Demo</a>
+<footer class="border-t border-line pt-16">
+  <div class="max-w-7xl mx-auto px-6">
+    <div class="grid sm:grid-cols-2 lg:grid-cols-4 gap-8 text-sm pb-16">
+      <div class="space-y-2">
+        <a href="#como" class="block text-white hover:text-brand-300 transition">Cómo funciona</a>
+      </div>
+      <div class="space-y-2 text-slate-400">
+        <a href="#que-es" class="block hover:text-white transition">Producto</a>
+        <a href="#areas" class="block hover:text-white transition">Áreas</a>
+        <a href="#dev" class="block hover:text-white transition">Developers</a>
+      </div>
+      <div class="space-y-2 text-slate-400">
+        <a href="docs.html" class="block hover:text-white transition">Documentación</a>
+        <a href="docs.html#api" class="block hover:text-white transition">API</a>
+        <a href="docs.html#mcp" class="block hover:text-white transition">Servidor MCP</a>
+      </div>
+      <div class="space-y-3">
+        <div class="flex gap-5 text-white"><a href="#" class="hover:text-brand-300 transition">GitHub</a><a href="#" class="hover:text-brand-300 transition">LinkedIn</a><a href="#" class="hover:text-brand-300 transition">X</a><a href="mailto:hola@benbuild.ai" class="hover:text-brand-300 transition">Email</a></div>
+        <p class="lbl text-brand-400">■ Backoffice con IA · Chile</p>
+      </div>
     </div>
-    <p>© 2026 Benbuild</p>
+
+    <!-- WORDMARK BLOQUES (estilo velum) -->
+    <div id="wordmark" style="--c:16px" aria-label="BENBUILD" class="py-10"></div>
+
+    <div class="flex items-center justify-between py-8 border-t border-line text-sm text-slate-500">
+      <p class="mono">Operación inteligente, en tu empresa.</p>
+      <p class="mono">© 2026 Benbuild</p>
+    </div>
   </div>
 </footer>
 
+<script>
+// Reveal al scroll (estilo nexor)
+const io = new IntersectionObserver((es)=>{es.forEach(e=>{if(e.isIntersecting){e.target.classList.add('in');io.unobserve(e.target);}})},{threshold:.12});
+document.querySelectorAll('[data-reveal]').forEach(el=>io.observe(el));
+
+// Wordmark de bloques BENBUILD (estilo velum)
+const FONT = {
+  B:["1111","1001","1111","1001","1001","1001","1111"],
+  E:["1111","1000","1000","1110","1000","1000","1111"],
+  N:["1001","1101","1101","1011","1011","1001","1001"],
+  U:["1001","1001","1001","1001","1001","1001","1111"],
+  I:["111","010","010","010","010","010","111"],
+  L:["100","100","100","100","100","100","111"],
+  D:["1110","1001","1001","1001","1001","1001","1110"]
+};
+const word = "BENBUILD";
+const wm = document.getElementById('wordmark');
+const cells = [];
+[...word].forEach((ch)=>{
+  const pat = FONT[ch]; const cols = pat[0].length;
+  const le = document.createElement('div');
+  le.className = 'wm-letter';
+  le.style.gridTemplateColumns = `repeat(${cols}, var(--c))`;
+  pat.forEach(row=>{
+    [...row].forEach(v=>{
+      const c = document.createElement('div');
+      c.className = 'wm-cell';
+      if(v==='0') c.style.visibility='hidden';
+      else cells.push(c);
+      le.appendChild(c);
+    });
+  });
+  wm.appendChild(le);
+});
+// acentos aleatorios violeta/naranja
+cells.forEach(c=>{const r=Math.random(); if(r<0.08)c.classList.add('v'); else if(r<0.11)c.classList.add('a');});
+// animar aparición escalonada cuando el footer entra en viewport
+const wmIO = new IntersectionObserver((es)=>{es.forEach(e=>{
+  if(e.isIntersecting){
+    cells.forEach((c,i)=>setTimeout(()=>c.classList.add('on'), i*14));
+    wmIO.disconnect();
+  }
+})},{threshold:.2});
+wmIO.observe(wm);
+</script>
 </body>
 </html>
