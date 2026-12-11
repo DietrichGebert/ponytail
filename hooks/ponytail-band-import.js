@@ -880,6 +880,27 @@ function readReceipt(raw, dir, session) {
   return { own, items, cursors, tokens, output, agentWork, agentTraces, timeMatches };
 }
 
+function matchedUsage(messages, billed, prior, target) {
+  const added = [], updates = [];
+  let tokens = prior.tokens, output = prior.output;
+  for (const [id, message] of messages) {
+    const old = billed.get(id);
+    const item = usageItem(id, message);
+    if (old === undefined) {
+      added.push(item); tokens += item[1]; output += item[2];
+    } else if (Array.isArray(old)) {
+      item[1] = Math.max(0, item[1] - old[1]);
+      item[2] = Math.max(0, item[2] - old[2]);
+      item[3] = old[3] === null || item[3] === null ? null : Math.max(0, item[3] - old[3]);
+      if (item[1] || item[2]) updates.push(item);
+    }
+  }
+  if (tokens !== target.tokens || output !== target.output) {
+    for (const item of updates) { added.push(item); tokens += item[1]; output += item[2]; }
+  }
+  if (tokens === target.tokens && output === target.output) return added;
+}
+
 // Live writes extend a resumed task's receipt while its transcript is still available.
 // The new file records only the increment, so earlier reply histories are not copied on every turn.
 function liveReceipt({ file, row, transcript, agentId, turnDurationMs }, priorRow) {
@@ -899,7 +920,7 @@ function liveReceipt({ file, row, transcript, agentId, turnDurationMs }, priorRo
   if (target.tokens === prior.tokens && !checkTime) return;
 
   const agentTurns = [];
-  const messages = new Map(), cursors = {};
+  const messages = new Map(), cursors = { ...prior.cursors };
   const collect = (name, filename) => {
     const source = { previous: prior.cursors?.[name] };
     const records = readRecords(filename, source);
@@ -917,35 +938,29 @@ function liveReceipt({ file, row, transcript, agentId, turnDurationMs }, priorRo
       }
     }
     if (source.cursor) cursors[name] = source.cursor;
+    else delete cursors[name];
   };
+  let added;
   try {
-    collect('main', transcript);
-    const sub = path.join(path.dirname(transcript), sessionOf(row), 'subagents');
-    const names = fs.readdirSync(sub, { withFileTypes: true });
-    for (const entry of names) {
-      if (entry.isFile() && /^agent-.*\.jsonl$/.test(entry.name)) collect(entry.name, path.join(sub, entry.name));
+    if (!agentId) {
+      collect('main', transcript);
+      added = matchedUsage(messages, billed, prior, target);
+    }
+    // A worker can already be logging tokens while another completion is being saved.
+    // Read only the completing worker. Keep the other files' cursors for their own events.
+    if (agentId || !added || (checkTime && !fits(mainMs))) {
+      const sub = path.join(path.dirname(transcript), sessionOf(row), 'subagents');
+      for (const entry of fs.readdirSync(sub, { withFileTypes: true })) {
+        if (entry.isFile() && /^agent-.*\.jsonl$/.test(entry.name) && (!agentId || entry.name === `agent-${agentId}.jsonl`)) {
+          collect(entry.name, path.join(sub, entry.name));
+        }
+      }
+      added = matchedUsage(messages, billed, prior, target);
     }
   } catch (e) {
     if (e.code !== 'ENOENT') throw e;
   }
-  const added = [], updates = [];
-  let tokens = prior.tokens, output = prior.output;
-  for (const [id, message] of messages) {
-    const old = billed.get(id);
-    const item = usageItem(id, message);
-    if (old === undefined) {
-      added.push(item); tokens += item[1]; output += item[2];
-    } else if (Array.isArray(old)) {
-      item[1] = Math.max(0, item[1] - old[1]);
-      item[2] = Math.max(0, item[2] - old[2]);
-      item[3] = old[3] === null || item[3] === null ? null : Math.max(0, item[3] - old[3]);
-      if (item[1] || item[2]) updates.push(item);
-    }
-  }
-  if (tokens !== target.tokens || output !== target.output) {
-    for (const item of updates) { added.push(item); tokens += item[1]; output += item[2]; }
-  }
-  if (tokens === target.tokens && output === target.output) {
+  if (added) {
     const stats = { own: savedCost(row), items: added };
     if (fits(mainMs)) {
       stats.agentMs = target.minutes * 60000;

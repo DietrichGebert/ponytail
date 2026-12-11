@@ -455,7 +455,7 @@ async function ledgerTurn(engine: Engine, on: On, opts: { usd: number; tokens?: 
   mock.store(on)
   const basename = (file: string) => file.split(/[\\/]/).pop() ?? ''
   const written: string[] = []
-  let localRow = ''
+  const snapshots: { row: string; agentId?: string }[] = []
   on('env.get', ($, e) => ({ value: e.name === 'XDG_CONFIG_HOME' ? '/cfg' : undefined }))
   on('session.repo', () => ({ value: { root: '/repo/shop' } }) as never)
   on('session.id', () => ({ value: 's1' }))
@@ -464,7 +464,7 @@ async function ledgerTurn(engine: Engine, on: On, opts: { usd: number; tokens?: 
   on('process.run', ($, e) => {
     if (e.argv[0] === 'node' && opts.fail !== 'ledger') {
       const ledger = JSON.parse(e.init!.stdin!)
-      localRow = ledger.row
+      snapshots.push(ledger)
       written.push(basename(ledger.file))
       return { value: { exitCode: 0, stdout: '', stderr: '' } } as never
     }
@@ -496,7 +496,7 @@ async function ledgerTurn(engine: Engine, on: On, opts: { usd: number; tokens?: 
   await engine.turn.complete({ answer: '', durationMs: opts.durationMs ?? 1000, usage: opts.tokens === undefined ? undefined : {
     input_tokens: opts.tokens, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0,
   } } as never)
-  return { written, status, get localRow() { return localRow } }
+  return { written, status, snapshots, get localRow() { return snapshots.at(-1)?.row ?? '' } }
 }
 
 for (const enabled of [true, false]) {
@@ -524,6 +524,23 @@ for (const enabled of [true, false]) {
     await ui.unmount()
   })
 }
+
+test('overlapping completions save each worker with its own counters', async ($, on) => {
+  const ledger = await ledgerTurn($, on, { usd: 0, tokens: 22, durationMs: 6000 })
+  const workers = [{ agentId: 'first', durationMs: 60000, tokens: 11 }, { agentId: 'second', durationMs: 120000, tokens: 22 }]
+  await Promise.all(workers.map(({ agentId, durationMs, tokens }) => $.turn.complete({ answer: '', agentId, durationMs,
+    usage: { input_tokens: tokens, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+  } as never)))
+  let tenths = 1, tokens = 22
+  expect(ledger.snapshots.length).toBe(3)
+  for (const saved of ledger.snapshots.slice(1)) {
+    const worker = workers.find(w => w.agentId === saved.agentId)!
+    tenths += worker.durationMs / 6000
+    tokens += worker.tokens
+    const [task] = tasksFrom(CSV_HEADER + '\n' + saved.row)
+    expect([task?.agentMinutes, task?.tokens, task?.turns]).toEqual([tenths / 10, tokens, 1])
+  }
+})
 
 test('a slow team board receives the main snapshot before the final subagent totals', {
   options: { webhookUrl: 'https://board.example.test/tasks' },

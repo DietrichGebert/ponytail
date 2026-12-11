@@ -208,6 +208,41 @@ for (const [replyAt, toolAt, minutes, turnDurationMs] of [
   });
 }
 
+test('a live completion verifies only its own transcript while another worker is running', t => {
+  const { write, rows, dir } = fixture(t);
+  const a = [prompt('01:00', 'A'), priced('02:00', 'reply-a', 11)];
+  const b = [prompt('01:00', 'B'), priced('01:30', 'reply-b1', 5), priced('03:00', 'reply-b2', 17)];
+  const source = write('aaaa', parent);
+  run();
+  const first = rows()[0];
+  const resumed = [...parent, prompt('04:00', 'Resume'), priced('04:10', 'resumed', 11)];
+  write('aaaa', resumed);
+  write('aaaa/subagents/agent-worker-a', a);
+  write('aaaa/subagents/agent-worker-b', b.slice(0, 2));
+  function finish(tokens, minutes, turnDurationMs, agentId) {
+    const row = [first.key, first.started, 'shop', 'Resumed A', first.cost_usd, 2, minutes, +first.tokens_total + tokens,
+      first.tokens_output, '', '', '', '', '', 'full', first.model, ''].join(',');
+    const before = rows()[0].import_usage;
+    require('node:child_process').execFileSync(process.execPath, [require.resolve('../hooks/band/ledger')], { input: JSON.stringify({
+      file: path.join(dir, 'shop.csv'), header: CSV_HEADER, row, key: first.key, legacyKey: first.key,
+      restoredKey: first.key, transcript: source, agentId, turnDurationMs,
+    }) });
+    assert.notEqual(rows()[0].import_usage, before);
+  }
+  finish(11, '0.3', 10000);
+  finish(22, '1.3', 60000, 'worker-a');
+  write('aaaa/subagents/agent-worker-b', b);
+  finish(44, '3.3', 120000, 'worker-b');
+  fs.unlinkSync(source);
+  write('bbbb', [...resumed, prompt('05:00', 'Fork'), priced('05:10', 'fork', 11)]);
+  write('bbbb/subagents/agent-worker-a', [...a,
+    { type: 'user', timestamp: at('03:00'), message: { content: [{ type: 'tool_result' }] } }]);
+  write('bbbb/subagents/agent-worker-b', b);
+  run();
+  assert.deepEqual(rows().map(r => [r.agent_minutes, +r.tokens_total, +r.turns]),
+    [['3.3', +first.tokens_total + 44, 2], ['1.2', 11, 1]]);
+});
+
 test('a completed zero-duration worker can later have a verified tool tail', t => {
   const { write, rows, dir } = fixture(t);
   const source = write('aaaa', parent);

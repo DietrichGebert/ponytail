@@ -162,9 +162,9 @@ export function ledgerWriterPath(moduleUrl: string) {
 const ledgerWriter = ledgerWriterPath(import.meta.url)
 
 // After every turn: the task's row in a CSV per project, and the same row to a webhook if one is set.
-async function record($: EngineInterface, session: string, options: Options, send: (post: () => Promise<void>) => void, turnDurationMs?: number, agentId?: string) {
-  const b = await load($)
-  if (b.session !== session) return
+async function record($: EngineInterface, b: Band, options: Options, send: (post: () => Promise<void>) => void, turnDurationMs?: number, agentId?: string) {
+  const current = await load($)
+  if (current.session !== b.session) return
   const startedAt = (await $.session.usage()).startedAt
   const row = snapshot(b, startedAt)
   // Failed health probes can run every minute without ever reaching a model.
@@ -176,10 +176,10 @@ async function record($: EngineInterface, session: string, options: Options, sen
     const file = ledgerFile(dir, b.project)
     // The engine's fs has no exclusive create. The shared Node writer takes the same
     // lock as the other band adapters and replaces the ledger atomically.
-    const stdin = JSON.stringify({ file, header: CSV_HEADER, key: row.key, legacyKey: legacyTaskKey(row.key), restoredKey: b.ledgerKey ?? null, row: csvRow(row), transcript: b.transcript, turnDurationMs, agentId })
+    const stdin = JSON.stringify({ file, header: CSV_HEADER, key: row.key, legacyKey: legacyTaskKey(row.key), restoredKey: current.ledgerKey ?? null, row: csvRow(row), transcript: b.transcript, turnDurationMs, agentId })
     const written = await $.process.run(['node', ledgerWriter], { stdin })
     if (written.exitCode !== 0) throw new Error(written.stderr || 'ledger writer failed')
-    if (b.ledgerKey !== row.key) await update($, band, current => current.session === b.session ? { ...current, ledgerKey: row.key } : current)
+    if (current.ledgerKey !== row.key) await update($, band, current => current.session === b.session ? { ...current, ledgerKey: row.key } : current)
     // The board is a plain file a refresh rereads, so it is rebuilt with every row.
     try {
       await writeBoard($, dir)
@@ -260,7 +260,7 @@ export const register: Register = (on, options) => {
   // Definitions that existed when the session started: what new code can reuse.
   let known = new Map<string, string>()
 
-  // Background completions can overlap the main turn's save. Write the latest totals in order.
+  // Keep each completed turn with its own snapshot, even when two saves overlap.
   let pendingSave = Promise.resolve()
   const save = (write: () => Promise<void>) => {
     pendingSave = pendingSave.then(write, write)
@@ -357,7 +357,7 @@ export const register: Register = (on, options) => {
           busyMs: (b.busyMs ?? 0) + durationMs,
         }))
         if (b.turns > 0 && (options.ledger !== false || options.webhookUrl)) {
-          await save(() => record($, b.session, options, send, e.durationMs, e.agentId))
+          await save(() => record($, b, options, send, e.durationMs, e.agentId))
             .catch(() => $.ui.status('ponytail band: could not write the task ledger. Reopen the session to retry.'))
         }
       }
@@ -413,7 +413,7 @@ export const register: Register = (on, options) => {
         openCallers: open,
       }
     })
-    await save(() => record($, b.session, options, send, e.durationMs))
+    await save(() => record($, b, options, send, e.durationMs))
       .catch(() => $.ui.status('ponytail band: could not write the task ledger. Reopen the session to retry.'))
 
     return next(e)
