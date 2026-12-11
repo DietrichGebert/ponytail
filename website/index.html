@@ -45,6 +45,17 @@ tailwind.config = { theme: { extend: {
   .dot:nth-child(2){animation-delay:.2s}.dot:nth-child(3){animation-delay:.4s}
   @keyframes blink{0%,60%,100%{opacity:.25}30%{opacity:1}}
   #chat{scrollbar-width:none}#chat::-webkit-scrollbar{display:none}
+  /* robot mascota (SVG, sin IA) */
+  .robot{width:84px;animation:rfloat 4.5s ease-in-out infinite}
+  @keyframes rfloat{0%,100%{transform:translateY(0) rotate(-1deg)}50%{transform:translateY(-10px) rotate(1deg)}}
+  .r-ant{animation:rpulse 1.6s ease-in-out infinite}
+  @keyframes rpulse{0%,100%{opacity:.45}50%{opacity:1}}
+  .r-eye{transform-box:fill-box;transform-origin:center;animation:rblink 4.5s infinite}
+  @keyframes rblink{0%,92%,100%{transform:scaleY(1)}95%,97%{transform:scaleY(.12)}}
+  .r-arm{transform-box:fill-box;transform-origin:top center;animation:rwave 4.5s ease-in-out infinite}
+  @keyframes rwave{0%,78%,100%{transform:rotate(0)}84%,94%{transform:rotate(-26deg)}}
+  /* scan del wordmark */
+  .wm-cell.scan{box-shadow:0 0 10px 2px rgba(124,92,255,.9);filter:brightness(1.6)}
   @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}.wm-cell{opacity:1;transform:none}}
 </style>
 </head>
@@ -69,6 +80,21 @@ tailwind.config = { theme: { extend: {
   <div class="halo absolute inset-0 pointer-events-none"></div>
   <div class="relative max-w-6xl mx-auto px-6 pt-20 pb-24 grid lg:grid-cols-[1.05fr_.95fr] gap-14 items-center">
     <div>
+      <div class="robot mb-6" role="img" aria-label="Robot Benbuild">
+        <svg width="84" height="92" viewBox="0 0 84 92" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <line x1="42" y1="8" x2="42" y2="19" stroke="#7c5cff" stroke-width="2.5" stroke-linecap="round"/>
+          <circle class="r-ant" cx="42" cy="6" r="4.5" fill="#f5a623"/>
+          <rect x="15" y="19" width="54" height="40" rx="13" fill="#171424" stroke="#7c5cff" stroke-width="2.5"/>
+          <rect x="22" y="27" width="40" height="24" rx="9" fill="#0a0910"/>
+          <circle class="r-eye" cx="33" cy="39" r="5" fill="#9d85ff"/>
+          <circle class="r-eye" cx="51" cy="39" r="5" fill="#9d85ff"/>
+          <rect x="34" y="47" width="16" height="3" rx="1.5" fill="#3fd08a"/>
+          <rect x="23" y="62" width="38" height="24" rx="9" fill="#12101a" stroke="#241f33" stroke-width="2"/>
+          <rect x="33" y="69" width="18" height="4" rx="2" fill="#7c5cff"/>
+          <rect class="r-arm" x="7" y="64" width="6" height="17" rx="3" fill="#7c5cff"/>
+          <rect x="71" y="64" width="6" height="17" rx="3" fill="#6a3cff"/>
+        </svg>
+      </div>
       <p class="mono text-xs text-violet-soft mb-5" id="h-eyebrow">Agente de IA para el backoffice</p>
       <h1 class="display text-[2.7rem] sm:text-6xl font-600 leading-[1.02] tracking-[-.02em] text-white">
         El agente que opera tu backoffice.
@@ -258,7 +284,17 @@ const FONT={B:["1111","1001","1111","1001","1001","1001","1111"],E:["1111","1000
 const wm=document.getElementById('wordmark'); const cells=[];
 [..."BENBUILD"].forEach(ch=>{const p=FONT[ch];const le=document.createElement('div');le.className='wm-letter';le.style.gridTemplateColumns=`repeat(${p[0].length},var(--c))`;p.forEach(r=>[...r].forEach(v=>{const c=document.createElement('div');c.className='wm-cell';if(v==='0')c.style.visibility='hidden';else cells.push(c);le.appendChild(c);}));wm.appendChild(le);});
 cells.forEach(c=>{const r=Math.random();if(r<.07)c.classList.add('v');else if(r<.1)c.classList.add('a');});
-new IntersectionObserver((es,o)=>{es.forEach(e=>{if(e.isIntersecting){cells.forEach((c,i)=>setTimeout(()=>{c.style.opacity=1;c.style.transform='none';c.style.transition='opacity .45s ease, transform .45s cubic-bezier(.34,1.56,.64,1)';},i*12));o.disconnect();}})},{threshold:.2}).observe(wm);
+function scanSweep(){
+  // barrido violeta izquierda→derecha por columna (efecto "robot leyendo")
+  const byX = cells.map(c=>({c,x:c.getBoundingClientRect().left})).sort((a,b)=>a.x-b.x);
+  byX.forEach(({c},i)=>{ setTimeout(()=>{ c.classList.add('scan'); setTimeout(()=>c.classList.remove('scan'),260); }, i*9); });
+}
+new IntersectionObserver((es,o)=>{es.forEach(e=>{if(e.isIntersecting){
+  cells.forEach((c,i)=>setTimeout(()=>{c.style.opacity=1;c.style.transform='none';c.style.transition='opacity .45s ease, transform .45s cubic-bezier(.34,1.56,.64,1)';},i*12));
+  const buildMs = cells.length*12 + 500;
+  if(!matchMedia('(prefers-reduced-motion: reduce)').matches){ setTimeout(()=>{ scanSweep(); setInterval(scanSweep, 5000); }, buildMs); }
+  o.disconnect();
+}})},{threshold:.2}).observe(wm);
 </script>
 </body>
 </html>
