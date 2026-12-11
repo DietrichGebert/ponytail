@@ -228,10 +228,10 @@ function* workIntervals(prompt, work, identify) {
   let owner;
   for (const r of work) {
     const t = ms(r);
-    if (!Number.isFinite(t)) continue;
-    if (r.type === 'assistant' && (!Number.isFinite(prev) || t >= prev)) {
+    if (r.type === 'assistant' && (!Number.isFinite(t) || !Number.isFinite(prev) || t >= prev)) {
       owner = identify(r);
     }
+    if (!Number.isFinite(t)) continue;
     if (Number.isFinite(prev) && t > prev) yield [owner, prev, t];
     prev = Math.max(Number.isFinite(prev) ? prev : t, t);
   }
@@ -326,7 +326,8 @@ function clockTurn(prompt, work, source, dropped) {
   const intervals = [], times = new Set();
   const first = anchors.keys().next().value;
   for (const [owner, start, end] of workIntervals(prompt, work, identify)) {
-    if (!dropped?.has(owner)) intervals.push([owner ?? first, start, end]);
+    const id = owner ?? first;
+    if (!dropped?.has(id)) intervals.push([id, start, end]);
     times.add(start);
     times.add(end);
   }
@@ -336,7 +337,7 @@ function clockTurn(prompt, work, source, dropped) {
 function collectAgentTurns(turns, records, source) {
   for (const { prompt, work } of transcriptTurns(records, startsTurn)) {
     const turn = clockTurn(prompt, work, source);
-    if (turn?.trace.anchors.length) turns.push(turn);
+    if (turn) turns.push(turn);
   }
 }
 

@@ -59,6 +59,22 @@ test('subagent work adds 300 seconds to one main turn, including across transcri
   assert.deepEqual(rows().map(r => [r.agent_minutes, +r.tokens_total, +r.turns]), [['5.2', 44, 1], ['0.2', 11, 1]]);
 });
 
+test('the prompt and tool result measure work even when their reply has no timestamp', t => {
+  const { write, rows } = fixture(t);
+  const main = [prompt('00:00', 'Delegate'), priced('00:10', 'main', 11)];
+  const worker = [prompt('00:20', 'Run tool'), { ...priced('00:20', 'worker', 11), timestamp: undefined },
+    { type: 'user', timestamp: at('01:20'), message: { content: [{ type: 'tool_result' }] } }];
+  assert.equal(sessionStats(worker).agentMs, 60000);
+  const stats = sessionStats(main, [worker, worker]);
+  assert.deepEqual([stats.agentMs, stats.tokens, stats.turns], [70000, 22, 1]);
+  write('aaaa', main);
+  write('aaaa/subagents/agent-worker', worker);
+  write('bbbb', [...main, prompt('02:00', 'Fork'), priced('02:10', 'fork', 11)]);
+  write('bbbb/subagents/agent-copy', worker);
+  run();
+  assert.deepEqual(rows().map(r => [r.agent_minutes, +r.tokens_total, +r.turns]), [['1.2', 22, 1], ['0.2', 11, 1]]);
+});
+
 test('a worktree copy preserves out-of-order agent events across an idle gap', t => {
   const { write, rows } = fixture(t);
   const agent = [prompt('00:00', 'Work'), priced('40:00', 'first', 1), priced('20:00', 'late-copy', 1), priced('41:00', 'last', 1)];
