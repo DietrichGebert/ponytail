@@ -156,10 +156,10 @@ function withSharedLock(lock, deadline, starts, fn) {
   }
 }
 
-function atomicWrite(file, text, publish = fs.renameSync) {
+function atomicWrite(file, text, publish = fs.renameSync, createMode = 0o666) {
   const temp = `${file}.tmp.${process.pid}.${Date.now()}.${++sequence}`;
   const prior = fs.statSync(file, { throwIfNoEntry: false });
-  const mode = prior ? prior.mode & 0o777 : 0o666;
+  const mode = prior ? prior.mode & 0o777 : createMode;
   const fd = fs.openSync(temp, 'wx', mode);
   try {
     if (prior) fs.fchmodSync(fd, mode);
@@ -195,13 +195,12 @@ function discardStaleWrites(file, starts) {
   }
 }
 
-function updateLedger(file, update) {
-  const dir = path.dirname(file);
+function withLedgerWriter(dir, operation) {
   fs.mkdirSync(dir, { recursive: true });
   const lock = path.join(dir, LOCK);
   const displaced = new Error(`lost ledger lock: ${lock}`);
   const starts = new Map();
-  const write = () => withSharedLock(lock, Date.now() + TIMEOUT_MS, starts, stillCurrent => {
+  const write = () => withSharedLock(lock, Date.now() + TIMEOUT_MS, starts, stillCurrent => operation((file, update, createMode) => {
     discardStaleWrites(file, starts);
     let existing = '';
     try {
@@ -224,16 +223,20 @@ function updateLedger(file, update) {
       }
       const now = new Date();
       fs.futimesSync(fd, now, now);
-    });
-  });
-  withLocalWriter(dir, Date.now() + TIMEOUT_MS, starts, () => {
+    }, createMode);
+  }));
+  return withLocalWriter(dir, Date.now() + TIMEOUT_MS, starts, () => {
     try {
-      write();
+      return write();
     } catch (e) {
       if (e !== displaced) throw e;
-      write(); // Merge once more from the CSV actually published by the peer.
+      return write(); // Merge once more from the CSV actually published by the peer.
     }
   });
+}
+
+function updateLedger(file, update) {
+  return withLedgerWriter(path.dirname(file), edit => edit(file, update));
 }
 
 // Keep each raw record intact. Quoted task names can span physical lines.
@@ -300,6 +303,9 @@ function csvField(value) {
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
+const headerOf = csv => csv.split('\n', 1)[0].replace(/\r$/, '');
+const fullKeyRow = (row, key) => row.replace(/^(?:"(?:[^"]|"")*"|[^,]*)/, () => csvField(key));
+
 // Claim a legacy row under the writer lock before exposing its counters to a full session ID.
 function readTask({ file, key, legacyKey, claimLegacy }) {
   let selected = '';
@@ -310,7 +316,7 @@ function readTask({ file, key, legacyKey, claimLegacy }) {
     if (!match) return null;
     const header = csv.split('\n', 1)[0].replace(/\r$/, '');
     const migrate = claimLegacy && rowKey(match) !== key;
-    const row = migrate ? match.replace(/^(?:"(?:[^"]|"")*"|[^,]*)/, () => csvField(key)) : match;
+    const row = migrate ? fullKeyRow(match, key) : match;
     selected = header + '\n' + row;
     if (!migrate) return null;
     rows[rows.indexOf(match)] = row;
@@ -321,12 +327,92 @@ function readTask({ file, key, legacyKey, claimLegacy }) {
   return selected;
 }
 
+// The project and key are the only fields a move changes. Keep quoted titles, legacy columns and import receipts intact.
+function movedRow(row, key, project) {
+  return fullKeyRow(row, key).replace(/^((?:"(?:[^"]|"")*"|[^,]*),(?:"(?:[^"]|"")*"|[^,]*),)(?:"(?:[^"]|"")*"|[^,]*)/,
+    (_, prefix) => prefix + csvField(project));
+}
+
+function adoptTask({ file, key, legacyKey, project }) {
+  let changed = false;
+  const dir = path.dirname(file);
+  return withLedgerWriter(dir, edit => {
+    const matches = [];
+    // The destination may have different casing on disk.
+    const dest = fs.statSync(file, { throwIfNoEntry: false });
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.endsWith('.csv')) continue;
+      const from = path.join(dir, entry.name);
+      if (from === file) continue;
+      const stat = fs.statSync(from, { throwIfNoEntry: false });
+      if (!stat || (dest && stat.dev === dest.dev && stat.ino === dest.ino)) continue;
+      const csv = fs.readFileSync(from, 'utf8');
+      if (![key, legacyKey].some(k => csv.includes(k.replace(/"/g, '""')))) continue;
+      const row = matchingRow(ledgerRows(csv), key, legacyKey);
+      if (row) matches.push({ from, row, header: headerOf(csv), mode: stat.mode });
+    }
+    let selected = '', sources = [];
+    edit(file, csv => {
+      const rows = ledgerRows(csv);
+      const local = matchingRow(rows, key, legacyKey);
+      const full = (local && rowKey(local) === key) || matches.some(m => rowKey(m.row) === key);
+      sources = matches.filter(m => !full || rowKey(m.row) === key);
+      const own = local && (!full || rowKey(local) === key) ? local : undefined;
+      if (!full && key !== legacyKey && sources.length + Number(!!own) > 1) {
+        if (own) sources = [];
+        else throw new Error('the short session key matches several project ledgers');
+      }
+      const row = own ?? sources[0]?.row;
+      if (!row) return null;
+      const moved = movedRow(row, key, project);
+      // A retry can remove an identical source copy. Distinct snapshots have unknown overlap.
+      if (sources.some(m => movedRow(m.row, key, project) !== moved)) {
+        throw new Error('conflicting saved rows for this task in different projects');
+      }
+      let header = headerOf(csv);
+      for (const source of sources) {
+        if (!header || source.header.startsWith(header + ',')) header = source.header;
+        else if (header !== source.header && !header.startsWith(source.header + ',')) throw new Error('incompatible ledger columns');
+      }
+      // Claim a short key at its source before copying it. A crash must not leave the short key available to a second session.
+      for (const source of sources) {
+        edit(source.from, csv => {
+          const rows = ledgerRows(csv);
+          const index = rows.indexOf(source.row);
+          if (index < 0) throw new Error('source row changed while claiming the task');
+          if (rowKey(source.row) === key) return null;
+          source.row = fullKeyRow(source.row, key);
+          rows[index] = source.row;
+          return [source.header, ...rows, ''].join('\n');
+        });
+      }
+      selected = header + '\n' + moved;
+      if (own === moved && header === headerOf(csv)) return null;
+      changed = true;
+      if (own) rows[rows.indexOf(own)] = moved;
+      else rows.push(moved);
+      return [header, ...rows, ''].join('\n');
+    }, matches.reduce((mode, source) => mode & source.mode, 0o666));
+    // Publish the destination first. The same directory lock protects both writes.
+    for (const { from, row } of sources) edit(from, csv => {
+      const rows = ledgerRows(csv);
+      const i = rows.indexOf(row);
+      if (i < 0) throw new Error('source row changed while moving the task');
+      rows.splice(i, 1);
+      changed = true;
+      return [headerOf(csv), ...rows, ''].join('\n');
+    });
+    return { csv: selected, changed };
+  });
+}
+
 module.exports = { atomicWrite, updateLedger, upsertLedger, ledgerRows, rowKey, csvField, importUsageRef };
 
 if (require.main === module) {
   try {
     const input = JSON.parse(fs.readFileSync(0, 'utf8'));
-    if (input.read) process.stdout.write(readTask(input));
+    if (input.read && input.claimLegacy && input.project !== undefined) process.stdout.write(JSON.stringify(adoptTask(input)));
+    else if (input.read) process.stdout.write(readTask(input));
     else {
       const refresh = input.transcript && (prior => {
         try { return require('../ponytail-band-import').liveReceipt(input, prior); }

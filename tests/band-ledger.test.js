@@ -333,3 +333,58 @@ test('a late token in an empty primary claim belongs to the adapter that created
   assert.equal(fs.readFileSync(file, 'utf8'), 'original\npeer\nlocal\n');
   assert.equal(attempts, 2);
 });
+
+const { CSV_HEADER } = require('../hooks/ponytail-band-import');
+
+test('moving a live task preserves both ledgers, its import receipt and its next turn', async t => {
+  const dir = tempDir(t);
+  const own = path.join(dir, 'shop.csv'), old = path.join(dir, 'old.csv');
+  const receipt = 'v2.' + 'a'.repeat(64);
+  const row = `s1-0,2026-10-10 10:00,old,"Fix the cart,\nagain",0.50,3,12.0,9000,100,,0,0,0,not run,full,model,${receipt}`;
+  const other = 'other-1,2026-10-10 10:00,old,Other,0.10,1,1.0,10,1,,0,0,0,not run,full';
+  const mine = other.replace('other-1', 'mine-1').replace(',old,', ',shop,');
+  fs.writeFileSync(old, [CSV_HEADER, other, row, ''].join('\n'));
+  fs.writeFileSync(own, [CSV_HEADER, mine, ''].join('\n'));
+  const request = { file: own, read: true, claimLegacy: true, key: 's1-0', legacyKey: 's1-0', project: 'shop' };
+  const moved = row.replace(',old,', ',shop,');
+  assert.deepEqual(JSON.parse(await runWriter(request)), { csv: CSV_HEADER + '\n' + moved, changed: true });
+  assert.equal(fs.readFileSync(old, 'utf8'), [CSV_HEADER, other, ''].join('\n'));
+  assert.equal(fs.readFileSync(own, 'utf8'), [CSV_HEADER, mine, moved, ''].join('\n'));
+
+  // As after an interruption between publishing the destination and removing the source.
+  fs.appendFileSync(old, row + '\n');
+  assert.deepEqual(JSON.parse(await runWriter(request)), { csv: CSV_HEADER + '\n' + moved, changed: true });
+  assert.equal(fs.readFileSync(old, 'utf8'), [CSV_HEADER, other, ''].join('\n'));
+  assert.equal(JSON.parse(await runWriter(request)).changed, false);
+  const next = moved.replace('3,12.0,9000,100', '4,13.0,9044,110');
+  await runWriter({ file: own, header: CSV_HEADER, key: 's1-0', row: next.slice(0, -receipt.length), restoredKey: 's1-0' });
+  assert.equal(fs.readFileSync(own, 'utf8'), [CSV_HEADER, mine, next, ''].join('\n'));
+  assertReleased(dir, ['old.csv', 'shop.csv']);
+});
+
+test('moving a short key claims it before a colliding session can resume', async t => {
+  const dir = tempDir(t);
+  const old = path.join(dir, 'old.csv');
+  fs.writeFileSync(old, HEADER + '\nabcdefgh-0,legacy\n');
+  if (process.platform !== 'win32') fs.chmodSync(old, 0o600);
+  const requests = ['first', 'second'].map(id => ({
+    file: path.join(dir, id + '.csv'), read: true, claimLegacy: true, key: `abcdefgh-${id}-0`, legacyKey: 'abcdefgh-0', project: id,
+  }));
+  const restored = (await Promise.all(requests.map(runWriter))).map(text => JSON.parse(text).csv);
+  assert.equal(restored.filter(Boolean).length, 1);
+  const i = restored.findIndex(Boolean);
+  assert.equal(restored[i], HEADER + '\n' + requests[i].key + ',legacy');
+  assert.equal(fs.readFileSync(requests[i].file, 'utf8'), restored[i] + '\n');
+  if (process.platform !== 'win32') assert.equal(fs.statSync(requests[i].file).mode & 0o777, 0o600 & ~process.umask());
+  assert.equal(fs.readFileSync(old, 'utf8'), HEADER + '\n');
+});
+
+test('distinct snapshots of the same key are preserved if their overlap is unknown', async t => {
+  const dir = tempDir(t);
+  const old = path.join(dir, 'old.csv'), file = path.join(dir, 'shop.csv');
+  fs.writeFileSync(old, HEADER + '\ns-1,old totals\n');
+  fs.writeFileSync(file, HEADER + '\ns-1,new totals\n');
+  await assert.rejects(runWriter({ file, read: true, claimLegacy: true, key: 's-1', legacyKey: 's-1', project: 'shop' }), /conflicting saved rows/);
+  assert.equal(fs.readFileSync(old, 'utf8'), HEADER + '\ns-1,old totals\n');
+  assert.equal(fs.readFileSync(file, 'utf8'), HEADER + '\ns-1,new totals\n');
+});

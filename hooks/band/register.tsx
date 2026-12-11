@@ -63,6 +63,7 @@ const EMPTY: Band = {
 }
 // The counters of one task: what a new session or /clear starts over.
 const TASK = {
+  ledgerReadFailed: false,
   restoredRow: undefined,
   ledgerKey: undefined,
   spent: 0,
@@ -171,7 +172,7 @@ const ledgerWriter = ledgerWriterPath(import.meta.url)
 // After every turn: the task's row in a CSV per project, and the same row to a webhook if one is set.
 async function record($: EngineInterface, b: Band, options: Options, send: (post: () => Promise<void>) => void, turnDurationMs?: number, agentId?: string) {
   const current = await load($)
-  if (current.session !== b.session) return
+  if (current.session !== b.session || (current.ledgerReadFailed && options.ledger !== false)) return
   const startedAt = (await $.session.usage()).startedAt
   const row = snapshot(b, startedAt)
   // Failed health probes can run every minute without ever reaching a model.
@@ -236,15 +237,26 @@ async function openBoard($: EngineInterface) {
   await $.process.run(windows ? ['cmd', '/c', 'start', '', file] : [mac ? 'open' : 'xdg-open', file])
 }
 
-async function taskToResume($: EngineInterface, file: string, key: string, claimLegacy: boolean) {
+async function taskToResume($: EngineInterface, dir: string, project: string, key: string, claimLegacy: boolean) {
+  const file = ledgerFile(dir, project)
   const legacyKey = legacyTaskKey(key)
   const csv = await $.fs.read(file).catch(() => undefined)
-  // Ordinary reads stay in the engine. Only a possible legacy match needs a locked lookup.
-  if (csv !== undefined && (!claimLegacy || key === legacyKey || !csv.includes(legacyKey.replace(/"/g, '""')))) return csv
-  if (csv === undefined && !(await $.fs.exists(file))) return ''
-  const stdin = JSON.stringify({ read: true, file, key, legacyKey, claimLegacy })
+  if (claimLegacy) {
+    // Even the same filename can now belong to a renamed project ("my app" and "my_app").
+    const local = csv === undefined ? await $.fs.exists(file) : [key, legacyKey].some(k => csv.includes(k.replace(/"/g, '""')))
+    if (!local && !await $.fs.list(dir)
+      .then(entries => entries.some(e => e.kind === 'file' && e.name.endsWith('.csv') && `${dir}/${e.name}` !== file))
+      .catch(() => $.fs.exists(dir))) return ''
+  } else if (csv !== undefined || !await $.fs.exists(file)) return csv ?? ''
+  const stdin = JSON.stringify({ read: true, file, key, legacyKey, claimLegacy, ...(claimLegacy ? { project } : {}) })
   const found = await $.process.run(['node', ledgerWriter], { stdin })
-  return found.exitCode === 0 ? found.stdout : ''
+  if (found.exitCode !== 0) throw new Error(found.stderr || 'could not read the task ledger')
+  if (!claimLegacy) return found.stdout
+  const restored = JSON.parse(found.stdout) as { csv: string; changed: boolean }
+  if (restored.changed) {
+    await writeBoard($, dir).catch(() => $.ui.status('ponytail band: could not write the board'))
+  }
+  return restored.csv
 }
 
 // Sets the band up for a session (level, project, task row, cost baseline); returns the definitions that exist now.
@@ -256,15 +268,22 @@ async function start($: EngineInterface, options: Options): Promise<Map<string, 
   const level = await readLevel($)
   const details = (await $.store.get('details')) === true
   const repo = await $.session.repo().catch(() => null)
-  const project = base(repo?.root ?? (await $.session.cwd()))
+  const root = repo?.root ?? (await $.session.cwd())
+  const project = base(root) || root
   const session = await $.session.id()
   // The cost so far is the baseline for the last turn's own cost.
   const usage = await $.session.usage().catch(() => undefined)
-  const file = ledgerFile(await ledgerDir($), project)
   const key = usage ? taskKey(session, usage.startedAt) : ''
-  const csv = usage ? await taskToResume($, file, key, options.ledger !== false).catch(() => '') : ''
+  let csv = '', ledgerReadFailed = false
+  try {
+    if (!usage) throw new Error('session start time unavailable')
+    csv = await taskToResume($, await ledgerDir($), project, key, options.ledger !== false)
+  } catch (error) {
+    ledgerReadFailed = options.ledger !== false
+    if (ledgerReadFailed) await $.ui.status(`ponytail band: could not restore the task ledger. Reopen the session to retry. ${String(error)}`)
+  }
   await update($, band, b => resume({
-    ...EMPTY, ...b, level, details, project, session, cost: usage?.cost?.usd ?? b.cost,
+    ...EMPTY, ...b, level, details, project, session, ledgerReadFailed, cost: usage?.cost?.usd ?? b.cost,
     restoredRow: b.ledgerKey === key ? b.restoredRow : undefined, ledgerKey: undefined,
   }, csv, key))
   return grep?.exitCode === 0 ? parseDefs(grep.stdout) : new Map()

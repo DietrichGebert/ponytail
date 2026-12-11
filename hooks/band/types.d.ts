@@ -19,6 +19,7 @@ export type Band = {
   name: string
   project: string
   restoredRow?: Record<string, string>
+  ledgerReadFailed?: boolean
   ledgerKey?: string
   session: string
   transcript: string

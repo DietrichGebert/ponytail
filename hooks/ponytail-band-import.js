@@ -483,7 +483,7 @@ function projectOf(cwd, cache) {
       const git = spawnSync('git', ['-C', root, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' });
       if (git.status === 0 && /[\\/]\.git$/.test(git.stdout.trim())) root = path.dirname(git.stdout.trim());
     }
-    cache.set(cwd, path.basename(root.replace(/[\\/]+$/, '')));
+    cache.set(cwd, path.basename(root.replace(/[\\/]+$/, '')) || root);
   }
   return cache.get(cwd);
 }
