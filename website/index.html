@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="es" class="scroll-smooth">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Nexor AI — Opera tu relación con clientes con IA</title>
+<meta name="description" content="Despliega y opera tu fuerza laboral de IA por Teléfono, WhatsApp, Email e Instagram. Intégrate a tu CRM." />
+<script src="https://cdn.tailwindcss.com"></script>
+<script>
+tailwind.config = {
+  theme: {
+    extend: {
+      colors: {
+        ink: '#07070a',
+        panel: '#0e0f14',
+        line: '#1c1d26',
+        brand: { 400:'#7dd3fc', 500:'#38bdf8', 600:'#0ea5e9' },
+        acc: '#22c55e'
+      },
+      fontFamily: { sans: ['Inter','system-ui','sans-serif'] }
+    }
+  }
+}
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<style>
+  body{font-family:'Inter',system-ui,sans-serif}
+  .glow{background:radial-gradient(60% 60% at 50% 0%,rgba(56,189,248,.18),transparent 70%)}
+  .card{background:linear-gradient(180deg,rgba(255,255,255,.03),rgba(255,255,255,.01));border:1px solid #1c1d26}
+  .chip{background:rgba(56,189,248,.08);border:1px solid rgba(56,189,248,.25)}
+  .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+</style>
+</head>
+<body class="bg-ink text-slate-200 antialiased selection:bg-brand-500/30">
+
+<!-- NAV -->
+<header class="sticky top-0 z-50 backdrop-blur bg-ink/70 border-b border-line">
+  <nav class="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between">
+    <a href="#" class="flex items-center gap-2 font-bold text-white text-lg">
+      <span class="h-7 w-7 rounded-lg bg-gradient-to-br from-brand-400 to-brand-600 grid place-items-center text-ink">N</span>
+      Nexor<span class="text-brand-500">AI</span>
+    </a>
+    <div class="hidden md:flex items-center gap-8 text-sm text-slate-400">
+      <a href="#que-es" class="hover:text-white transition">Producto</a>
+      <a href="#decides" class="hover:text-white transition">Agentes</a>
+      <a href="#webhooks" class="hover:text-white transition">Integraciones</a>
+      <a href="#dev" class="hover:text-white transition">Developers</a>
+    </div>
+    <div class="flex items-center gap-3">
+      <a href="https://docs.getnexor.ai" class="hidden sm:inline text-sm text-slate-300 hover:text-white transition">Documentación</a>
+      <a href="#cta" class="text-sm font-semibold px-4 py-2 rounded-lg bg-brand-500 text-ink hover:bg-brand-400 transition">Agenda una demo</a>
+    </div>
+  </nav>
+</header>
+
+<!-- HERO -->
+<section class="relative glow">
+  <div class="max-w-7xl mx-auto px-6 pt-24 pb-20 text-center">
+    <span class="chip inline-flex items-center gap-2 text-xs font-medium text-brand-400 px-3 py-1 rounded-full mb-6">
+      ● Despliega y opera tu fuerza laboral de IA
+    </span>
+    <h1 class="text-4xl sm:text-6xl font-extrabold tracking-tight text-white max-w-4xl mx-auto leading-[1.05]">
+      Opera tu relación con clientes con <span class="bg-gradient-to-r from-brand-400 to-acc bg-clip-text text-transparent">IA</span>
+    </h1>
+    <p class="mt-6 text-lg text-slate-400 max-w-2xl mx-auto">
+      Por Teléfono, WhatsApp, Email y más. Intégrate por completo a tu CRM y a cómo trabaja tu equipo hoy.
+    </p>
+    <div class="mt-8 flex items-center justify-center gap-4 flex-wrap">
+      <a href="#cta" class="px-6 py-3 rounded-xl bg-brand-500 text-ink font-semibold hover:bg-brand-400 transition">Agenda una demo</a>
+      <a href="https://docs.getnexor.ai" class="px-6 py-3 rounded-xl border border-line text-slate-200 font-semibold hover:bg-white/5 transition">Ver la documentación</a>
+    </div>
+    <div class="mt-16">
+      <p class="text-xs uppercase tracking-widest text-slate-500 mb-6">Confían en nosotros</p>
+      <div class="flex items-center justify-center gap-10 flex-wrap opacity-70 text-slate-300 font-semibold text-lg">
+        <span>Dentalink</span><span>Entel</span><span>Open English</span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- QUE ES -->
+<section id="que-es" class="max-w-7xl mx-auto px-6 py-24">
+  <div class="flex items-end justify-between flex-wrap gap-4 mb-10">
+    <div>
+      <p class="text-brand-500 text-sm font-semibold mb-2">Nuestra solución</p>
+      <h2 class="text-3xl sm:text-4xl font-bold text-white">¿Qué es Nexor AI?</h2>
+    </div>
+    <span class="chip text-brand-400 text-sm px-4 py-2 rounded-full">Tasa de alucinación &lt;1%</span>
+  </div>
+  <div class="grid md:grid-cols-2 gap-6">
+    <div class="card rounded-2xl p-8">
+      <h3 class="text-xl font-semibold text-white">Una fuerza de trabajo con IA</h3>
+      <p class="text-slate-500 text-sm mt-1">Impulsada por LLMs</p>
+      <ul class="mt-6 space-y-3 text-slate-300 text-sm">
+        <li class="flex gap-3"><span class="text-acc">✓</span> Conversaciones naturales, casos difíciles incluidos</li>
+        <li class="flex gap-3"><span class="text-acc">✓</span> Llamada, WhatsApp, Email e Instagram en un solo sistema</li>
+        <li class="flex gap-3"><span class="text-acc">✓</span> Lee y escribe en tu CRM y en tus herramientas</li>
+        <li class="flex gap-3"><span class="text-acc">✓</span> Inbound y Outbound con los mismos flujos</li>
+      </ul>
+    </div>
+    <div class="card rounded-2xl p-8">
+      <h3 class="text-xl font-semibold text-white">Integrable al 100%</h3>
+      <p class="text-slate-500 text-sm mt-1">Si tiene API, nos integramos</p>
+      <p class="mt-6 text-slate-300 text-sm">Las funciones programadas ejecutan tu propio código con la frecuencia que definas: importa contactos desde cualquier sistema, enriquécelos y mantén tu base al día.</p>
+      <pre class="mono mt-6 text-xs bg-black/40 border border-line rounded-xl p-4 overflow-x-auto text-slate-400"><span class="text-brand-400">on</span> lead.created · VM aislada
+
+<span class="text-brand-400">if</span> (lead.score &gt; 80) {
+  <span class="text-acc">await</span> crm.deals.create(lead);
+}</pre>
+    </div>
+  </div>
+</section>
+
+<!-- TU DECIDES -->
+<section id="decides" class="max-w-7xl mx-auto px-6 py-24 border-t border-line">
+  <h2 class="text-3xl sm:text-4xl font-bold text-white max-w-2xl">Tú decides <span class="text-slate-500">qué y cómo lo hace tu agente.</span></h2>
+  <p class="mt-4 text-slate-400 max-w-2xl">Instrucciones, herramientas, reglas y reuniones, todo configurable desde el producto o por API.</p>
+  <div class="mt-12 grid md:grid-cols-3 gap-6">
+    <div class="card rounded-2xl p-6"><h3 class="font-semibold text-white">Canales que tú das de alta</h3><p class="mt-2 text-sm text-slate-400">Da de alta números para llamadas, conecta WhatsApp y sus plantillas, verifica tu dominio de Email, enlaza Instagram. Todo en tu cuenta.</p></div>
+    <div class="card rounded-2xl p-6"><h3 class="font-semibold text-white">Herramientas que creas</h3><p class="mt-2 text-sm text-slate-400">Define una herramienta y tu agente la llama en plena conversación, solo en la etapa que permitas. Tu CRM es una más.</p></div>
+    <div class="card rounded-2xl p-6"><h3 class="font-semibold text-white">Reuniones en tu calendario</h3><p class="mt-2 text-sm text-slate-400">Tu agente califica, agenda la reunión y envía los recordatorios que fijaste. Las notas vuelven al lead.</p></div>
+    <div class="card rounded-2xl p-6 md:col-span-3"><h3 class="font-semibold text-white">Reglas de recontacto que fijas</h3><p class="mt-2 text-sm text-slate-400">Fija la regla: siete días sin respuesta y el agente contacta de nuevo. Cada intento queda registrado.</p></div>
+  </div>
+</section>
+
+<!-- WEBHOOKS -->
+<section id="webhooks" class="max-w-7xl mx-auto px-6 py-24 border-t border-line grid md:grid-cols-2 gap-12 items-center">
+  <div>
+    <h2 class="text-3xl sm:text-4xl font-bold text-white">Webhooks hacia afuera, <span class="text-slate-500">endpoints hacia adentro.</span></h2>
+    <h3 class="mt-8 text-lg font-semibold text-brand-400">Sincronización en ambos sentidos</h3>
+    <p class="mt-2 text-slate-400">Los leads entran desde HubSpot, Kommo o un CSV. Los resultados vuelven a HubSpot, cruzados por el registro del contacto.</p>
+    <div class="mt-6 flex gap-3 flex-wrap text-sm">
+      <span class="chip px-3 py-1 rounded-full text-brand-400">HubSpot</span>
+      <span class="chip px-3 py-1 rounded-full text-brand-400">Kommo</span>
+      <span class="chip px-3 py-1 rounded-full text-brand-400">CSV</span>
+    </div>
+  </div>
+  <pre class="mono text-xs bg-black/40 border border-line rounded-2xl p-6 overflow-x-auto text-slate-400">función programada · cron <span class="text-acc">0 9 * * 1</span>
+
+<span class="text-brand-400">const</span> rows = <span class="text-brand-400">await</span> crm.contacts.pull();
+<span class="text-brand-400">await</span> nexor.leads.upsert(enrich(rows));</pre>
+</section>
+
+<!-- DEV -->
+<section id="dev" class="max-w-7xl mx-auto px-6 py-24 border-t border-line">
+  <h2 class="text-3xl sm:text-4xl font-bold text-white max-w-2xl">Sin código por defecto, <span class="text-slate-500">con herramientas para desarrolladores.</span></h2>
+  <div class="mt-10 card rounded-2xl p-8 max-w-3xl">
+    <h3 class="text-xl font-semibold text-white">Configura agentes por API o MCP</h3>
+    <p class="mt-2 text-slate-400">Cada acción de la API es también una herramienta MCP. Tu editor crea el flujo, da de alta el número y programa la tarea.</p>
+    <ul class="mt-6 space-y-2 text-sm text-slate-300">
+      <li class="flex gap-3"><span class="text-acc">✓</span> Usa el servidor MCP en tu editor</li>
+      <li class="flex gap-3"><span class="text-acc">✓</span> Documentación en docs.getnexor.ai</li>
+      <li class="flex gap-3"><span class="text-acc">✓</span> Claves con alcance, o de solo lectura</li>
+    </ul>
+    <div class="mt-6 flex gap-4 flex-wrap">
+      <a href="https://docs.getnexor.ai" class="px-5 py-2.5 rounded-lg bg-brand-500 text-ink font-semibold hover:bg-brand-400 transition">Ver la documentación</a>
+      <a href="https://docs.getnexor.ai/docs/en/api/mcp-server#mcp-server" class="px-5 py-2.5 rounded-lg border border-line text-slate-200 font-semibold hover:bg-white/5 transition">Servidor MCP</a>
+    </div>
+  </div>
+</section>
+
+<!-- CTA -->
+<section id="cta" class="max-w-7xl mx-auto px-6 py-24">
+  <div class="card glow rounded-3xl p-12 text-center">
+    <h2 class="text-3xl sm:text-5xl font-extrabold text-white">Lanza tu primer flujo.</h2>
+    <p class="mt-4 text-slate-400 max-w-xl mx-auto">Un espacio de trabajo, tus canales y tu base cargada. Lo armamos contigo.</p>
+    <a href="mailto:hola@getnexor.ai" class="mt-8 inline-block px-8 py-3.5 rounded-xl bg-brand-500 text-ink font-semibold hover:bg-brand-400 transition">Agenda una demo</a>
+  </div>
+</section>
+
+<!-- FOOTER -->
+<footer class="border-t border-line">
+  <div class="max-w-7xl mx-auto px-6 py-12 flex flex-col sm:flex-row items-center justify-between gap-6 text-sm text-slate-500">
+    <div class="flex items-center gap-2 font-bold text-white">
+      <span class="h-6 w-6 rounded-md bg-gradient-to-br from-brand-400 to-brand-600 grid place-items-center text-ink text-xs">N</span>
+      Nexor AI
+    </div>
+    <div class="flex gap-6">
+      <a href="https://docs.getnexor.ai" class="hover:text-white transition">Docs</a>
+      <a href="#que-es" class="hover:text-white transition">Producto</a>
+      <a href="#cta" class="hover:text-white transition">Demo</a>
+    </div>
+    <p>Réplica demo · © 2026</p>
+  </div>
+</footer>
+
+</body>
+</html>
