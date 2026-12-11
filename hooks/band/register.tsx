@@ -332,6 +332,13 @@ export const register: Register = (on, options) => {
 
   // The first prompt names the task until the session has a sidebar name.
   on('prompt.submit', async ($, e, next) => {
+    // The desktop app starts a session in a spare folder (~/.claude/spares/spare-XXXX) and moves it into the person's
+    // folder before the first prompt, so session.start read the spare's project and definitions. Read them again,
+    // only while no turn is on the row: a later move must not leave the task in two ledgers.
+    const repo = await $.session.repo().catch(() => null)
+    const project = base(repo?.root ?? (await $.session.cwd()))
+    const now = await update($, band, b => b)
+    if (now.turns === 0 && now.project !== '' && now.project !== project) known = await start($, options).catch(() => known)
     const text = e.text.trim()
     if (e.origin.kind !== 'plugin' && text !== '' && !text.startsWith('/')) {
       const name = (text.split('\n')[0] ?? '').slice(0, 60)

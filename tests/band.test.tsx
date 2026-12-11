@@ -723,6 +723,54 @@ for (const [before, after] of [['old', 'shop'], ['my app', 'my_app'], ['shop', '
   })
 }
 
+test('a session the desktop app starts in a spare folder is booked under the folder it has at the first prompt', async ($, on) => {
+  mock.clock(on)
+  mock.store(on)
+  let repo: { root: string } | null = null
+  const grepped: (string | undefined)[] = []
+  on('env.get', ($, e) => ({ value: e.name === 'XDG_CONFIG_HOME' ? '/home/u/.config' : undefined }))
+  on('session.repo', () => ({ value: repo }) as never)
+  on('session.cwd', () => ({ value: '/home/u/.claude/spares/spare-AbC123' }))
+  on('session.id', () => ({ value: 's1' }))
+  on('session.turns', () => ({ value: 1 }))
+  on('session.usage', () => ({ value: { startedAt: 0, cost: { usd: 0.5 } } }) as never)
+  const written: string[] = []
+  on('process.run', ($, e) => {
+    if (e.argv.includes(GREP_DEFS)) grepped.push(repo?.root)
+    // The ledger row goes through a locked node writer; the file it names is the project's ledger.
+    if (e.argv[0] === 'node') {
+      written.push(JSON.parse(e.init!.stdin!).file)
+      return { value: { exitCode: 0, stdout: '', stderr: '' } } as never
+    }
+    return { value: { exitCode: 1, stdout: '', stderr: '' } } as never
+  })
+  on('fs.read', () => ({ deny: 'missing' }) as never)
+  on('fs.exists', () => ({ value: false }))
+  on('fs.list', () => ({ value: [] }))
+  on('fs.write', ($, e) => {
+    written.push(e.path)
+    return { value: undefined }
+  })
+  on('ui.status', () => ({ value: undefined }))
+  on('session.start', ($, e) => ({ cwd: e.cwd }))
+  on('prompt.submit', ($, e) => ({ text: e.text }) as never)
+  on('turn.complete', () => ({ text: '' }))
+  await $.session.start({ cwd: '/home/u/.claude/spares/spare-AbC123', surface: null } as never)
+  repo = { root: '/repo/shop' }
+  await $.prompt.submit({ text: 'add a cart total', origin: { kind: 'user' } } as never)
+  await $.turn.complete({ answer: '', durationMs: 1000 } as never)
+  expect(written.some(p => p.endsWith('/ponytail/band/shop.csv'))).toBe(true)
+  expect(written.some(p => p.includes('spare-AbC123'))).toBe(false)
+  // The definitions new code can reuse are read again in the project, not kept from the empty spare folder.
+  expect(grepped).toEqual([undefined, '/repo/shop'])
+
+  // Once a turn is on the row the project stays: a later move must not leave the task in two ledgers.
+  repo = { root: '/repo/other' }
+  await $.prompt.submit({ text: 'and the tax', origin: { kind: 'user' } } as never)
+  await $.turn.complete({ answer: '', durationMs: 1000 } as never)
+  expect(written.some(p => p.includes('other'))).toBe(false)
+})
+
 test('the transcript is found with no classic hook, in its named folder or any other', async ($, on) => {
   mock.clock(on)
   mock.store(on)
