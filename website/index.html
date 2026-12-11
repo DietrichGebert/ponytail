@@ -3,263 +3,268 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Benbuild — Agente de IA para el backoffice de tu empresa</title>
-<meta name="description" content="Benbuild es un agente empresarial de IA que automatiza y gestiona el backoffice: contabilidad, cobranzas, impuestos, conciliación, auditoría y más. No es un ERP, CRM ni plataforma de ventas." />
+<title>Benbuild — El agente que opera tu backoffice</title>
+<meta name="description" content="Benbuild es un agente de IA que consulta, concilia, detecta inconsistencias y ejecuta tareas del backoffice bajo tus reglas. Contabilidad, cobranzas, F29, conciliación, auditoría y más." />
+<link rel="icon" type="image/png" href="assets/keyvisual.png" />
+<meta property="og:title" content="Benbuild — El agente que opera tu backoffice" />
+<meta property="og:description" content="Consulta, concilia, detecta inconsistencias y ejecuta tareas del backoffice bajo tus reglas." />
+<meta property="og:image" content="assets/hero-bg.png" />
+<meta name="theme-color" content="#0a0910" />
 <script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js"></script>
 <script>
-tailwind.config = {
-  theme: { extend: {
-    colors: {
-      ink: '#060509', panel: '#0d0b14', line: '#201b2e',
-      amber: '#f5a623',
-      brand: { 300:'#b7a4ff', 400:'#9d85ff', 500:'#7c5cff', 600:'#6a3cff', 700:'#5529e0' }
-    },
-    fontFamily: { sans: ['Inter','system-ui','sans-serif'], mono: ['"Geist Mono"','ui-monospace','monospace'], serif: ['"Instrument Serif"','Georgia','serif'] }
-  }}
-}
+tailwind.config = { theme: { extend: {
+  colors: {
+    ink:'#0a0910', panel:'#12101a', panel2:'#171424', line:'#241f33',
+    violet:{soft:'#b7a4ff', DEFAULT:'#7c5cff', deep:'#6a3cff'},
+    amber:'#f5a623', ok:'#3fd08a'
+  },
+  fontFamily:{ sans:['Inter','system-ui','sans-serif'], display:['"Space Grotesk"','system-ui','sans-serif'], mono:['"Geist Mono"','ui-monospace','monospace'] }
+}}}
 </script>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Geist+Mono:wght@400;500&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Space+Grotesk:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
-  body{font-family:'Inter',system-ui,sans-serif}
-  .glow{background:radial-gradient(55% 55% at 50% 0%,rgba(124,92,255,.22),transparent 70%)}
-  .card{background:linear-gradient(180deg,rgba(255,255,255,.035),rgba(255,255,255,.01));border:1px solid #201b2e}
-  .card:hover{border-color:rgba(124,92,255,.4)}
-  .chip{background:rgba(124,92,255,.1);border:1px solid rgba(124,92,255,.3)}
+  body{font-family:'Inter',system-ui,sans-serif;background:#0a0910}
+  .display{font-family:'Space Grotesk',sans-serif}
   .mono{font-family:'Geist Mono',ui-monospace,monospace}
-  .serif{font-family:'Instrument Serif',Georgia,serif}
-  .lbl{font-family:'Geist Mono',monospace;font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:#9d85ff}
-  /* scroll reveal (estilo nexor) */
-  [data-reveal]{opacity:0;transform:translateY(24px);transition:opacity .7s cubic-bezier(.16,1,.3,1),transform .7s cubic-bezier(.16,1,.3,1)}
-  [data-reveal].in{opacity:1;transform:none}
-  [data-reveal].d1{transition-delay:.08s}[data-reveal].d2{transition-delay:.16s}[data-reveal].d3{transition-delay:.24s}[data-reveal].d4{transition-delay:.32s}
-  /* bloques wordmark (estilo velum) */
-  #wordmark{display:flex;gap:10px;justify-content:center;flex-wrap:wrap}
+  /* textura sutil de cuadrícula contable, no gradiente decorativo */
+  .grid-bg{background-image:linear-gradient(#ffffff08 1px,transparent 1px),linear-gradient(90deg,#ffffff08 1px,transparent 1px);background-size:44px 44px}
+  .halo{background:radial-gradient(42% 60% at 78% 20%,rgba(124,92,255,.16),transparent 70%)}
+  .ledger-row{border-top:1px solid #241f33}
+  .ledger-row:hover{background:#ffffff05}
+  .area:hover .area-k{color:#7c5cff}
+  /* wordmark */
+  #wordmark{display:flex;gap:9px;justify-content:center;flex-wrap:wrap}
   .wm-letter{display:grid;grid-auto-rows:var(--c);gap:3px}
-  .wm-cell{width:var(--c);height:var(--c);border-radius:3px;background:#fff;opacity:0;transform:scale(.3);transition:opacity .5s ease,transform .5s cubic-bezier(.34,1.56,.64,1)}
-  .wm-cell.on{opacity:1;transform:none}
+  .wm-cell{width:var(--c);height:var(--c);border-radius:2px;background:#fff;opacity:0;transform:scale(.3)}
   .wm-cell.v{background:#7c5cff}.wm-cell.a{background:#f5a623}
-  @media(max-width:640px){#wordmark{--c:9px}}
+  @media(max-width:640px){#wordmark{--c:8px}}
+  @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}.wm-cell{opacity:1;transform:none}}
 </style>
 </head>
-<body class="bg-ink text-slate-200 antialiased selection:bg-brand-500/30">
+<body class="text-slate-200 antialiased selection:bg-violet/30">
 
 <!-- NAV -->
-<header class="sticky top-0 z-50 backdrop-blur bg-ink/70 border-b border-line">
-  <nav class="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between">
-    <a href="/" class="flex items-center gap-2">
-      <img src="assets/benbuild-logo.png" alt="Benbuild" class="h-7 w-auto" />
-    </a>
+<header class="sticky top-0 z-50 backdrop-blur bg-ink/80 border-b border-line">
+  <nav class="max-w-6xl mx-auto px-6 h-16 flex items-center justify-between">
+    <a href="/" class="flex items-center gap-2"><img src="assets/benbuild-logo.png" alt="Benbuild" class="h-7 w-auto" /></a>
     <div class="hidden md:flex items-center gap-8 text-sm text-slate-400">
-      <a href="#que-es" class="hover:text-white transition">Producto</a>
+      <a href="#producto" class="hover:text-white transition">Producto</a>
       <a href="#areas" class="hover:text-white transition">Áreas</a>
-      <a href="#como" class="hover:text-white transition">Cómo funciona</a>
+      <a href="#flujo" class="hover:text-white transition">Cómo funciona</a>
       <a href="docs.html" class="hover:text-white transition">Documentación</a>
-      <a href="#dev" class="hover:text-white transition">Developers</a>
     </div>
-    <div class="flex items-center gap-3">
-      <a href="#cta" class="text-sm font-semibold px-4 py-2 rounded-lg bg-brand-500 text-white hover:bg-brand-400 transition">Agenda una demo</a>
-    </div>
+    <a href="#cta" class="text-sm font-medium px-4 py-2 rounded-md bg-violet text-white hover:bg-violet-soft hover:text-ink transition">Agenda una demo</a>
   </nav>
 </header>
 
-<!-- HERO -->
-<section class="relative glow">
-  <div class="max-w-7xl mx-auto px-6 pt-24 pb-20 text-center">
-    <span data-reveal class="chip inline-flex items-center gap-2 text-xs font-medium text-brand-300 px-3 py-1 rounded-full mb-6 mono">
-      ● Agente empresarial de IA para el backoffice
-    </span>
-    <h1 data-reveal class="d1 text-4xl sm:text-6xl font-extrabold tracking-tight text-white max-w-4xl mx-auto leading-[1.05]">
-      Convierte el backoffice de tu empresa en una <span class="serif italic font-normal bg-gradient-to-r from-brand-300 to-brand-600 bg-clip-text text-transparent">operación inteligente</span>
-    </h1>
-    <p data-reveal class="d2 mt-6 text-lg text-slate-400 max-w-2xl mx-auto">
-      Benbuild es un agente de IA que consulta información, automatiza procesos, detecta inconsistencias y ejecuta tareas bajo tus reglas y autorizaciones. Se integra con los sistemas que ya usas.
-    </p>
-    <div data-reveal class="d3 mt-8 flex items-center justify-center gap-4 flex-wrap">
-      <a href="#cta" class="px-6 py-3 rounded-xl bg-brand-500 text-white font-semibold hover:bg-brand-400 transition">Agenda una demo</a>
-      <a href="docs.html" class="px-6 py-3 rounded-xl border border-line text-slate-200 font-semibold hover:bg-white/5 transition">Ver la documentación</a>
+<!-- HERO: asimétrico, panel de conciliación en vivo -->
+<section class="relative overflow-hidden grid-bg">
+  <div class="halo absolute inset-0 pointer-events-none"></div>
+  <div class="relative max-w-6xl mx-auto px-6 pt-20 pb-24 grid lg:grid-cols-[1.05fr_.95fr] gap-14 items-center">
+    <div>
+      <p class="mono text-xs text-violet-soft mb-5" id="h-eyebrow">Agente de IA para el backoffice</p>
+      <h1 class="display text-[2.7rem] sm:text-6xl font-600 leading-[1.02] tracking-[-.02em] text-white">
+        El agente que opera tu backoffice.
+      </h1>
+      <p class="mt-6 text-[1.05rem] text-slate-400 max-w-xl leading-relaxed">
+        Benbuild consulta tu información, concilia, detecta inconsistencias y ejecuta tareas sobre los sistemas que ya usas. Bajo tus reglas y autorizaciones, con registro de cada acción.
+      </p>
+      <div class="mt-9 flex items-center gap-4 flex-wrap">
+        <a href="#cta" class="px-6 py-3 rounded-md bg-violet text-white font-medium hover:bg-violet-soft hover:text-ink transition">Agenda una demo</a>
+        <a href="docs.html" class="px-6 py-3 rounded-md border border-line text-slate-200 font-medium hover:border-violet/50 transition">Ver la documentación</a>
+      </div>
+      <p class="mt-10 text-sm text-slate-500">No es un ERP. No es un CRM. No es una plataforma de ventas.</p>
     </div>
-    <p data-reveal class="d4 mt-10 lbl">No somos un ERP · No somos un CRM · No somos una plataforma de ventas</p>
-  </div>
-</section>
 
-<!-- QUE ES -->
-<section id="que-es" class="max-w-7xl mx-auto px-6 py-24">
-  <div class="flex items-end justify-between flex-wrap gap-4 mb-10">
-    <div data-reveal>
-      <p class="lbl mb-2">[01] · Nuestra propuesta</p>
-      <h2 class="text-3xl sm:text-5xl font-bold text-white">¿Qué es <span class="serif italic font-normal">Benbuild</span>?</h2>
-    </div>
-    <span data-reveal class="chip text-brand-300 text-sm px-4 py-2 rounded-full mono">Operación conectada y automatizada</span>
-  </div>
-  <div class="grid md:grid-cols-2 gap-6">
-    <div data-reveal class="card rounded-2xl p-8 transition">
-      <h3 class="text-xl font-semibold text-white">Una fuerza de trabajo con IA para tu backoffice</h3>
-      <p class="text-slate-500 text-sm mt-1 mono">Agentes especializados · LLMs</p>
-      <ul class="mt-6 space-y-3 text-slate-300 text-sm">
-        <li class="flex gap-3"><span class="text-brand-400">◆</span> Consulta información dispersa en toda la empresa</li>
-        <li class="flex gap-3"><span class="text-brand-400">◆</span> Automatiza procesos repetitivos del backoffice</li>
-        <li class="flex gap-3"><span class="text-brand-400">◆</span> Detecta inconsistencias y errores antes de que escalen</li>
-        <li class="flex gap-3"><span class="text-brand-400">◆</span> Ejecuta tareas bajo reglas y autorizaciones empresariales</li>
-      </ul>
-    </div>
-    <div data-reveal class="d1 card rounded-2xl p-8 transition">
-      <h3 class="text-xl font-semibold text-white">Se integra con lo que ya usas</h3>
-      <p class="text-slate-500 text-sm mt-1 mono">Si tiene API o datos, nos conectamos</p>
-      <p class="mt-6 text-slate-300 text-sm">Benbuild no reemplaza tus sistemas: los conecta. Lee y escribe sobre tus orígenes de datos, cruza información entre áreas y mantiene tu operación al día, con trazabilidad de cada acción.</p>
-      <pre class="mono mt-6 text-xs bg-black/40 border border-line rounded-xl p-4 overflow-x-auto text-slate-400"><span class="text-brand-400">on</span> conciliacion.diaria · VM aislada
-
-<span class="text-brand-400">const</span> mov = <span class="text-brand-400">await</span> banco.movimientos.pull();
-<span class="text-brand-300">await</span> benbuild.conciliar(mov, libroMayor);</pre>
+    <!-- Panel conciliación -->
+    <div class="rounded-xl border border-line bg-panel/80 backdrop-blur shadow-2xl shadow-black/50 overflow-hidden">
+      <div class="flex items-center justify-between px-5 py-3 border-b border-line">
+        <div class="flex items-center gap-2 text-sm text-slate-300"><span class="h-2 w-2 rounded-full bg-violet"></span> Conciliación bancaria</div>
+        <span class="mono text-xs text-slate-500">nov · 2026</span>
+      </div>
+      <div class="px-5 py-2">
+        <div class="grid grid-cols-[1fr_auto_auto] gap-x-4 py-2 text-[11px] mono uppercase tracking-wider text-slate-500">
+          <span>Glosa</span><span class="text-right">Banco</span><span class="text-right">Libro</span>
+        </div>
+        <div id="rows"></div>
+      </div>
+      <div class="flex items-center justify-between px-5 py-4 border-t border-line">
+        <span class="text-sm text-slate-400">Diferencia</span>
+        <span id="verdict" class="mono text-sm px-3 py-1 rounded-md bg-amber/15 text-amber transition-colors">revisando…</span>
+      </div>
     </div>
   </div>
 </section>
 
-<!-- AREAS -->
-<section id="areas" class="max-w-7xl mx-auto px-6 py-24 border-t border-line">
-  <div data-reveal>
-    <p class="lbl mb-2">[02] · Capacidades</p>
-    <h2 class="text-3xl sm:text-5xl font-bold text-white max-w-2xl">Áreas de <span class="serif italic font-normal">especialización</span></h2>
-    <p class="mt-4 text-slate-400 max-w-2xl">Agentes dedicados a los procesos críticos del backoffice, cada uno con sus reglas, fuentes y autorizaciones.</p>
-  </div>
-  <div class="mt-12 grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
-    <div data-reveal class="card rounded-2xl p-6 transition"><div class="lbl">01</div><h3 class="mt-3 font-semibold text-white">Contabilidad y reportes financieros</h3><p class="mt-2 text-sm text-slate-400">Centraliza asientos, estados y reportes. Genera y revisa cierres con trazabilidad.</p></div>
-    <div data-reveal class="d1 card rounded-2xl p-6 transition"><div class="lbl">02</div><h3 class="mt-3 font-semibold text-white">Crédito y cobranzas</h3><p class="mt-2 text-sm text-slate-400">Prioriza cartera, agenda recordatorios y da seguimiento a facturas vencidas.</p></div>
-    <div data-reveal class="d2 card rounded-2xl p-6 transition"><div class="lbl">03</div><h3 class="mt-3 font-semibold text-white">Impuestos y tributación F29</h3><p class="mt-2 text-sm text-slate-400">Prepara, valida y revisa el F29 y obligaciones tributarias con reglas vigentes.</p></div>
-    <div data-reveal class="card rounded-2xl p-6 transition"><div class="lbl">04</div><h3 class="mt-3 font-semibold text-white">Compras y proveedores</h3><p class="mt-2 text-sm text-slate-400">Controla órdenes, facturas y cuentas por pagar; detecta duplicados y desvíos.</p></div>
-    <div data-reveal class="d1 card rounded-2xl p-6 transition"><div class="lbl">05</div><h3 class="mt-3 font-semibold text-white">Conciliación bancaria</h3><p class="mt-2 text-sm text-slate-400">Cruza movimientos de banco con tus libros y señala diferencias al instante.</p></div>
-    <div data-reveal class="d2 card rounded-2xl p-6 transition"><div class="lbl">06</div><h3 class="mt-3 font-semibold text-white">Auditoría interna</h3><p class="mt-2 text-sm text-slate-400">Revisa transacciones, identifica inconsistencias y deja evidencia auditable.</p></div>
-    <div data-reveal class="card rounded-2xl p-6 transition"><div class="lbl">07</div><h3 class="mt-3 font-semibold text-white">Control de inventario</h3><p class="mt-2 text-sm text-slate-400">Monitorea stock, alertas de quiebre y cuadra existencias con registros.</p></div>
-    <div data-reveal class="d1 card rounded-2xl p-6 transition"><div class="lbl">08</div><h3 class="mt-3 font-semibold text-white">Conexión y orígenes de datos</h3><p class="mt-2 text-sm text-slate-400">Integra ERPs, bancos, planillas y APIs. Unifica datos dispersos en un solo lugar.</p></div>
-    <div data-reveal class="d2 card rounded-2xl p-6 transition"><div class="lbl">09</div><h3 class="mt-3 font-semibold text-white">Nómina y talento humano</h3><p class="mt-2 text-sm text-slate-400">Valida nóminas, cruza asistencia y revisa cálculos antes de pagar.</p></div>
-    <div data-reveal class="card rounded-2xl p-6 transition lg:col-span-3 sm:col-span-2"><div class="lbl">10</div><h3 class="mt-3 font-semibold text-white">Planificación financiera y Balanced Scorecard</h3><p class="mt-2 text-sm text-slate-400">Consolida indicadores, compara presupuesto vs. real y da seguimiento a objetivos estratégicos con un Balanced Scorecard vivo.</p></div>
+<!-- PRODUCTO: dos planos (consulta / ejecución) -->
+<section id="producto" class="max-w-6xl mx-auto px-6 py-24 border-t border-line">
+  <h2 class="display text-3xl sm:text-4xl font-600 text-white max-w-2xl tracking-[-.01em]">Información dispersa, convertida en operación.</h2>
+  <figure class="mt-10 rounded-xl overflow-hidden border border-line relative">
+    <img src="assets/hero-bg.png" alt="Datos dispersos de múltiples sistemas conciliados en una sola operación" class="w-full block" loading="lazy" />
+    <figcaption class="absolute bottom-0 inset-x-0 p-5 bg-gradient-to-t from-ink to-transparent text-sm text-slate-300 mono">múltiples orígenes → una operación conciliada</figcaption>
+  </figure>
+  <div class="mt-12 grid md:grid-cols-2 gap-px bg-line rounded-xl overflow-hidden border border-line">
+    <div class="bg-panel p-8">
+      <h3 class="display text-lg font-500 text-white">Consulta y detecta</h3>
+      <p class="mt-3 text-sm text-slate-400 leading-relaxed">Pregúntale en lenguaje natural. Lee tus orígenes de datos, cruza áreas y señala diferencias, duplicados y vencimientos antes de que escalen.</p>
+      <div class="mt-6 rounded-lg bg-ink border border-line p-4 mono text-xs text-slate-400">
+        <span class="text-violet-soft">tú</span> ¿hay facturas de compra duplicadas este mes?<br>
+        <span class="text-ok">benbuild</span> 2 coincidencias · proveedor <span class="text-white">#4471</span> · <span class="text-amber">revisar</span>
+      </div>
+    </div>
+    <div class="bg-panel p-8">
+      <h3 class="display text-lg font-500 text-white">Ejecuta bajo tus reglas</h3>
+      <p class="mt-3 text-sm text-slate-400 leading-relaxed">Automatiza tareas con límites y autorizaciones que tú defines. Lo rutinario corre solo; lo sensible espera aprobación. Todo queda en bitácora.</p>
+      <div class="mt-6 rounded-lg bg-ink border border-line p-4 mono text-xs text-slate-400">
+        <span class="text-slate-500">regla</span> pago_proveedor<br>
+        ≤ $500.000 <span class="text-ok">→ ejecutar</span><br>
+        &gt; $500.000 <span class="text-amber">→ requiere aprobación</span>
+      </div>
+    </div>
   </div>
 </section>
 
-<!-- COMO FUNCIONA -->
-<section id="como" class="max-w-7xl mx-auto px-6 py-24 border-t border-line">
-  <div data-reveal>
-    <p class="lbl mb-2">[03] · Flujo</p>
-    <h2 class="text-3xl sm:text-5xl font-bold text-white max-w-2xl">Cómo <span class="serif italic font-normal">funciona</span></h2>
-    <p class="mt-4 text-slate-400 max-w-2xl">De la información dispersa a una operación automatizada, en pasos claros y bajo tu control.</p>
+<!-- AREAS: plan de cuentas (ledger list), no cards idénticas -->
+<section id="areas" class="max-w-6xl mx-auto px-6 py-24 border-t border-line">
+  <div class="flex items-baseline justify-between flex-wrap gap-4">
+    <h2 class="display text-3xl sm:text-4xl font-600 text-white tracking-[-.01em]">Diez áreas, un mismo agente.</h2>
+    <span class="mono text-xs text-slate-500">10 agentes especializados</span>
   </div>
-  <div class="mt-12 grid md:grid-cols-5 gap-5">
-    <div data-reveal class="card rounded-2xl p-6"><div class="lbl text-brand-400">01</div><h3 class="mt-2 font-semibold text-white text-sm">Conecta tus fuentes</h3><p class="mt-2 text-xs text-slate-400">ERP, banco, planillas y APIs.</p></div>
-    <div data-reveal class="d1 card rounded-2xl p-6"><div class="lbl text-brand-400">02</div><h3 class="mt-2 font-semibold text-white text-sm">Define reglas</h3><p class="mt-2 text-xs text-slate-400">Qué puede hacer y qué requiere autorización.</p></div>
-    <div data-reveal class="d2 card rounded-2xl p-6"><div class="lbl text-brand-400">03</div><h3 class="mt-2 font-semibold text-white text-sm">Consulta y detecta</h3><p class="mt-2 text-xs text-slate-400">Responde y señala inconsistencias.</p></div>
-    <div data-reveal class="d3 card rounded-2xl p-6"><div class="lbl text-brand-400">04</div><h3 class="mt-2 font-semibold text-white text-sm">Ejecuta tareas</h3><p class="mt-2 text-xs text-slate-400">Automatiza bajo tus autorizaciones.</p></div>
-    <div data-reveal class="d4 card rounded-2xl p-6"><div class="lbl text-brand-400">05</div><h3 class="mt-2 font-semibold text-white text-sm">Supervisa</h3><p class="mt-2 text-xs text-slate-400">Trazabilidad de cada acción.</p></div>
+  <div class="mt-10 grid md:grid-cols-2 md:gap-x-12">
+    <div id="col-a"></div>
+    <div id="col-b"></div>
   </div>
+</section>
+
+<!-- FLUJO: secuencia real, numerada -->
+<section id="flujo" class="max-w-6xl mx-auto px-6 py-24 border-t border-line">
+  <h2 class="display text-3xl sm:text-4xl font-600 text-white tracking-[-.01em]">De la conexión a la operación.</h2>
+  <ol class="mt-12 grid md:grid-cols-5 gap-y-8 md:gap-x-6 relative">
+    <li class="relative"><div class="mono text-violet text-sm">01</div><h3 class="display mt-2 text-white font-500">Conecta</h3><p class="mt-1 text-sm text-slate-400">ERP, banco, planillas y APIs.</p></li>
+    <li class="relative"><div class="mono text-violet text-sm">02</div><h3 class="display mt-2 text-white font-500">Define reglas</h3><p class="mt-1 text-sm text-slate-400">Qué corre solo, qué se aprueba.</p></li>
+    <li class="relative"><div class="mono text-violet text-sm">03</div><h3 class="display mt-2 text-white font-500">Prueba</h3><p class="mt-1 text-sm text-slate-400">Entorno seguro, sin tocar lo real.</p></li>
+    <li class="relative"><div class="mono text-violet text-sm">04</div><h3 class="display mt-2 text-white font-500">Activa</h3><p class="mt-1 text-sm text-slate-400">Enciende cada tarea cuando quieras.</p></li>
+    <li class="relative"><div class="mono text-violet text-sm">05</div><h3 class="display mt-2 text-white font-500">Supervisa</h3><p class="mt-1 text-sm text-slate-400">Bitácora de cada acción.</p></li>
+  </ol>
 </section>
 
 <!-- DEV -->
-<section id="dev" class="max-w-7xl mx-auto px-6 py-24 border-t border-line">
-  <div data-reveal>
-    <p class="lbl mb-2">[04] · Developers</p>
-    <h2 class="text-3xl sm:text-5xl font-bold text-white max-w-2xl">Sin código por defecto, <span class="serif italic font-normal text-slate-400">con herramientas para desarrolladores.</span></h2>
-  </div>
-  <div data-reveal class="d1 mt-10 card rounded-2xl p-8 max-w-3xl">
-    <h3 class="text-xl font-semibold text-white">Configura agentes por API o MCP</h3>
-    <p class="mt-2 text-slate-400">Cada acción de la API es también una herramienta MCP. Conecta orígenes de datos, define reglas de autorización y programa tareas del backoffice desde tu editor.</p>
-    <ul class="mt-6 space-y-2 text-sm text-slate-300">
-      <li class="flex gap-3"><span class="text-brand-400">✓</span> Servidor MCP para tu editor</li>
-      <li class="flex gap-3"><span class="text-brand-400">✓</span> Documentación propia de Benbuild</li>
-      <li class="flex gap-3"><span class="text-brand-400">✓</span> Claves con alcance, o de solo lectura</li>
-    </ul>
+<section class="max-w-6xl mx-auto px-6 py-24 border-t border-line grid md:grid-cols-[1fr_1fr] gap-12 items-center">
+  <div>
+    <h2 class="display text-3xl sm:text-4xl font-600 text-white tracking-[-.01em]">API y MCP para tu equipo técnico.</h2>
+    <p class="mt-4 text-slate-400 leading-relaxed max-w-md">Cada acción de la API es también una herramienta MCP. Conecta fuentes, define autorizaciones y programa tareas del backoffice desde tu editor.</p>
     <div class="mt-6 flex gap-4 flex-wrap">
-      <a href="docs.html" class="px-5 py-2.5 rounded-lg bg-brand-500 text-white font-semibold hover:bg-brand-400 transition">Ver la documentación</a>
-      <a href="docs.html#mcp" class="px-5 py-2.5 rounded-lg border border-line text-slate-200 font-semibold hover:bg-white/5 transition">Servidor MCP</a>
+      <a href="docs.html" class="px-5 py-2.5 rounded-md bg-violet text-white font-medium hover:bg-violet-soft hover:text-ink transition">Documentación</a>
+      <a href="docs.html#mcp" class="px-5 py-2.5 rounded-md border border-line text-slate-200 font-medium hover:border-violet/50 transition">Servidor MCP</a>
     </div>
   </div>
+  <pre class="mono text-xs bg-panel border border-line rounded-xl p-6 overflow-x-auto text-slate-400 leading-relaxed"><span class="text-violet-soft">POST</span> /v1/agents/contabilidad/tasks
+{
+  <span class="text-slate-300">"task"</span>:   <span class="text-ok">"conciliacion_bancaria"</span>,
+  <span class="text-slate-300">"source"</span>: <span class="text-ok">"banco_principal"</span>,
+  <span class="text-slate-300">"period"</span>: <span class="text-ok">"2026-11"</span>
+}</pre>
 </section>
 
 <!-- CTA -->
-<section id="cta" class="max-w-7xl mx-auto px-6 py-24">
-  <div data-reveal class="card glow rounded-3xl p-12 text-center">
-    <h2 class="text-3xl sm:text-5xl font-extrabold text-white">Pon a trabajar tu <span class="serif italic font-normal">primer agente</span>.</h2>
-    <p class="mt-4 text-slate-400 max-w-xl mx-auto">Conectamos tus fuentes, definimos tus reglas y dejamos tu backoffice operando con IA. Lo armamos contigo.</p>
-    <a href="mailto:hola@benbuild.ai" class="mt-8 inline-block px-8 py-3.5 rounded-xl bg-brand-500 text-white font-semibold hover:bg-brand-400 transition">Agenda una demo</a>
-  </div>
+<section id="cta" class="max-w-6xl mx-auto px-6 py-28 text-center border-t border-line">
+  <h2 class="display text-4xl sm:text-5xl font-600 text-white tracking-[-.02em]">Pon a trabajar tu primer agente.</h2>
+  <p class="mt-5 text-slate-400 max-w-lg mx-auto">Conectamos tus fuentes, definimos tus reglas y dejamos tu backoffice operando. Lo armamos contigo.</p>
+  <a href="mailto:hola@benbuild.ai" class="mt-9 inline-block px-8 py-3.5 rounded-md bg-violet text-white font-medium hover:bg-violet-soft hover:text-ink transition">Agenda una demo</a>
 </section>
 
 <!-- FOOTER -->
 <footer class="border-t border-line pt-16">
-  <div class="max-w-7xl mx-auto px-6">
-    <div class="grid sm:grid-cols-2 lg:grid-cols-4 gap-8 text-sm pb-16">
-      <div class="space-y-2">
-        <a href="#como" class="block text-white hover:text-brand-300 transition">Cómo funciona</a>
-      </div>
-      <div class="space-y-2 text-slate-400">
-        <a href="#que-es" class="block hover:text-white transition">Producto</a>
-        <a href="#areas" class="block hover:text-white transition">Áreas</a>
-        <a href="#dev" class="block hover:text-white transition">Developers</a>
-      </div>
-      <div class="space-y-2 text-slate-400">
-        <a href="docs.html" class="block hover:text-white transition">Documentación</a>
-        <a href="docs.html#api" class="block hover:text-white transition">API</a>
-        <a href="docs.html#mcp" class="block hover:text-white transition">Servidor MCP</a>
-      </div>
-      <div class="space-y-3">
-        <div class="flex gap-5 text-white"><a href="#" class="hover:text-brand-300 transition">GitHub</a><a href="#" class="hover:text-brand-300 transition">LinkedIn</a><a href="#" class="hover:text-brand-300 transition">X</a><a href="mailto:hola@benbuild.ai" class="hover:text-brand-300 transition">Email</a></div>
-        <p class="lbl text-brand-400">■ Backoffice con IA · Chile</p>
-      </div>
+  <div class="max-w-6xl mx-auto px-6">
+    <div class="grid sm:grid-cols-4 gap-8 text-sm pb-14">
+      <div><a href="#flujo" class="text-white hover:text-violet-soft transition">Cómo funciona</a></div>
+      <div class="space-y-2 text-slate-400"><a href="#producto" class="block hover:text-white transition">Producto</a><a href="#areas" class="block hover:text-white transition">Áreas</a></div>
+      <div class="space-y-2 text-slate-400"><a href="docs.html" class="block hover:text-white transition">Documentación</a><a href="docs.html#api" class="block hover:text-white transition">API</a><a href="docs.html#mcp" class="block hover:text-white transition">Servidor MCP</a></div>
+      <div class="space-y-3"><div class="flex gap-5 text-white"><a href="#" class="hover:text-violet-soft transition">GitHub</a><a href="#" class="hover:text-violet-soft transition">LinkedIn</a><a href="mailto:hola@benbuild.ai" class="hover:text-violet-soft transition">Email</a></div><p class="mono text-xs text-violet-soft">Backoffice con IA · Chile</p></div>
     </div>
-
-    <!-- WORDMARK BLOQUES (estilo velum) -->
-    <div id="wordmark" style="--c:16px" aria-label="BENBUILD" class="py-10"></div>
-
+    <div id="wordmark" style="--c:15px" aria-label="BENBUILD" class="py-10"></div>
     <div class="flex items-center justify-between py-8 border-t border-line text-sm text-slate-500">
-      <p class="mono">Operación inteligente, en tu empresa.</p>
-      <p class="mono">© 2026 Benbuild</p>
+      <p class="mono">Operación inteligente, en tu empresa.</p><p class="mono">© 2026 Benbuild</p>
     </div>
   </div>
 </footer>
 
 <script>
-// Reveal al scroll (estilo nexor)
-const io = new IntersectionObserver((es)=>{es.forEach(e=>{if(e.isIntersecting){e.target.classList.add('in');io.unobserve(e.target);}})},{threshold:.12});
-document.querySelectorAll('[data-reveal]').forEach(el=>io.observe(el));
+// ---- Áreas (ledger list) ----
+const AREAS = [
+  ["Contabilidad","Asientos, estados y cierres con trazabilidad."],
+  ["Crédito y cobranzas","Prioriza cartera y sigue facturas vencidas."],
+  ["Impuestos · F29","Prepara y valida el F29 con reglas vigentes."],
+  ["Compras y proveedores","Órdenes, cuentas por pagar y duplicados."],
+  ["Conciliación bancaria","Cruza banco con libros al instante."],
+  ["Auditoría interna","Revisa transacciones y deja evidencia."],
+  ["Control de inventario","Stock, quiebres y cuadratura de existencias."],
+  ["Orígenes de datos","Integra ERPs, bancos, planillas y APIs."],
+  ["Nómina y talento","Valida nóminas y cálculos antes de pagar."],
+  ["Planificación · BSC","Presupuesto vs. real y Balanced Scorecard."]
+];
+function areaRow([t,d],i){
+  return `<div class="area ledger-row flex items-baseline gap-4 py-5 cursor-default">
+    <span class="area-k mono text-xs text-slate-500 w-6 shrink-0 transition-colors">${String(i+1).padStart(2,'0')}</span>
+    <div><h3 class="display text-white font-500">${t}</h3><p class="mt-1 text-sm text-slate-400">${d}</p></div></div>`;
+}
+document.getElementById('col-a').innerHTML = AREAS.slice(0,5).map((a,i)=>areaRow(a,i)).join('');
+document.getElementById('col-b').innerHTML = AREAS.slice(5).map((a,i)=>areaRow(a,i+5)).join('');
 
-// Wordmark de bloques BENBUILD (estilo velum)
-const FONT = {
-  B:["1111","1001","1111","1001","1001","1001","1111"],
-  E:["1111","1000","1000","1110","1000","1000","1111"],
-  N:["1001","1101","1101","1011","1011","1001","1001"],
-  U:["1001","1001","1001","1001","1001","1001","1111"],
-  I:["111","010","010","010","010","010","111"],
-  L:["100","100","100","100","100","100","111"],
-  D:["1110","1001","1001","1001","1001","1001","1110"]
-};
-const word = "BENBUILD";
-const wm = document.getElementById('wordmark');
-const cells = [];
-[...word].forEach((ch)=>{
-  const pat = FONT[ch]; const cols = pat[0].length;
-  const le = document.createElement('div');
-  le.className = 'wm-letter';
-  le.style.gridTemplateColumns = `repeat(${cols}, var(--c))`;
-  pat.forEach(row=>{
-    [...row].forEach(v=>{
-      const c = document.createElement('div');
-      c.className = 'wm-cell';
-      if(v==='0') c.style.visibility='hidden';
-      else cells.push(c);
-      le.appendChild(c);
-    });
-  });
-  wm.appendChild(le);
-});
-// acentos aleatorios violeta/naranja
-cells.forEach(c=>{const r=Math.random(); if(r<0.08)c.classList.add('v'); else if(r<0.11)c.classList.add('a');});
-// animar aparición escalonada cuando el footer entra en viewport
-const wmIO = new IntersectionObserver((es)=>{es.forEach(e=>{
-  if(e.isIntersecting){
-    cells.forEach((c,i)=>setTimeout(()=>c.classList.add('on'), i*14));
-    wmIO.disconnect();
-  }
-})},{threshold:.2});
-wmIO.observe(wm);
+// ---- Hero: conciliación en vivo (un solo momento orquestado) ----
+const DATA = [
+  ["Transferencia cliente", 1840000, 1840000, true],
+  ["Pago proveedor #4471",  -920000,  -920000, true],
+  ["Comisión bancaria",      -12500,        0, false],  // inconsistencia
+  ["Remuneraciones",       -2460000, -2460000, true],
+];
+const fmt = n => (n<0?'-':'')+'$'+Math.abs(n).toLocaleString('es-CL');
+const rowsEl = document.getElementById('rows');
+// estado final (cuadrado) visible por defecto; la animación cuenta la historia
+rowsEl.innerHTML = DATA.map((d,i)=>`
+  <div class="ledger-row grid grid-cols-[1fr_auto_auto] gap-x-4 items-center py-3" data-row="${i}">
+    <span class="text-sm text-slate-300">${d[0]}</span>
+    <span class="mono text-xs text-slate-400 text-right tabular-nums">${fmt(d[1])}</span>
+    <span class="mono text-xs text-right tabular-nums text-slate-400" data-book="${i}">${fmt(d[2])}</span>
+  </div>`).join('');
+
+const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const verdict = document.getElementById('verdict');
+const book = document.querySelector('[data-book="2"]');
+// por defecto: cuadrado
+verdict.textContent='Cuadrado ✓'; verdict.className='mono text-sm px-3 py-1 rounded-md bg-ok/15 text-ok';
+const rowsAll = [...rowsEl.querySelectorAll('[data-row]')];
+function forceFinal(){
+  rowsAll.forEach(r=>{r.style.opacity=1;r.style.transform='none';});
+  book.textContent = fmt(-12500); book.style.color='';
+  verdict.textContent='Cuadrado ✓'; verdict.className='mono text-sm px-3 py-1 rounded-md bg-ok/15 text-ok';
+}
+function runHero(){
+  if(reduce || typeof gsap==='undefined'){ forceFinal(); return; }
+  const rows = rowsAll;
+  setTimeout(forceFinal, 4500); // red de seguridad si el ticker no corre
+  // reinicia al estado "sin conciliar"
+  gsap.set(rows,{opacity:0,y:10});
+  book.textContent = fmt(0); book.style.color='#f5a623';
+  verdict.textContent='revisando…'; verdict.className='mono text-sm px-3 py-1 rounded-md bg-amber/15 text-amber';
+  const tl = gsap.timeline({delay:.25});
+  tl.fromTo('#h-eyebrow',{opacity:0},{opacity:1,duration:.3},0);
+  rows.forEach((r,i)=> tl.to(r,{opacity:1,y:0,duration:.4,ease:'power2.out'}, .1+ .13*i));
+  tl.to({},{duration:.45});
+  tl.to(book,{color:'#f5a623',repeat:3,yoyo:true,duration:.16});
+  tl.add(()=>{ book.textContent = fmt(-12500); book.style.color='#3fd08a'; });
+  tl.add(()=>{ verdict.textContent='Cuadrado ✓'; verdict.className='mono text-sm px-3 py-1 rounded-md bg-ok/15 text-ok'; },'+=.15');
+}
+runHero();
+
+// ---- Wordmark bloques (footer) ----
+const FONT={B:["1111","1001","1111","1001","1001","1001","1111"],E:["1111","1000","1000","1110","1000","1000","1111"],N:["1001","1101","1101","1011","1011","1001","1001"],U:["1001","1001","1001","1001","1001","1001","1111"],I:["111","010","010","010","010","010","111"],L:["100","100","100","100","100","100","111"],D:["1110","1001","1001","1001","1001","1001","1110"]};
+const wm=document.getElementById('wordmark'); const cells=[];
+[..."BENBUILD"].forEach(ch=>{const p=FONT[ch];const le=document.createElement('div');le.className='wm-letter';le.style.gridTemplateColumns=`repeat(${p[0].length},var(--c))`;p.forEach(r=>[...r].forEach(v=>{const c=document.createElement('div');c.className='wm-cell';if(v==='0')c.style.visibility='hidden';else cells.push(c);le.appendChild(c);}));wm.appendChild(le);});
+cells.forEach(c=>{const r=Math.random();if(r<.07)c.classList.add('v');else if(r<.1)c.classList.add('a');});
+new IntersectionObserver((es,o)=>{es.forEach(e=>{if(e.isIntersecting){cells.forEach((c,i)=>setTimeout(()=>{c.style.opacity=1;c.style.transform='none';c.style.transition='opacity .45s ease, transform .45s cubic-bezier(.34,1.56,.64,1)';},i*12));o.disconnect();}})},{threshold:.2}).observe(wm);
 </script>
 </body>
 </html>
