@@ -40,7 +40,7 @@ const PRICES = {
 const HAIKU_55_LONG = [0.5, 0.625, 1, 0.05, 2.5];
 const WEB_SEARCH = 10 / 1000;
 const IDLE_MS = 30 * 60000;
-const modelId = m => m.replace(/\[.*\]$/, '').replace(/-\d{8}$/, '');
+const modelId = m => (typeof m === 'string' ? m.replace(/\[.*\]$/, '').replace(/-\d{8}$/, '') : '');
 
 const splitTokens = cc => (cc?.ephemeral_5m_input_tokens || 0) + (cc?.ephemeral_1h_input_tokens || 0);
 const cacheWrites = u => u.cache_creation_input_tokens || splitTokens(u.cache_creation);
