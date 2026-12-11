@@ -156,10 +156,10 @@ function withSharedLock(lock, deadline, starts, fn) {
   }
 }
 
-function atomicWrite(file, text, publish = fs.renameSync) {
+function atomicWrite(file, text, publish = fs.renameSync, createMode = 0o666) {
   const temp = `${file}.tmp.${process.pid}.${Date.now()}.${++sequence}`;
   const prior = fs.statSync(file, { throwIfNoEntry: false });
-  const mode = prior ? prior.mode & 0o777 : 0o666;
+  const mode = prior ? prior.mode & 0o777 : createMode;
   const fd = fs.openSync(temp, 'wx', mode);
   try {
     if (prior) fs.fchmodSync(fd, mode);
@@ -200,7 +200,7 @@ function withLedgerWriter(dir, operation) {
   const lock = path.join(dir, LOCK);
   const displaced = new Error(`lost ledger lock: ${lock}`);
   const starts = new Map();
-  const write = () => withSharedLock(lock, Date.now() + TIMEOUT_MS, starts, stillCurrent => operation((file, update) => {
+  const write = () => withSharedLock(lock, Date.now() + TIMEOUT_MS, starts, stillCurrent => operation((file, update, createMode) => {
     discardStaleWrites(file, starts);
     let existing = '';
     try {
@@ -223,7 +223,7 @@ function withLedgerWriter(dir, operation) {
       }
       const now = new Date();
       fs.futimesSync(fd, now, now);
-    });
+    }, createMode);
   }));
   return withLocalWriter(dir, Date.now() + TIMEOUT_MS, starts, () => {
     try {
@@ -348,7 +348,7 @@ function adoptTask({ file, key, legacyKey, project }) {
       const csv = fs.readFileSync(from, 'utf8');
       if (![key, legacyKey].some(k => csv.includes(k.replace(/"/g, '""')))) continue;
       const row = matchingRow(ledgerRows(csv), key, legacyKey);
-      if (row) matches.push({ from, row, header: headerOf(csv) });
+      if (row) matches.push({ from, row, header: headerOf(csv), mode: stat.mode });
     }
     let selected = '', sources = [];
     edit(file, csv => {
@@ -390,7 +390,7 @@ function adoptTask({ file, key, legacyKey, project }) {
       if (own) rows[rows.indexOf(own)] = moved;
       else rows.push(moved);
       return [header, ...rows, ''].join('\n');
-    });
+    }, matches.reduce((mode, source) => mode & source.mode, 0o666));
     // Publish the destination first. The same directory lock protects both writes.
     for (const { from, row } of sources) edit(from, csv => {
       const rows = ledgerRows(csv);

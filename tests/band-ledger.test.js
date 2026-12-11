@@ -365,6 +365,7 @@ test('moving a short key claims it before a colliding session can resume', async
   const dir = tempDir(t);
   const old = path.join(dir, 'old.csv');
   fs.writeFileSync(old, HEADER + '\nabcdefgh-0,legacy\n');
+  if (process.platform !== 'win32') fs.chmodSync(old, 0o600);
   const requests = ['first', 'second'].map(id => ({
     file: path.join(dir, id + '.csv'), read: true, claimLegacy: true, key: `abcdefgh-${id}-0`, legacyKey: 'abcdefgh-0', project: id,
   }));
@@ -373,6 +374,7 @@ test('moving a short key claims it before a colliding session can resume', async
   const i = restored.findIndex(Boolean);
   assert.equal(restored[i], HEADER + '\n' + requests[i].key + ',legacy');
   assert.equal(fs.readFileSync(requests[i].file, 'utf8'), restored[i] + '\n');
+  if (process.platform !== 'win32') assert.equal(fs.statSync(requests[i].file).mode & 0o777, 0o600 & ~process.umask());
   assert.equal(fs.readFileSync(old, 'utf8'), HEADER + '\n');
 });
 

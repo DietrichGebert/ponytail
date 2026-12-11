@@ -289,7 +289,7 @@ const csvField = (v: string | number | null) => {
 }
 
 const csvColumns = CSV_HEADER.split(',')
-const snapshotFields = new Set(['key', 'turns', 'agent_minutes', 'tokens_total', 'tokens_output', 'tests', 'import_usage'])
+const snapshotFields = new Set(['key', 'project', 'turns', 'agent_minutes', 'tokens_total', 'tokens_output', 'tests', 'import_usage'])
 
 // Keep saved metadata such as an unknown price until the first resumed main turn.
 export const csvRow = (s: Snapshot, restored?: Record<string, string>) =>

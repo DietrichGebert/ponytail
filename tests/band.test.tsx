@@ -469,7 +469,7 @@ test('a resumed Windows session sends its old totals and both keys to the locked
   expect(written[0]?.endsWith('C:/Users/u/.config/ponytail/band/board.html')).toBe(true)
 })
 
-async function ledgerTurn(engine: Engine, on: On, opts: { usd: number; tokens?: number; durationMs?: number; prompt?: string; fail?: 'ledger' | 'list' | 'read' | 'board' }) {
+async function ledgerTurn(engine: Engine, on: On, opts: { usd: number; tokens?: number; durationMs?: number; prompt?: string; fail?: 'ledger' | 'list' | 'read' | 'board' | 'startup' | 'restore' }) {
   mock.clock(on)
   mock.store(on)
   const basename = (file: string) => file.split(/[\\/]/).pop() ?? ''
@@ -479,24 +479,26 @@ async function ledgerTurn(engine: Engine, on: On, opts: { usd: number; tokens?: 
   on('session.repo', () => ({ value: { root: '/repo/shop' } }) as never)
   on('session.id', () => ({ value: 's1' }))
   on('session.turns', () => ({ value: 1 }))
-  on('session.usage', () => ({ value: { startedAt: 0, cost: { usd: opts.usd } } }) as never)
+  let lookups = 0
+  on('session.usage', () => opts.fail === 'startup' && lookups++ === 0 ? { deny: 'temporarily unavailable' } as never
+    : { value: { startedAt: 0, cost: { usd: opts.usd } } } as never)
   on('process.run', ($, e) => {
     if (e.argv[0] === 'node' && opts.fail !== 'ledger') {
       const ledger = JSON.parse(e.init!.stdin!)
-      if (ledger.read) return { value: { exitCode: 0, stdout: '', stderr: '' } } as never
+      if (ledger.read) return { value: { exitCode: opts.fail === 'restore' ? 1 : 0, stdout: '', stderr: '' } } as never
       snapshots.push(ledger)
       written.push(basename(ledger.file))
       return { value: { exitCode: 0, stdout: '', stderr: '' } } as never
     }
     return { value: { exitCode: 1, stdout: '', stderr: '' } } as never
   })
-  on('fs.exists', ($, e) => ({ value: basename(e.path) === 'band' }))
+  on('fs.exists', ($, e) => ({ value: basename(e.path) === 'band' || (opts.fail === 'restore' && basename(e.path) === 'shop.csv') }))
   on('fs.list', ($, e) => {
     if (basename(e.path) !== 'band') return { value: [] }
     if (opts.fail === 'list') return { deny: 'cannot list ledger directory' } as never
     return { value: [{ kind: 'file', name: 'shop.csv' }] } as never
   })
-  on('fs.read', ($, e) => basename(e.path) === 'shop.csv' && opts.fail !== 'read'
+  on('fs.read', ($, e) => basename(e.path) === 'shop.csv' && opts.fail !== 'read' && opts.fail !== 'restore'
     ? { value: CSV_HEADER }
     : { deny: 'cannot read' } as never)
   on('fs.write', ($, e) => {
@@ -597,6 +599,25 @@ test('a zero-cost session with tokens still updates the ledger and board', async
   expect(written).toEqual(['shop.csv', 'board.html'])
 })
 
+test('an unavailable start time prevents an unverified local write', async ($, on) => {
+  const { written, status } = await ledgerTurn($, on, { usd: 1, tokens: 44, fail: 'startup' })
+  expect(written).toEqual([])
+  expect(status.join(' ')).toContain('session start time unavailable')
+})
+
+test('a webhook-only session reports its turn even if the old ledger cannot be read', {
+  options: { ledger: false, webhookUrl: 'https://board.example.test/tasks' },
+}, async ($, on) => {
+  let tokens = 0
+  on('http.fetch', ($, e) => {
+    tokens = totalTokens(JSON.parse(e.init!.body as string).tokens)
+    return { value: { ok: true, status: 200, headers: {}, body: '' } } as never
+  })
+  const { written } = await ledgerTurn($, on, { usd: 1, tokens: 44, fail: 'restore' })
+  expect(written).toEqual([])
+  expect(tokens).toBe(44)
+})
+
 test('a failed ledger write reports the ledger error and skips the board', async ($, on) => {
   const { written, status } = await ledgerTurn($, on, { usd: 0.5, fail: 'ledger' })
   expect(written).toEqual([])
@@ -644,38 +665,51 @@ for (const sendNames of [undefined, false, true]) {
   })
 }
 
-test("a session that restarts in another folder brings its row over from the old project's ledger", async ($, on) => {
-  mock.clock(on)
-  mock.store(on)
-  const dir = '/home/u/.config/ponytail/band'
-  const row = 's1-0,1970-01-01 00:00,old,Fix the cart,0.50,3,12.0,9000,100,,0,0,0,not run,full'
-  const files: Record<string, string> = { [`${dir}/old.csv`]: `${CSV_HEADER}\n${row}\n`, [`${dir}/misc.csv`]: `${CSV_HEADER}\n` }
-  const adopted: unknown[] = []
-  on('env.get', ($, e) => ({ value: e.name === 'XDG_CONFIG_HOME' ? '/home/u/.config' : undefined }))
-  on('session.repo', () => ({ value: { root: '/repo/shop' } }) as never)
-  on('session.id', () => ({ value: 's1' }))
-  on('session.usage', () => ({ value: { startedAt: 0, cost: { usd: 0.5 } } }) as never)
-  on('process.run', ($, e) => {
-    if (e.argv[0] === 'node') {
-      adopted.push(JSON.parse(e.init!.stdin!))
-      return { value: { exitCode: 0, stdout: `${CSV_HEADER}\n${row}`, stderr: '' } } as never
-    }
-    return { value: { exitCode: 1, stdout: '', stderr: '' } } as never
+for (const [before, after] of [['old', 'shop'], ['my app', 'my_app']]) {
+  test(`a task moving from ${before} to ${after} keeps its counters and project on a worker save`, async ($, on) => {
+    mock.clock(on)
+    mock.store(on)
+    const dir = '/home/u/.config/ponytail/band'
+    const file = (name: string) => `${dir}/${name.replace(/ /g, '_')}.csv`
+    const row = `s1-0,1970-01-01 00:00,${before},Fix cart,0.50,3,12.0,9000,100,,0,0,0,not run,full`
+    const files: Record<string, string> = { [file(before)]: CSV_HEADER + '\n' + row }
+    const projects: string[] = []
+    let project = before, saved = ''
+    on('env.get', ($, e) => ({ value: e.name === 'XDG_CONFIG_HOME' ? '/home/u/.config' : undefined }))
+    on('session.repo', () => ({ value: { root: '/repo/' + project } }) as never)
+    on('session.id', () => ({ value: 's1' }))
+    on('session.usage', () => ({ value: { startedAt: 0, cost: { usd: 0.5 } } }) as never)
+    on('process.run', ($, e) => {
+      if (e.argv[0] !== 'node') return { value: { exitCode: 1, stdout: '', stderr: '' } } as never
+      const input = JSON.parse(e.init!.stdin!)
+      if (input.read) {
+        projects.push(input.project)
+        const stdout = CSV_HEADER + '\n' + row.replace(',' + before + ',', ',' + input.project + ',')
+        return { value: { exitCode: 0, stdout, stderr: '' } } as never
+      }
+      saved = input.row
+      return { value: { exitCode: 0, stdout: '', stderr: '' } } as never
+    })
+    on('fs.exists', ($, e) => ({ value: e.path in files }))
+    on('fs.read', ($, e) => (e.path in files ? { value: files[e.path] } : { deny: 'missing' }) as never)
+    on('fs.list', ($, e) => ({ value: e.path === dir ? Object.keys(files).map(p => ({ name: p.slice(dir.length + 1), kind: 'file' })) : [] }) as never)
+    on('fs.write', () => ({ value: undefined }))
+    on('session.start', ($, e) => ({ cwd: e.cwd }))
+    on('turn.complete', () => ({ text: '' }))
+    await $.session.start({ cwd: '/repo/' + before, surface: null } as never)
+    project = after
+    await $.session.start({ cwd: '/repo/' + after, surface: null } as never)
+    expect(projects).toEqual([before, after])
+    const ui = await $.ui.mount({ plugin: 'ponytail', surface: 'terminal', ...BAND })
+    await ui.press({ key: 'details' })
+    for (const text of [/^12m 0s$/, /^9k$/, /^3 turns$/]) expect(await ui.find({ type: 'Text', text })).toBeDefined()
+    await ui.unmount()
+    await $.turn.complete({ answer: '', agentId: 'worker', durationMs: 60000,
+      usage: { input_tokens: 44, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } as never)
+    const [task] = tasksFrom(CSV_HEADER + '\n' + saved)
+    expect([task?.project, task?.agentMinutes, task?.tokens, task?.turns]).toEqual([after, 13, 9044, 3])
   })
-  on('fs.exists', ($, e) => ({ value: e.path in files }))
-  on('fs.read', ($, e) => (e.path in files ? { value: files[e.path] } : { deny: 'missing' }) as never)
-  on('fs.list', () => ({ value: Object.keys(files).map(p => ({ name: p.slice(dir.length + 1), kind: 'file' })) }) as never)
-  on('fs.write', () => ({ value: undefined }))
-  on('session.start', ($, e) => ({ cwd: e.cwd }))
-  await $.session.start({ cwd: '/repo/shop', surface: null } as never)
-  // The native writer finds and moves the row under the shared lock.
-  expect(adopted).toEqual([{ read: true, file: `${dir}/shop.csv`, key: 's1-0', legacyKey: 's1-0', project: 'shop', claimLegacy: true }])
-  const ui = await $.ui.mount({ plugin: 'ponytail', surface: 'terminal', ...BAND })
-  await ui.press({ key: 'details' })
-  // The counters go on from the row (12 minutes of agent time), not from zero.
-  for (const text of [/^12m 0s$/, /^9k$/, /^3 turns$/]) expect(await ui.find({ type: 'Text', text })).toBeDefined()
-  await ui.unmount()
-})
+}
 
 test('the transcript is found with no classic hook, in its named folder or any other', async ($, on) => {
   mock.clock(on)
