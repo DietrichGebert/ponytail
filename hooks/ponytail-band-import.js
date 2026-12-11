@@ -336,7 +336,7 @@ function clockTurn(prompt, work, source, dropped) {
 function collectAgentTurns(turns, records, source) {
   for (const { prompt, work } of transcriptTurns(records, startsTurn)) {
     const turn = clockTurn(prompt, work, source);
-    if (turn?.intervals.length) turns.push(turn);
+    if (turn?.trace.anchors.length) turns.push(turn);
   }
 }
 
@@ -890,12 +890,12 @@ function liveReceipt({ file, row, transcript, agentId, turnDurationMs }, priorRo
   if (!target || !prior || target.tokens < prior.tokens) return;
   const previous = rowUsage(priorRow);
   const addedMs = Math.round((target.minutes - previous.minutes) * 60000);
-  const checkTime = prior.timeMatches && (addedMs > 0 || (agentId && turnDurationMs > 0));
   const mainTurns = target.turns - previous.turns;
+  const checkTime = prior.timeMatches && (addedMs > 0 || mainTurns > 0 || (agentId && Number.isFinite(turnDurationMs) && turnDurationMs >= 0));
   const billed = new Map(prior.items.map(i => [typeof i === 'string' ? i : i[0], i]));
   // Each snapshot rounds to 0.1 minute. Their difference can be off by less than six seconds.
-  const fits = duration => duration > 0 && Math.abs(duration - addedMs) < 6000;
-  let mainMs = 0, mainTiming;
+  const fits = duration => Number.isFinite(duration) && duration >= 0 && Math.abs(duration - addedMs) < 6000;
+  let mainMs, mainTiming;
   if (target.tokens === prior.tokens && !checkTime) return;
 
   const agentTurns = [];
@@ -963,10 +963,13 @@ function liveReceipt({ file, row, transcript, agentId, turnDurationMs }, priorRo
       const { earned, history } = unpaidAgentTime(agentTurns, booked, [...prior.agentTraces, ...(mainTiming?.agentTraces || [])]);
       let measured = 0;
       for (const ranges of earned.values()) measured += rangeMs(ranges);
-      if (measured > 0 && fits(mainMs + measured)) {
+      if ((measured > 0 || (agentId && turnDurationMs === 0)) && fits((mainMs ?? 0) + measured)) {
         stats.agentMs = target.minutes * 60000;
         stats.agentWork = new Map(mainTiming?.agentWork);
         stats.agentTraces = new Set(mainTiming?.agentTraces);
+        for (const turn of agentTurns) for (const id of turn.anchors.keys()) {
+          if (!billed.has(id) && !stats.agentWork.has(id)) stats.agentWork.set(id, []);
+        }
         for (const [id, ranges] of earned) {
           stats.agentWork.set(id, (stats.agentWork.get(id) || []).concat(ranges));
           for (const { trace } of history.get(id) || []) stats.agentTraces.add(trace);

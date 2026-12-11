@@ -174,32 +174,59 @@ test('a time-only live update preserves coverage when a fork later adds more too
   assert.deepEqual(rows().map(r => r.agent_minutes), ['5.2', '0.2', '1.2']);
 });
 
-test('a resumed main turn preserves the earlier agent receipt for a later fork', t => {
+for (const [replyAt, toolAt, minutes, turnDurationMs] of [
+  ['07:00', '08:00', '2.7', undefined],
+  ['06:02', '07:02', '1.7', 2000],
+  ['06:00', '07:00', '1.7', 0],
+]) {
+  test(`a resumed main turn ending at ${replyAt} preserves timing at ${minutes} ledger minutes`, t => {
+    const { write, rows, dir } = fixture(t);
+    const started = [prompt('00:06', 'Worker'), priced('01:40', 'agent-reply', 11)];
+    const source = write('aaaa', parent);
+    write('aaaa/subagents/agent-worker', started);
+    run();
+    const first = rows()[0];
+    const resumed = [...parent, prompt('06:00', 'Resume'), priced(replyAt, 'main-resume', 11)];
+    write('aaaa', resumed);
+    const live = [first.key, first.started, 'shop', 'Resumed A', first.cost_usd, 2, minutes,
+      +first.tokens_total + 11, first.tokens_output, '', '', '', '', '', 'full', first.model, ''].join(',');
+    require('node:child_process').execFileSync(process.execPath, [require.resolve('../hooks/band/ledger')], { input: JSON.stringify({
+      file: path.join(dir, 'shop.csv'), header: CSV_HEADER, row: live, key: first.key,
+      legacyKey: first.key, restoredKey: first.key, transcript: source, turnDurationMs,
+    }) });
+    fs.unlinkSync(source);
+    write('bbbb', [...resumed, prompt('08:00', 'Fork'), priced('08:10', 'fork', 11)]);
+    write('bbbb/subagents/agent-worker', [...started,
+      { type: 'user', timestamp: at('05:06'), message: { content: [{ type: 'tool_result' }] } }]);
+    run();
+    assert.deepEqual(rows().map(r => r.agent_minutes), [minutes, '3.6']);
+    write('cccc', resumed);
+    write('cccc/subagents/agent-copy', [...resumed,
+      { type: 'user', timestamp: at(toolAt), message: { content: [{ type: 'tool_result' }] } }]);
+    run();
+    assert.deepEqual(rows().slice(-1).map(r => [r.agent_minutes, +r.turns, +r.tokens_total]), [['1.0', 0, 0]]);
+  });
+}
+
+test('a completed zero-duration worker can later have a verified tool tail', t => {
   const { write, rows, dir } = fixture(t);
-  const started = [prompt('00:06', 'Worker'), priced('01:40', 'agent-reply', 11)];
   const source = write('aaaa', parent);
-  write('aaaa/subagents/agent-worker', started);
   run();
   const first = rows()[0];
-  const resumed = [...parent, prompt('06:00', 'Resume'), priced('07:00', 'main-resume', 11)];
-  write('aaaa', resumed);
-  const live = [first.key, first.started, 'shop', 'Resumed A', first.cost_usd, 2, '2.7',
+  const worker = [prompt('01:00', 'Worker'), priced('01:00', 'instant', 11)];
+  write('aaaa/subagents/agent-worker', worker);
+  const live = [first.key, first.started, 'shop', 'Resumed A', first.cost_usd, 1, first.agent_minutes,
     +first.tokens_total + 11, first.tokens_output, '', '', '', '', '', 'full', first.model, ''].join(',');
   require('node:child_process').execFileSync(process.execPath, [require.resolve('../hooks/band/ledger')], { input: JSON.stringify({
-    file: path.join(dir, 'shop.csv'), header: CSV_HEADER, row: live, key: first.key,
-    legacyKey: first.key, restoredKey: first.key, transcript: source,
+    file: path.join(dir, 'shop.csv'), header: CSV_HEADER, row: live, key: first.key, legacyKey: first.key,
+    restoredKey: first.key, transcript: source, agentId: 'worker', turnDurationMs: 0,
   }) });
   fs.unlinkSync(source);
-  write('bbbb', [...resumed, prompt('08:00', 'Fork'), priced('08:10', 'fork', 11)]);
-  write('bbbb/subagents/agent-worker', [...started,
-    { type: 'user', timestamp: at('05:06'), message: { content: [{ type: 'tool_result' }] } }]);
+  write('bbbb', child);
+  write('bbbb/subagents/agent-worker', [...worker,
+    { type: 'user', timestamp: at('02:00'), message: { content: [{ type: 'tool_result' }] } }]);
   run();
-  assert.deepEqual(rows().map(r => r.agent_minutes), ['2.7', '3.6']);
-  write('cccc', resumed);
-  write('cccc/subagents/agent-copy', [...resumed,
-    { type: 'user', timestamp: at('08:00'), message: { content: [{ type: 'tool_result' }] } }]);
-  run();
-  assert.deepEqual(rows().slice(-1).map(r => [r.agent_minutes, +r.turns, +r.tokens_total]), [['1.0', 0, 0]]);
+  assert.deepEqual(rows().map(r => r.agent_minutes), ['0.2', '1.2']);
 });
 
 test('a worker turn ending in an error keeps its time and contributes no billed reply', t => {
