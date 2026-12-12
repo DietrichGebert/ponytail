@@ -121,6 +121,14 @@ More survivors in [examples/](examples/).
 
 `/ponytail-audit` runs the same checks on the whole repo. It maps the code first: entry points, how data moves, what load the project expects. Then it ranks what it finds and tells you what to fix first. The old audit only listed what to delete.
 
+## New in 5.4: task to PR
+
+<p align="center">
+  <img src="assets/task-to-pr/flow.png" width="600" alt="Who does what, and when. You give the task, the agent restates the plan, you say go. The agent sets up a worktree and branch, writes code and tests, and opens the PR. Review loop, up to 10 rounds: a fresh reviewer reads the whole PR with no chat history and posts inline comments, the agent judges each finding and fixes, answers and resolves it, then the next round starts. After round 10, if something is still open, it asks you. When a review finds nothing, the PR is clean, all comments answered and tests green, and you press merge.">
+</p>
+
+`/ponytail-task-to-pr` takes a task (a ticket, an issue, or requirements you discussed with the agent) and brings back a reviewed PR. It restates the plan and waits for your go. Then it works in its own worktree and branch, so you can run several tasks in the same project at once, writes the code and the tests, and opens the PR. In every round a fresh reviewer reads the whole PR and posts inline comments, and the agent fixes, answers and resolves each one. Rejected findings go to the next reviewer with the reason, so they don't come back. The loop stops when a reviewer finds nothing, and after round 10 it asks you. It never merges, that part is yours.
+
 ## New in 5.3: the band
 
 <p align="center">
