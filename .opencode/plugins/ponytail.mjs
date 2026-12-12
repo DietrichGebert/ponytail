@@ -48,8 +48,16 @@ function persistMode(args) {
   // `/ponytail default <level>` saves the default for new sessions, like the Claude hook.
   const [first, second] = wanted.toLowerCase().split(/\s+/);
   if (first === 'default') {
-    const saved = writeDefaultMode(second);
-    if (saved) console.log('ponytail default ' + saved);
+    try {
+      const saved = writeDefaultMode(second);
+      if (saved) console.log('ponytail default ' + saved);
+    } catch (error) {
+      // Keep raw OS paths out of the prompt text; only config validation messages go to the model.
+      const safe = error.code === 'PONYTAIL_CONFIG_HARDLINK' || error.code === 'PONYTAIL_CONFIG_INVALID';
+      const notice = 'PONYTAIL DEFAULT NOT SAVED. ' + (safe ? error.message : 'Could not update config.json.');
+      console.error(safe ? notice : notice + ' (' + error.message + ')');
+      return notice;
+    }
     return;
   }
   // Bare /ponytail switches ponytail on, or keeps the level when it already is (#639).
@@ -125,12 +133,12 @@ export default {
           name: command.name,
           description: command.description,
           execute: async ({ sessionID, prompt, delivery }) => {
-            if (command.name === 'ponytail') persistMode(prompt.text);
+            const notice = command.name === 'ponytail' ? persistMode(prompt.text) : undefined;
             const withoutMentions = (items) => items?.map(({ mention, ...item }) => item);
             await ctx.session.prompt({
               ...prompt,
               sessionID,
-              text: withArguments(command.template, prompt.text),
+              text: notice || withArguments(command.template, prompt.text),
               files: withoutMentions(prompt.files),
               agents: withoutMentions(prompt.agents),
               skills: withoutMentions(prompt.skills),
@@ -189,8 +197,8 @@ export default {
 
       'command.execute.before': async (input) => {
         if (!input || input.command !== 'ponytail') return;
-        persistMode(input.arguments);
-        log('info', 'ponytail ' + readMode());
+        const notice = persistMode(input.arguments);
+        log(notice ? 'error' : 'info', notice || 'ponytail ' + readMode());
       },
     };
   },
