@@ -1,39 +1,25 @@
 // Pure helpers for the band: no `$`, so the tests call them directly.
 
+import { definitionRules } from './definition-search.mjs'
 import { duration, elapsed, fmtTokens, parseCsv } from './board'
 import type { Band, Tokens } from './types'
 
+export { DEF_PATH_ENV, DEF_PATHS, GREP_DEFS } from './definition-search.mjs'
 export { duration, elapsed, fmtTokens }
 
 // Same skip rules as ponytail-map.js: tests, vendored and generated code are not "reuse".
 const SKIP_DIR = /(^|\/)(node_modules|\.git|dist|build|out|vendor|venv|\.venv|__pycache__|coverage|\.next|target|migrations|fixtures|tests?|__tests__|spec)(\/|$)/
 const SKIP_FILE = /(^|\/)(test_[^/]*|[^/]*(_test|\.test|\.spec|\.gen|\.min|\.d)\.[a-z]+)$/
 
-// Top-level definitions per language, close to ponytail-map.js, plus plain JS functions.
-// shortcut: regex, not a parser; nested and dynamic definitions are missed. Use tree-sitter if it matters.
-const DEFS: [RegExp, RegExp[]][] = [
-  [/\.py$/, [/^(?:async\s+)?def\s+([A-Za-z]\w*)/gm, /^class\s+([A-Za-z]\w*)/gm]],
-  [/\.[cm]?[jt]sx?$/, [
-    /^export\s+(?:default\s+)?(?:async\s+)?(?:function\*?|class|const|let|var)\s+([A-Za-z_$][\w$]*)/gm,
-    /^(?:async\s+)?function\*?\s+([A-Za-z_$][\w$]*)/gm,
-  ]],
-  [/\.go$/, [/^func\s+(?:\([^)]*\)\s*)?([A-Za-z]\w*)/gm]],
-  [/\.rs$/, [/^(?:pub\s+)?(?:async\s+)?fn\s+(\w+)/gm]],
-  [/\.rb$/, [/^\s*def\s+(?:self\.)?([A-Za-z]\w*[?!]?)/gm]],
-]
-
-// Lines worth a closer look; the per-language regexes above decide.
-export const GREP_DEFS = '^[[:space:]]*(export|async|def|class|function|func|pub|fn)[[:space:]]'
-
 // Names too generic to say anything about reuse.
 const GENERIC = new Set(['main', 'init', 'run', 'get', 'set', 'test', 'setup', 'open', 'close', 'read', 'write', 'start', 'stop', 'load', 'save', 'update', 'create', 'delete', 'handle', 'render', 'index', 'new', 'call', 'apply'])
 
-export const isCode = (file: string) => DEFS.some(([ext]) => ext.test(file))
+export const isCode = (file: string) => definitionRules(file) !== undefined
 
 export const isSource = (file: string) => isCode(file) && !SKIP_DIR.test(file) && !SKIP_FILE.test(file)
 
 export function defsIn(file: string, text: string): string[] {
-  const rules = DEFS.find(([ext]) => ext.test(file))?.[1] ?? []
+  const rules = definitionRules(file) ?? []
   const names = new Set<string>()
   for (const re of rules) for (const m of text.matchAll(re)) if (m[1]) names.add(m[1])
   return [...names]
@@ -154,7 +140,14 @@ export const stamp = (ms: number) => {
 }
 
 export const testsLabel = (t: Band['tests']) =>
-  t.state === 'pass' ? `${t.passed ?? ''} passed`.trim() : t.state === 'fail' ? `${t.failed ?? ''} failed`.trim() : t.state === 'stale' ? 'stale' : 'not run'
+  t.state === 'pass' ? `${t.passed ?? ''} passed`.trim() : t.state === 'fail' ? `${t.failed ?? ''} failed`.trim() : t.state === 'stale' ? 'stale' : t.label ?? 'not run'
+
+function savedTests(label: string): Band['tests'] {
+  if (label === 'stale') return { state: 'stale' }
+  if (/^(?:\d+ )?passed$/.test(label)) return { state: 'pass', ...testCounts(label) }
+  if (/^(?:\d+ )?failed$/.test(label)) return { state: 'fail', ...testCounts(label) }
+  return { state: 'none', label }
+}
 
 // Claude Code writes the session's sidebar name into its transcript on every rename.
 export const TITLE_RECORD = '"type":"custom-title"'
@@ -206,20 +199,37 @@ export type Snapshot = {
 }
 
 // A task's row in the ledger: the session and when it started (a /clear starts a new one).
-export const taskKey = (session: string, startedAt: number) => `${session.slice(0, 8)}-${startedAt}`
+export const taskKey = (session: string, startedAt: number) => `${session}-${startedAt}`
+
+export const legacyTaskKey = (key: string) => {
+  const at = key.lastIndexOf('-')
+  return at < 0 ? key : key.slice(0, Math.min(at, 8)) + key.slice(at)
+}
 
 // A band that starts again mid-session (a reload, an update, a second copy) picks up the session's
 // row, so what only the band counts (tokens, agent time, the name) goes on instead of starting at zero.
 // shortcut: the ledger keeps only the token total and output, so a resumed band books the rest as input.
 export function resume(b: Band, csv: string, key: string): Band {
   const [head, ...rows] = parseCsv(csv)
-  const row = head ? rows.find(r => r[head.indexOf('key')] === key) : undefined
-  if (!head || !row) return b
+  if (!head) return b
+  const keyColumn = head.indexOf('key')
+  const legacy = legacyTaskKey(key)
+  const row = rows.find(r => r[keyColumn] === key) ?? rows.find(r => r[keyColumn] === legacy)
+  if (!row) return b
   const at = (col: string) => row[head.indexOf(col)] ?? ''
+  const turns = Number(at('turns')), spent = Number(at('cost_usd'))
   const total = Number(at('tokens_total')) || 0
   const output = Number(at('tokens_output')) || 0
+  const pickedUp = b.turns === 0 || turns > b.turns
+  const metadata = pickedUp ? csvColumns.filter(field => head.includes(field) && !snapshotFields.has(field)) : []
   return {
     ...b,
+    ledgerKey: row[keyColumn],
+    ...(pickedUp ? { restoredRow: Object.fromEntries(metadata.map(field => [field, at(field)])) } : {}),
+    turns: Number.isSafeInteger(turns) ? Math.max(b.turns, turns) : b.turns,
+    spent: Number.isFinite(spent) ? Math.max(b.spent, spent) : b.spent,
+    tests: pickedUp && b.tests.state === 'none' && head.includes('tests') ? savedTests(at('tests')) : b.tests,
+    model: b.model || at('model'),
     name: b.name || at('name'),
     busyMs: Math.max(b.busyMs, (Number(at('agent_minutes')) || 0) * 60000),
     tokens: total > totalTokens(b.tokens) ? { input: total - output, output, cacheRead: 0, cacheWrite: 0 } : b.tokens,
@@ -241,10 +251,10 @@ export function snapshot(b: Band, startedAt: number): Snapshot {
     turns: b.turns,
     agentMs: b.busyMs,
     tokens: b.tokens,
-    reuse: percent(b.reused.length, b.created.length) ?? null,
-    reused: b.reused.length,
-    created: b.created.length,
-    callersOpen: b.openCallers.length,
+    reuse: b.restoredRow ? (b.restoredRow.reuse_pct ? Number(b.restoredRow.reuse_pct) : null) : percent(b.reused.length, b.created.length) ?? null,
+    reused: Number(b.restoredRow?.reused ?? b.reused.length),
+    created: Number(b.restoredRow?.new ?? b.created.length),
+    callersOpen: Number(b.restoredRow?.callers_open ?? b.openCallers.length),
     tests: testsLabel(b.tests),
   }
 }
@@ -271,23 +281,21 @@ export function markdown(s: Snapshot): string {
   return [`## ${cell(s.name || 'Untitled session')}`, '', '| | |', '|---|---|', ...rows.map(([k, v]) => `| ${k} | ${cell(v ?? '')} |`)].join('\n')
 }
 
-export const CSV_HEADER = 'key,started,project,name,cost_usd,turns,agent_minutes,tokens_total,tokens_output,reuse_pct,reused,new,callers_open,tests,level,model'
+export const CSV_HEADER = 'key,started,project,name,cost_usd,turns,agent_minutes,tokens_total,tokens_output,reuse_pct,reused,new,callers_open,tests,level,model,import_usage'
 
 const csvField = (v: string | number | null) => {
   const s = v === null ? '' : String(v)
-  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
 }
 
-export const csvRow = (s: Snapshot) =>
-  [s.key, s.started, s.project, s.name, s.cost.toFixed(2), s.turns, (s.agentMs / 60000).toFixed(1), totalTokens(s.tokens), s.tokens.output, s.reuse, s.reused, s.created, s.callersOpen, s.tests, s.level, s.model]
-    .map(csvField)
+const csvColumns = CSV_HEADER.split(',')
+const snapshotFields = new Set(['key', 'project', 'turns', 'agent_minutes', 'tokens_total', 'tokens_output', 'tests', 'import_usage'])
+
+// Keep saved metadata such as an unknown price until the first resumed main turn.
+export const csvRow = (s: Snapshot, restored?: Record<string, string>) =>
+  [s.key, s.started, s.project, s.name, s.cost.toFixed(2), s.turns, (s.agentMs / 60000).toFixed(1), totalTokens(s.tokens), s.tokens.output, s.reuse, s.reused, s.created, s.callersOpen, s.tests, s.level, s.model, null]
+    .map((value, i) => csvField(restored && !snapshotFields.has(csvColumns[i]) ? restored[csvColumns[i]] ?? value : value))
     .join(',')
-
-// One row per session, replaced on every turn, so the file stays a table of tasks.
-export function upsertCsv(existing: string, s: Snapshot): string {
-  const rows = existing.split('\n').filter(line => line !== '' && !line.startsWith('key,') && !line.startsWith(`${s.key},`))
-  return [CSV_HEADER, ...rows, csvRow(s)].join('\n') + '\n'
-}
 
 // shortcut: no share below 3 functions, where one new helper would read as "0% reuse"; tune the 3 if it shows too late.
 export const percent = (reused: number, created: number) =>
@@ -307,5 +315,7 @@ export function webhookRequest(url: string, token: string, sendNames: boolean, r
   if (target.protocol !== 'https:' && !(target.protocol === 'http:' && local)) return { refused: 'webhook needs https' }
   const headers: Record<string, string> = { 'content-type': 'application/json' }
   if (token !== '') headers.authorization = `Bearer ${token}`
-  return { url: target.href, init: { method: 'POST', headers, body: JSON.stringify(sendNames ? row : { ...row, name: '' }) } }
+  // Existing webhook boards update tasks by their original short key.
+  const body = JSON.stringify({ ...row, key: legacyTaskKey(row.key), name: sendNames ? row.name : '' })
+  return { url: target.href, init: { method: 'POST', headers, body } }
 }
