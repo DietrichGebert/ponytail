@@ -39,6 +39,14 @@ test('every registered command ships an OpenCode .opencode/command/*.md', () => 
   }
 });
 
+// The help cards are hand-written prose, so a new command is easy to leave out of them.
+test('every registered command is listed on the Gemini and OpenCode help cards', () => {
+  for (const rel of ['commands/ponytail-help.toml', '.opencode/command/ponytail-help.md']) {
+    const card = fs.readFileSync(path.join(root, rel), 'utf8');
+    for (const name of commands) assert.ok(card.includes(`/${name} `), `${rel} does not list /${name}`);
+  }
+});
+
 // /ponytail-debt documents one grep for the whole tree, shipped in four copies.
 // It missed C-style /* ponytail: */ block comments (#810), so the ledger silently
 // skipped every C/Java/CSS marker. Feed each shipped expression to real grep
