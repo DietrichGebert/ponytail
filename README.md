@@ -141,7 +141,9 @@ In Claude Code, ponytail now shows a band above the prompt: what the current tas
   <img src="assets/band/board.png" width="880" alt="The ponytail board, a local page: 61 sessions, 20h 13m agent time, $285.30 and 492.5M tokens in the last 30 days; agent time per project over time; the latest sessions with their tests; active days and streak.">
 </p>
 
-**Board** opens a local page with every task across your projects: cost, agent time and tokens over time, every session with its tests, and the days you worked. By default, everything stays on your machine, in `~/.config/ponytail/band/`. `/ponytail band import` adds your past Claude Code sessions to it, with their cost, agent time and tokens.
+**Board** opens a local page with one row per chat. Expand a thread to see its subagents. Their usage is already included in the thread. When a project move left several snapshots of one chat, the board counts the one with the most turns, then the most tokens. You can still inspect the others.
+
+**Benchmarks** groups recorded Ponytail runs by series. When the runner receives a Claude session ID, the series also appears under that chat. **All activity** includes benchmark usage in the totals. The board reads local transcript filenames and subagent metadata, and keeps its index alongside the CSVs in `~/.config/ponytail/band/`. `/ponytail band import` adds past Claude Code sessions.
 
 The local board uses full session IDs for new entries. When local recording is on, resuming an older entry matches its eight-character prefix and start time and claims it under the full ID before restoring its totals. During history import, an old prefix can still hide another session with the same prefix. Older plugin versions can display full-ID entries but need the old key to resume them.
 

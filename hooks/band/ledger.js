@@ -235,8 +235,8 @@ function withLedgerWriter(dir, operation) {
   });
 }
 
-function updateLedger(file, update) {
-  return withLedgerWriter(path.dirname(file), edit => edit(file, update));
+function updateLedger(file, update, createMode) {
+  return withLedgerWriter(path.dirname(file), edit => edit(file, update, createMode));
 }
 
 // Keep each raw record intact. Quoted task names can span physical lines.
@@ -411,7 +411,8 @@ module.exports = { atomicWrite, updateLedger, upsertLedger, ledgerRows, rowKey, 
 if (require.main === module) {
   try {
     const input = JSON.parse(fs.readFileSync(0, 'utf8'));
-    if (input.read && input.claimLegacy && input.project !== undefined) process.stdout.write(JSON.stringify(adoptTask(input)));
+    if (input.indexThreads) require('./threads').indexThreads(input.dir, input.projects);
+    else if (input.read && input.claimLegacy && input.project !== undefined) process.stdout.write(JSON.stringify(adoptTask(input)));
     else if (input.read) process.stdout.write(readTask(input));
     else {
       const refresh = input.transcript && (prior => {
@@ -422,6 +423,10 @@ if (require.main === module) {
         }
       });
       upsertLedger(input.file, input.header, input.key, input.row, input.legacyKey, input.restoredKey, refresh);
+      if (input.projects) {
+        try { require('./threads').indexThreads(path.dirname(input.file), input.projects, input); }
+        catch (e) { process.stderr.write('Board metadata unavailable: ' + e.message + '\n'); }
+      }
     }
   } catch (e) {
     process.stderr.write(`${e.message}\n`);

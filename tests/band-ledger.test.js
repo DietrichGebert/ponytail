@@ -388,3 +388,38 @@ test('distinct snapshots of the same key are preserved if their overlap is unkno
   assert.equal(fs.readFileSync(old, 'utf8'), HEADER + '\ns-1,old totals\n');
   assert.equal(fs.readFileSync(file, 'utf8'), HEADER + '\ns-1,new totals\n');
 });
+
+test('the board indexes only recorded chats, their workers and benchmark series without editing CSVs', async t => {
+  const dir = tempDir(t), projects = path.join(dir, 'projects');
+  const chat = '11111111-2222-4333-8444-555555555555', run = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  const file = path.join(dir, 'shop.csv');
+  const csv = HEADER + '\n11111111-1,chat\naaaaaaaa-2,run\n';
+  fs.writeFileSync(file, csv);
+  const logs = path.join(projects, '-repo-shop'), workers = path.join(logs, chat, 'subagents');
+  fs.mkdirSync(workers, { recursive: true });
+  const transcript = path.join(logs, chat + '.jsonl');
+  fs.writeFileSync(transcript, 'private conversation');
+  fs.writeFileSync(path.join(logs, 'another-chat.jsonl'), '');
+  fs.writeFileSync(path.join(workers, 'agent-one.jsonl'), 'private prompt');
+  fs.writeFileSync(path.join(workers, 'agent-one.meta.json'), '{');
+  fs.writeFileSync(path.join(workers, 'agent-two.meta.json'), JSON.stringify({ parentAgentId: 'one', description: 'Check the chart', prompt: 'private' }));
+  const bench = path.join(projects, '-tmp-ponytail-bench-20261212-120001-from-' + chat + '-random-case--ponytail--opus--1');
+  fs.mkdirSync(bench);
+  fs.writeFileSync(path.join(bench, run + '.jsonl'), '');
+  const index = path.join(dir, 'board-threads.json');
+  const read = () => JSON.parse(fs.readFileSync(index, 'utf8'));
+  await runWriter({ indexThreads: true, dir, projects });
+  assert.equal(fs.readFileSync(file, 'utf8'), csv);
+  assert.deepEqual(Object.keys(read()).sort(), [chat, run]);
+  assert.deepEqual(read()[run], { batch: '20261212-120001', parent: chat });
+  assert.deepEqual(read()[chat].agents.sort((a, b) => a.id.localeCompare(b.id)), [
+    { id: 'one' }, { id: 'two', description: 'Check the chart', parentAgentId: 'one' },
+  ]);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(index).mode & 0o077, 0);
+  const live = { file, header: HEADER, projects, key: chat + '-1', row: chat + '-1,updated', agentIds: ['one', 'three'] };
+  await runWriter({ ...live, transcript });
+  await runWriter(live);
+  assert.deepEqual(read()[chat].agents.map(a => a.id).sort(), ['one', 'three', 'two']);
+  assert.equal(read()[chat].agents.find(a => a.id === 'two').parentAgentId, 'one');
+  assert.equal(read()[run].parent, chat);
+});

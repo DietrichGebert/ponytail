@@ -73,7 +73,7 @@ describe('board', () => {
     expect(rows.length).toBe(3)
     expect(rows[1]?.[3]).toBe('Fix "cart", totals\nand tax')
     const tasks = tasksFrom(CSV)
-    expect(tasks[0]).toEqual({ started: '2026-10-15 12:00', project: 'shop', name: 'Fix "cart", totals\nand tax', cost: 3.1, turns: 6, agentMinutes: 26, tokens: 1_200_000, reuse: 83, tests: '14 passed', level: 'full', model: '' })
+    expect(tasks[0]).toEqual({ key: 'a-1', started: '2026-10-15 12:00', project: 'shop', name: 'Fix "cart", totals\nand tax', cost: 3.1, turns: 6, agentMinutes: 26, tokens: 1_200_000, reuse: 83, tests: '14 passed', level: 'full', model: '' })
     expect(tasks[1]?.reuse).toBeNull()
     expect(tasksFrom('not,a,ledger\n1,2,3')).toEqual([])
   })
@@ -107,6 +107,35 @@ describe('board', () => {
   })
 
   const dataOf = (html: string) => JSON.parse(/<script type="application\/json" id="board-data">([\s\S]*?)<\/script>/.exec(html)?.[1] ?? 'null')
+
+  test('only verified aliases collapse into a thread and nested usage is never added twice', () => {
+    const chat = '12345678-1000-4000-8000-000000000001', run = 'aaaaaaaa-2000-4000-8000-000000000002'
+    const worker = { id: 'child', parentAgentId: 'root', description: '</script><script>bad()</script>' }
+    const index = {
+      [chat]: { agents: [{ id: 'root' }, worker] },
+      [run]: { batch: '20261212-130000', parent: chat },
+    }
+    const [row] = tasksFrom(CSV)
+    const tasks = [
+      { ...row, key: '12345678-1', turns: 2, tokens: 11 },
+      { ...row, key: chat + '-1', turns: 6, tokens: 44 },
+      { ...row, key: 'aaaaaaaa-2', project: 'case__arm__opus__0', cost: null },
+      { ...row, key: 'unrelated-3', project: 'case__arm__opus__0' },
+    ]
+    const html = boardHtml(tasks, 0, JSON.stringify(index))
+    expect(html).not.toContain('<script>bad()')
+    const rows = dataOf(html).tasks
+    expect(rows.length).toBe(3)
+    const main = rows.find((t: { id: string }) => t.id === chat)
+    expect([main.turns, main.tokens, main.snapshots[0].tokens]).toEqual([6, 44, 11])
+    expect(main.agents).toEqual(index[chat].agents)
+    const benchmark = rows.find((t: { id: string }) => t.id === run)
+    expect([benchmark.batch, benchmark.parent, benchmark.cost]).toEqual(['20261212-130000', chat, null])
+    const collision = { ...index, [chat.slice(0, -1) + '2']: {} }
+    for (const metadata of [JSON.stringify(collision), '{']) {
+      expect(dataOf(boardHtml(tasks, 0, metadata)).tasks.length).toBe(4)
+    }
+  })
 
   test('the board carries every task as data no name can break out of', () => {
     const html = boardHtml(tasksFrom(CSV), Date.UTC(2026, 9, 15, 12, 0))
@@ -474,7 +503,7 @@ async function ledgerTurn(engine: Engine, on: On, opts: { usd: number; tokens?: 
   mock.store(on)
   const basename = (file: string) => file.split(/[\\/]/).pop() ?? ''
   const written: string[] = []
-  const snapshots: { row: string; agentId?: string }[] = []
+  const snapshots: { row: string; agentId?: string; agentIds?: string[] }[] = []
   on('env.get', ($, e) => ({ value: e.name === 'XDG_CONFIG_HOME' ? '/cfg' : undefined }))
   on('session.repo', () => ({ value: { root: '/repo/shop' } }) as never)
   on('session.id', () => ({ value: 's1' }))
@@ -555,6 +584,7 @@ test('overlapping completions save each worker with its own counters', async ($,
   } as never)))
   let tenths = 1, tokens = 22
   expect(ledger.snapshots.length).toBe(3)
+  expect(ledger.snapshots[2].agentIds?.slice().sort()).toEqual(['first', 'second'])
   for (const saved of ledger.snapshots.slice(1)) {
     const worker = workers.find(w => w.agentId === saved.agentId)!
     tenths += worker.durationMs / 6000

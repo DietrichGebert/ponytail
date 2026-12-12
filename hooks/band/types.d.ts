@@ -22,6 +22,7 @@ export type Band = {
   ledgerReadFailed?: boolean
   ledgerKey?: string
   session: string
+  agentIds?: string[]
   transcript: string
   reused: string[]
   created: string[]

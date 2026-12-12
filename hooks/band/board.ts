@@ -18,6 +18,7 @@ export const fmtTokens = (n: number) =>
   n < 1000 ? `${n}` : n < 1e6 ? `${+(n / 1e3).toFixed(1)}k` : `${+(n / 1e6).toFixed(1)}M`
 
 export type Task = {
+  key: string
   started: string
   project: string
   name: string
@@ -83,9 +84,57 @@ export function tasksFrom(text: string): Task[] {
     if (!Number.isFinite(midnight.getTime()) || midnight.toISOString().slice(0, 10) !== date) return []
     if (!at(row, 'key').trim() || ![cost ?? 0, turns, agentMinutes, tokens, reuse ?? 0].every(n => Number.isFinite(n) && n >= 0)) return []
     if (!Number.isSafeInteger(turns) || !Number.isSafeInteger(tokens) || (reuse !== null && reuse > 100)) return []
-    return [{ started, project: at(row, 'project'), name: at(row, 'name'), cost, turns, agentMinutes, tokens, reuse,
+    return [{ key: at(row, 'key'), started, project: at(row, 'project'), name: at(row, 'name'), cost, turns, agentMinutes, tokens, reuse,
       tests: at(row, 'tests'), level: at(row, 'level'), model: at(row, 'model') }]
   })
+}
+
+type Worker = { id: string, agentType?: string, description?: string, model?: string, parentAgentId?: string }
+type Activity = { agents?: Worker[], batch?: string, parent?: string }
+type Thread = Task & Activity & { id?: string, snapshots?: Task[] }
+
+// Only a unique transcript can expand an old eight-character ID. Never join chats by title or time.
+function threads(tasks: Task[], metadata: string): Thread[] {
+  let index: Record<string, Activity> = {}
+  try { if (metadata) index = JSON.parse(metadata) || {} } catch { /* The CSVs still work without the index. */ }
+  const short = new Map<string, string>()
+  const session = (key: string) => key.replace(/-\d+$/, '')
+  const uuid = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i
+  for (const id of new Set([...Object.keys(index), ...tasks.map(t => session(t.key))])) {
+    if (!uuid.test(id)) continue
+    const prefix = id.slice(0, 8)
+    short.set(prefix, short.has(prefix) ? '' : id)
+  }
+  const groups = new Map<string, Task[]>()
+  const result: Thread[] = []
+  for (const task of tasks) {
+    const key = session(task.key)
+    const id = key.length === 8 ? short.get(key) : key
+    if (!id || (!uuid.test(key) && !Object.hasOwn(index, id))) {
+      result.push(task)
+      continue
+    }
+    const group = groups.get(id)
+    if (group) group.push(task)
+    else groups.set(id, [task])
+  }
+  for (const [id, group] of groups) {
+    // Project moves can leave overlapping snapshots. Keep a single set of counters.
+    const [main, ...others] = group.sort((a, b) => b.turns - a.turns || b.tokens - a.tokens)
+    const { batch, parent, agents } = index[id] ?? {}
+    const thread: Thread = { ...main, id }
+    if (typeof batch === 'string' && /^\d{8}-\d{6}$/.test(batch)) {
+      thread.batch = batch
+      if (typeof parent === 'string') thread.parent = parent
+    }
+    if (Array.isArray(agents)) {
+      const workers = agents.filter(a => a && typeof a.id === 'string' && (!a.model || typeof a.model === 'string'))
+      if (workers.length) thread.agents = workers
+    }
+    if (others.length) thread.snapshots = others
+    result.push(thread)
+  }
+  return result
 }
 
 // Also embedded in the standalone board, so this function only uses its arguments.
@@ -123,6 +172,7 @@ const CSS = `:root{color-scheme:dark;--bg:#060606;--panel:#0c0c0c;--card:linear-
 .brand{display:flex;align-items:center;gap:10px;font:600 15px/1 ${MONO_CSS};padding:0 10px 24px}
 .logo{width:28px;height:32px;flex:none}.logo svg{width:100%;height:100%;display:block}
 .side-label{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--faint);padding:6px 10px}
+#projects{min-height:0;overflow-y:auto}
 .nav-item{display:flex;align-items:center;gap:10px;width:100%;border:0;background:transparent;color:var(--muted);font:inherit;padding:8px 10px;border-radius:10px;cursor:pointer;text-align:left}
 .nav-item .name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .nav-item:hover,.nav-item.on{background:var(--track);color:var(--text)}
@@ -134,7 +184,7 @@ main{padding:26px 32px 56px;min-width:0;max-width:1400px;width:100%;margin:0 aut
 .top{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;margin-bottom:22px;flex-wrap:wrap}
 .crumb{color:var(--faint);font-size:13px}.crumb b{color:var(--muted);font-weight:500}
 h1{margin:2px 0 0;font-size:26px;font-weight:650;letter-spacing:-.02em}.top p{margin:2px 0 0;color:var(--muted)}
-.actions{display:flex;gap:10px;align-items:center}
+.actions{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
 .seg{display:inline-flex;background:var(--track);border:1px solid var(--line);border-radius:12px;padding:3px;flex:none}
 .seg button{border:0;background:transparent;color:var(--muted);font:inherit;font-size:13px;padding:6px 12px;border-radius:9px;cursor:pointer}
 .seg button.on{background:var(--segOn);color:var(--text);box-shadow:inset 0 1px 0 rgba(255,255,255,.06),0 0 0 1px var(--line2)}
@@ -160,16 +210,29 @@ h1{margin:2px 0 0;font-size:26px;font-weight:650;letter-spacing:-.02em}.top p{ma
 .hover-line{stroke:var(--text);stroke-opacity:.5}
 .tip{position:absolute;pointer-events:none;background:var(--tip);color:var(--tipText);border:1px solid var(--line2);border-radius:12px;padding:7px 11px;font-size:12px;transform:translate(-50%,calc(-100% - 12px));white-space:nowrap;box-shadow:0 10px 30px rgba(0,0,0,.35)}
 .tip-date{opacity:.65}.tip-value{font:600 13px ${MONO_CSS}}
-.legend{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.legend{max-height:124px;overflow:auto;display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
 .chip{display:inline-flex;align-items:center;gap:8px;padding:6px 10px;border-radius:10px;background:var(--track);border:1px solid var(--line);color:var(--text);font:inherit;font-size:13px;cursor:pointer}
 .chip .x{color:var(--faint)}.chip[aria-pressed=false]{opacity:.45}
-.grid2{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:14px;align-items:start}
-.list{padding:20px 0 6px}
+.grid2{display:grid;grid-template-columns:minmax(0,1.8fr) minmax(340px,1fr);gap:14px;align-items:start}
+.list{padding:20px 0 6px;margin-bottom:14px;overflow:hidden}
 .list-head{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:0 22px 14px}
 h3{margin:0;font-size:15px;font-weight:600}h3 .n{color:var(--faint);font-weight:400;margin-left:4px}
 .search{display:flex;align-items:center;gap:8px;background:var(--track);border:1px solid var(--line);border-radius:10px;padding:6px 10px;width:220px;color:var(--faint)}
 .search input{border:0;outline:0;background:transparent;color:var(--text);font:inherit;font-size:13px;width:100%}
-.table-wrap{overflow-x:auto}
+.table-wrap{overflow:auto;max-height:55vh}
+thead th{position:sticky;top:0;background:var(--panel);z-index:1}
+button.task{background:none;color:inherit;font:inherit;cursor:pointer;border:none;padding:0;text-align:left;display:block;width:100%}
+button.task::before{content:"▸";display:inline-block;width:16px;color:var(--ok)}
+button.task[aria-expanded=true]::before{content:"▾"}
+button.task:hover{color:var(--ok)}
+.detail td{white-space:normal;background:var(--panel);padding:10px 24px 12px 38px;overflow-wrap:anywhere}
+.detail ul{margin:4px 0;padding-left:17px;border-left:1px solid var(--line2);list-style:none}
+.detail li{padding:4px 0}
+.detail .sub,.name .sub{color:var(--muted)}
+.detail summary{cursor:pointer;padding:6px 0}
+.detail .stats{font:12px ${MONO_CSS};color:var(--muted);margin-left:10px}
+.detail .run{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px}
+#view{margin-bottom:14px}
 table{width:100%;border-collapse:collapse;font-size:13px}
 th{text-align:left;font-weight:400;color:var(--faint);font-size:12px;padding:0 10px 10px;white-space:nowrap}
 th:first-child,td:first-child{padding-left:22px}th:last-child,td:last-child{padding-right:22px}
@@ -190,19 +253,35 @@ dialog{border:1px solid var(--line);border-radius:18px;padding:0;background:var(
 dialog::backdrop{background:rgba(0,0,0,.55)}
 .dlg-head{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:14px 18px;border-bottom:1px solid var(--line)}
 .dlg-actions{display:flex;gap:8px}.dlg-body{padding:18px}.dlg-body svg{width:100%;height:auto;display:block;border-radius:12px}
-@media (max-width:1360px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:1260px){.kpis{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media (max-width:1100px){.grid2{grid-template-columns:minmax(0,1fr)}}
 @media (max-width:860px){.app{grid-template-columns:minmax(0,1fr)}.side{position:static;height:auto;flex-direction:row;flex-wrap:wrap;align-items:center;border-right:0;border-bottom:1px solid var(--line)}
-.side-label,.foot-text,.foot-sep{display:none}.side-foot{margin:0 0 0 auto;padding:0;border:0}.brand{padding:2px 10px}#projects{display:flex;gap:4px;flex-wrap:wrap}.nav-item{width:auto}
+.side-label,.foot-text,.foot-sep{display:none}.side-foot{margin:0 0 0 auto;padding:0;border:0}.brand{padding:2px 10px}#projects{order:3;display:flex;gap:4px;overflow:auto;width:100%}.nav-item{width:auto;flex:none;max-width:80vw}
 main{padding:16px}.search{width:160px}.big{font-size:32px}}
-@media (max-width:520px){.kpis{grid-template-columns:minmax(0,1fr)}.top .actions{width:100%;justify-content:space-between}.list-head{flex-wrap:wrap}.search{width:100%}}`
+@media (max-width:700px){
+.table-wrap table,.table-wrap tbody{display:block}thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+tbody tr:not([hidden]){border-top:1px solid var(--line);display:flex;flex-wrap:wrap;align-items:center;padding:12px 16px;gap:8px 14px}
+tbody tr td,tbody tr td:first-child,tbody tr td:last-child{padding:0;border:0;font-size:12px}
+td.name{flex:0 0 100%;max-width:100%}.task{font-size:14px;white-space:normal;overflow-wrap:anywhere}
+td.num::before{display:block;content:attr(data-label);color:var(--muted);font:11px/1.6 Inter,sans-serif;text-align:left}
+.detail td{min-width:0;width:100%}td.r{text-align:left}.detail .stats{margin-left:0;display:block}
+}
+@media (max-width:520px){.kpis{gap:8px}.kpi{padding:12px 12px 0}.kpi-value{font-size:20px;white-space:normal}.delta{font-size:10px;vertical-align:3px;margin-left:4px}.kpi-note{font-size:11px}.spark{height:30px}
+.top .actions{width:100%;justify-content:space-between}.list-head{flex-wrap:wrap}.search{width:100%}.seg button{padding:6px 9px}}`
 
 // The page draws itself from the JSON block: project picker, period, charts and table need no reload.
 // Names only ever reach the page as text (textContent), never as HTML.
 const APP = `(function () {
   var D = JSON.parse(document.getElementById('board-data').textContent)
-  var tasks = D.tasks, now = D.now, DAY = 86400000, NS = 'http://www.w3.org/2000/svg'
-  var state = { project: '', metric: 'time', q: '', period: 30, hidden: {} }
+  var chats = D.tasks.filter(function (t) { return !t.batch })
+  var runs = D.tasks.filter(function (t) { return t.batch })
+  var owners = new Map(chats.filter(function (t) { return t.id }).map(function (t) { return [t.id, t] }))
+  runs.forEach(function (t) {
+    var owner = owners.get(t.parent)
+    t.workspace = t.project; t.project = owner ? owner.project : 'Benchmark runs'
+  })
+  var tasks = chats, names = [], now = D.now, DAY = 86400000, NS = 'http://www.w3.org/2000/svg'
+  var state = { view: 'threads', project: '', metric: 'time', q: '', period: 7, hidden: Object.create(null) }
   var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
   var PALETTE = ${JSON.stringify(PALETTE)}
   // Each KPI its own colour pair, apart from the project colours: the line runs from one to the other.
@@ -222,7 +301,7 @@ const APP = `(function () {
   function plural(n, word) { return n + ' ' + word + (n === 1 ? '' : 's') }
   function add(a, b) { return a + b }
   var METRICS = {
-    sessions: { label: 'Sessions', pick: function () { return 1 }, fmt: String },
+    sessions: { label: 'Threads', pick: function () { return 1 }, fmt: String },
     time: { label: 'Agent time', pick: function (t) { return t.agentMinutes * 60000 }, fmt: time },
     cost: { label: 'Known cost', pick: function (t) { return t.cost ?? 0 }, fmt: money },
     tokens: { label: 'Tokens', pick: function (t) { return t.tokens }, fmt: tok }
@@ -232,18 +311,21 @@ const APP = `(function () {
   function metricTotal(list, metric) {
     return metric === METRICS.cost ? costSummary(list).total : total(list, metric.pick)
   }
-  function latest(name) { return tasks.filter(function (t) { return t.project === name }).reduce(function (m, t) { return t.started > m ? t.started : m }, '') }
-  var names = Array.from(new Set(tasks.map(function (t) { return t.project }))).sort(function (a, b) { return latest(b).localeCompare(latest(a)) })
   function colorOf(name) { return PALETTE[names.indexOf(name) % PALETTE.length] }
   function scope() { return state.project ? tasks.filter(function (t) { return t.project === state.project }) : tasks }
   function first(list) { return list.reduce(function (m, t) { return !m || t.started < m ? t.started : m }, '') }
   // Days the chosen period covers; "All" reaches back to the first session on screen.
   function span() {
     if (state.period) return state.period
-    var f = first(scope())
-    return f ? Math.max(7, Math.round((now - new Date(f.slice(0, 10) + 'T00:00').getTime()) / DAY) + 1) : 30
+    var f = first(tasks)
+    return f ? Math.max(7, Math.round((Date.parse(dayKey(now)) - Date.parse(f.slice(0, 10))) / DAY) + 1) : 30
   }
-  function days(n) { var out = []; for (var i = n - 1; i >= 0; i--) out.push(dayKey(now - i * DAY)); return out }
+  function days(n) {
+    var date = new Date(now), out = []
+    date.setHours(12, 0, 0, 0)
+    for (var i = 0; i < n; i++) { out.push(dayKey(date)); date.setDate(date.getDate() - 1) }
+    return out.reverse()
+  }
   function inDays(list, keys) { return list.filter(function (t) { return keys.indexOf(t.started.slice(0, 10)) >= 0 }) }
   function perDay(list, keys, pick) { return keys.map(function (k) { return total(list.filter(function (t) { return t.started.slice(0, 10) === k }), pick) }) }
   function avg(values, r) { return values.map(function (_, i) { var a = values.slice(Math.max(0, i - r), i + r + 1); return a.reduce(add, 0) / a.length }) }
@@ -271,20 +353,36 @@ const APP = `(function () {
 
   function sidebar() {
     var nav = byId('projects'); nav.textContent = ''
-    ;[['', 'All projects', tasks.length]].concat(names.map(function (n) { return [n, n, tasks.filter(function (t) { return t.project === n }).length] })).forEach(function (p) {
+    var active = inDays(tasks, days(span())).sort(function (a, b) { return b.started.localeCompare(a.started) })
+    var counts = new Map()
+    active.forEach(function (t) { counts.set(t.project, (counts.get(t.project) || 0) + 1) })
+    if (state.project && !counts.has(state.project)) counts.set(state.project, 0)
+    names = Array.from(counts.keys())
+    ;[['', 'All projects', active.length]].concat(names.map(function (n) { return [n, n, counts.get(n)] })).forEach(function (p) {
       var b = h('button', 'nav-item' + (state.project === p[0] ? ' on' : '')); b.type = 'button'; b.title = p[1]
       if (p[0]) { var d = h('span', 'dot'); d.style.setProperty('--c', colorOf(p[0])); b.append(d) }
       b.append(h('span', 'name', p[1]), h('span', 'n', String(p[2])))
-      b.addEventListener('click', function () { state.project = p[0]; state.hidden = {}; render() })
+      b.addEventListener('click', function () { state.project = p[0]; state.hidden = Object.create(null); render() })
       nav.append(b)
     })
   }
 
   function header() {
-    var list = scope(), name = state.project || 'All projects', f = first(list)
-    byId('crumb').textContent = name
-    byId('title').textContent = name
-    byId('subtitle').textContent = plural(list.length, 'session') + (f ? ' since ' + shortDate(f.slice(0, 10)) + ', ' + f.slice(0, 4) : '')
+    var list = inDays(scope(), days(span())), n = list.filter(function (t) { return t.batch }).length
+    var workers = list.reduce(function (a, t) { return a + (t.agents || []).length }, 0)
+    var label = state.view === 'benchmarks' ? 'Benchmarks' : state.view === 'all' ? 'All activity' : 'Threads'
+    byId('crumb').textContent = state.project || 'All projects'
+    byId('title').textContent = label
+    byId('subtitle').textContent = [state.view !== 'benchmarks' && plural(list.length - n, 'thread'),
+      workers && plural(workers, 'subagent'), state.view !== 'threads' && plural(n, 'benchmark run')].filter(Boolean).join(' · ')
+    METRICS.sessions.label = state.view === 'benchmarks' ? 'Runs' : state.view === 'all' ? 'Sessions' : 'Threads'
+    byId('list-title').textContent = state.view === 'benchmarks' ? 'Benchmark series' : label
+    byId('item').textContent = state.view === 'benchmarks' ? 'Series' : state.view === 'all' ? 'Thread or series' : 'Thread'
+    byId('view').style.display = runs.length ? '' : 'none'
+    document.querySelectorAll('[data-view]').forEach(function (b) {
+      var on = b.dataset.view === state.view
+      b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on))
+    })
   }
 
   function sparkline(values, i, k) {
@@ -320,7 +418,7 @@ const APP = `(function () {
     var W = Math.max(320, Math.round(box.getBoundingClientRect().width) || 900), H = 340, top = 66, base = 282
     box.setAttribute('viewBox', '0 0 ' + W + ' ' + H); box.textContent = ''; box.onmousemove = box.onmouseleave = null
     var defs = svg('defs', {}, box); blur(defs, 'sglow', 10)
-    var shown = names.filter(function (p) { return (!state.project || p === state.project) && list.some(function (t) { return t.project === p }) })
+    var shown = state.project ? [state.project] : names
     var projects = shown.filter(function (p) { return !state.hidden[p] })
     var cur = inDays(list, keys).filter(function (t) { return !state.hidden[t.project] })
     byId('chart-sub').textContent = M.label + (state.period ? ', last ' + n + ' days' : ', all time')
@@ -336,7 +434,7 @@ const APP = `(function () {
     var totals = keys.map(function (_, i) { return layers.reduce(function (a, r) { return a + r[i] }, 0) })
     var max = Math.max.apply(null, totals.concat([0]))
     if (max <= 0) {
-      var message = 'No sessions in this period'
+      var message = 'No activity in this period'
       if (cur.length) message = selectedTotal === null ? 'No known prices in this period' : M.label + ' totals ' + M.fmt(selectedTotal)
       svg('text', { x: W / 2, y: (top + base) / 2, 'text-anchor': 'middle', 'class': 'empty-chart' }, box).textContent = message
       return
@@ -388,23 +486,131 @@ const APP = `(function () {
     var p = h('span', 'pill ' + kind); p.append(h('i'), document.createTextNode(text || 'not run')); return p
   }
 
+  function series(list) {
+    var groups = new Map()
+    list.forEach(function (t) {
+      var key = t.batch + '/' + (t.parent || '')
+      if (!groups.has(key)) groups.set(key, [])
+      groups.get(key).push(t)
+    })
+    return Array.from(groups.values()).map(function (items) {
+      var run = items[0], stamp = run.batch
+      return { name: 'Benchmark · ' + stamp.slice(0,4) + '-' + stamp.slice(4,6) + '-' + stamp.slice(6,8) + ' ' + stamp.slice(9,11) + ':' + stamp.slice(11,13) + ':' + stamp.slice(13),
+        started: first(items), project: run.project, parent: run.parent, runs: items,
+        agentMinutes: total(items, function (t) { return t.agentMinutes }), cost: costSummary(items).total,
+        tokens: total(items, METRICS.tokens.pick), turns: total(items, function (t) { return t.turns }) }
+    })
+  }
+
+  function workers(box, agents) {
+    if (!agents || !agents.length) return
+    var list = h('ul'), nodes = new Map()
+    agents.forEach(function (a) {
+      var item = h('li', '', a.description || a.agentType || 'Subagent ' + a.id)
+      item.append(h('span', 'stats', [a.description && a.agentType, a.model && modelName(a.model)].filter(Boolean).join(' · ')))
+      nodes.set(a.id, item)
+    })
+    agents.forEach(function (a) {
+      var item = nodes.get(a.id), parent = nodes.get(a.parentAgentId)
+      if (!parent || item.contains(parent)) list.append(item)
+      else {
+        var children = parent.querySelector('ul')
+        if (!children) { children = h('ul'); parent.append(children) }
+        children.append(item)
+      }
+    })
+    box.append(list)
+  }
+
+  function stats(t) {
+    return h('span', 'stats', time(t.agentMinutes * 60000) + ' · ' + money(t.cost) + ' · ' + tok(t.tokens) + ' tokens · ' + plural(t.turns, 'turn'))
+  }
+  function snapshots(box, t) {
+    if (!t.snapshots) return
+    box.append(h('div', 'sub', 'Only the snapshot with the most turns is counted. Other saved snapshots'))
+    t.snapshots.forEach(function (s) { var line = h('div', 'run', s.project); line.append(stats(s)); box.append(line) })
+  }
+  function showRuns(box, batch) {
+    var list = h('ul')
+    batch.runs.forEach(function (r) {
+      var item = h('li'), line = h('div', 'run', r.workspace)
+      line.append(stats(r)); item.append(line)
+      if (r.name) item.append(h('div', 'sub', r.name))
+      workers(item, r.agents); snapshots(item, r)
+      list.append(item)
+    })
+    box.append(list)
+  }
+
+  function details(tr, t) {
+    var row = h('tr', 'detail'), box = h('td')
+    box.colSpan = 6; row.append(box); tr.after(row)
+    if (t.runs) showRuns(box, t)
+    else {
+      if (t.agents) box.append(h('div', 'sub', 'Subagents · usage included in the thread'))
+      workers(box, t.agents)
+      ;(t.series || []).forEach(function (batch) {
+        var group = h('details'), label = h('summary', '', batch.name + ' · ' + plural(batch.runs.length, 'run'))
+        label.append(stats(batch)); group.append(label)
+        group.addEventListener('toggle', function () { if (group.open && !group.querySelector('ul')) showRuns(group, batch) })
+        box.append(group)
+      })
+      if (t.series) box.append(h('div', 'sub', 'Benchmark usage is counted separately in Benchmarks and All activity.'))
+    }
+    snapshots(box, t)
+    return row
+  }
+
   function table() {
     var body = byId('rows'), q = state.q.trim().toLowerCase(); body.textContent = ''
-    var list = inDays(scope(), days(span())).filter(function (t) { return !q || (t.name + ' ' + t.project + ' ' + modelName(t.model)).toLowerCase().indexOf(q) >= 0 })
-      .sort(function (a, b) { return b.started.localeCompare(a.started) })
+    var keys = days(span()), active = inDays(scope(), keys)
+    var list = active.filter(function (t) { return !t.batch }).map(function (t) { return Object.assign({}, t) })
+    var parents = new Map(list.filter(function (t) { return t.id }).map(function (t) { return [t.id, t] }))
+    var visibleRuns = state.view === 'threads' ? inDays(runs, keys) : active.filter(function (t) { return t.batch })
+    series(visibleRuns).forEach(function (batch) {
+      var parent = parents.get(batch.parent)
+      if (parent) (parent.series || (parent.series = [])).push(batch)
+      else if (state.view !== 'threads') list.push(batch)
+    })
+    function matches(t) {
+      return [t.name, t.project, t.workspace, owners.get(t.parent)?.name, modelName(t.model || ''), t.description, t.agentType].join(' ').toLowerCase().includes(q)
+        || ['agents', 'runs', 'series', 'snapshots'].some(function (key) { return t[key] && t[key].some(matches) })
+    }
+    if (q) list = list.filter(matches)
+    list.sort(function (a, b) { return b.started.localeCompare(a.started) })
+    body.closest('.table-wrap').scrollTop = 0
     byId('count').textContent = String(list.length)
     if (!list.length) {
-      var tr = h('tr'), td = h('td', 'empty', q ? 'No session matches.' : tasks.length ? 'No sessions in this period.' : 'No sessions yet. The band records a session after its first turn.')
+      var tr = h('tr'), td = h('td', 'empty', q ? 'No matching activity.' : !D.tasks.length ? 'No sessions yet. The band records a session after its first turn.' : 'No activity in this period.')
       td.colSpan = 6; tr.append(td); body.append(tr); return
     }
     var max = Math.max.apply(null, list.map(function (t) { return t.agentMinutes })) || 1
     list.forEach(function (t) {
-      var tr = h('tr'), name = h('td', 'name'), task = h('div', 'task', t.name || 'Untitled session'), bar = h('div', 'bar'), tests = h('td')
+      var tr = h('tr'), name = h('td', 'name'), bar = h('div', 'bar'), tests = h('td')
+      var parts = [!state.project && !t.runs && t.project, !t.runs && shortDate(t.started.slice(0, 10)) + ', ' + t.started.slice(11), t.model && modelName(t.model)]
+      if (t.agents) parts.push(plural(t.agents.length, 'subagent'))
+      if (t.runs) {
+        var owner = owners.get(t.parent)
+        parts.push(plural(t.runs.length, 'run'), owner ? 'Thread: ' + (owner.name || 'Untitled') : 'No linked thread')
+      }
+      if (t.series) parts.push(t.series.length + ' benchmark series')
+      if (t.snapshots) parts.push(plural(t.snapshots.length, 'other snapshot'))
+      var expand = t.agents || t.runs || t.series || t.snapshots
+      var task = h(expand ? 'button' : 'div', 'task', t.name || 'Untitled thread')
+      if (expand) {
+        var detail
+        task.type = 'button'; task.setAttribute('aria-expanded', 'false')
+        task.addEventListener('click', function () {
+          if (detail) detail.hidden = !detail.hidden
+          else detail = details(tr, t)
+          task.setAttribute('aria-expanded', String(!detail.hidden))
+        })
+      }
       task.title = t.name; bar.style.setProperty('--c', colorOf(t.project)); bar.style.width = Math.max(4, t.agentMinutes / max * 100) + '%'
-      name.append(task, h('div', 'sub', (state.project ? '' : t.project + ' · ') + shortDate(t.started.slice(0, 10)) + ', ' + t.started.slice(11) + (t.model ? ' · ' + modelName(t.model) : '')), bar)
-      // An imported session has no test record: a dash, not "not run".
-      tests.append(t.tests || t.level !== 'import' ? pill(t.tests) : h('span', 'sub', '–'))
+      name.append(task, h('div', 'sub', parts.filter(Boolean).join(' · ')), bar)
+      tests.append(t.runs || !t.tests && t.level === 'import' ? h('span', 'sub', '–') : pill(t.tests))
       tr.append(name, h('td', 'r num', time(t.agentMinutes * 60000)), h('td', 'r num', money(t.cost)), h('td', 'r num', tok(t.tokens)), h('td', 'r num', String(t.turns)), tests)
+      for (var i = 1; i < 5; i++) tr.cells[i].dataset.label = byId('item').parentNode.cells[i].textContent
       body.append(tr)
     })
   }
@@ -427,7 +633,7 @@ const APP = `(function () {
   // The last 12 weeks as a honeycomb: a column per week, a row per weekday, the colour is the day's agent time.
   function heat() {
     var s = byId('heat'), list = scope(), keys = days(84), vals = perDay(list, keys, METRICS.time.pick), max = Math.max.apply(null, vals.concat([0]))
-    var r = 17, w = Math.sqrt(3) * r, left = 44, top = r + 2, firstDow = new Date(now - 83 * DAY).getDay(), cols = Math.ceil((84 + firstDow) / 7); s.textContent = ''
+    var r = 17, w = Math.sqrt(3) * r, left = 44, top = r + 2, firstDow = new Date(keys[0] + 'T12:00').getDay(), cols = Math.ceil((84 + firstDow) / 7); s.textContent = ''
     blur(svg('defs', {}, s), 'hglow', 6)
     var cells = keys.map(function (k, i) {
       var pos = i + firstDow, row = pos % 7
@@ -457,11 +663,11 @@ const APP = `(function () {
     var cur = inDays(list, days(span())), byDay = {}, best = null
     cur.forEach(function (t) { var k = t.started.slice(0, 10); byDay[k] = (byDay[k] || 0) + t.agentMinutes; if (!best || t.agentMinutes > best.agentMinutes) best = t })
     var busiest = Object.keys(byDay).sort(function (a, b) { return byDay[b] - byDay[a] })[0], facts = byId('facts'); facts.textContent = ''
-    var averageCost = costSummary(cur).average
+    var averageCost = costSummary(cur).average, unit = state.view === 'threads' ? 'thread' : state.view === 'benchmarks' ? 'run' : 'session'
     ;[['Busiest day', busiest ? shortDate(busiest) + ' · ' + time(byDay[busiest] * 60000) : '–'],
-      ['Longest session', best ? time(best.agentMinutes * 60000) : '–'],
-      ['Average per session', cur.length ? time(total(cur, METRICS.time.pick) / cur.length) : '–'],
-      ['Average per priced session', averageCost === null ? '–' : money(averageCost)]].forEach(function (f) {
+      ['Longest ' + unit, best ? time(best.agentMinutes * 60000) : '–'],
+      ['Average per ' + unit, cur.length ? time(total(cur, METRICS.time.pick) / cur.length) : '–'],
+      ['Average per priced ' + unit, averageCost === null ? '–' : money(averageCost)]].forEach(function (f) {
       var r = h('div', 'fact'); r.append(h('span', '', f[0]), h('span', 'num', f[1])); facts.append(r)
     })
   }
@@ -475,6 +681,7 @@ const APP = `(function () {
     byId('c-cost').textContent = money(metricTotal(cur, METRICS.cost))
     byId('c-tokens').textContent = tok(total(cur, METRICS.tokens.pick))
     byId('c-sessions').textContent = String(cur.length)
+    byId('c-sessions').previousElementSibling.textContent = METRICS.sessions.label
     var g = byId('c-stream'), W = 1200, base = 600, topY = 380; g.textContent = ''
     var layers = projects.map(function (p) { return perDay(cur.filter(function (t) { return t.project === p }), keys, METRICS.time.pick) })
     var totals = keys.map(function (_, i) { return layers.reduce(function (a, r) { return a + r[i] }, 0) }), max = Math.max.apply(null, totals.concat([0]))
@@ -504,6 +711,14 @@ const APP = `(function () {
     img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(cardText())
   }
 
+  document.querySelectorAll('[data-view]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      state.view = b.dataset.view
+      tasks = state.view === 'threads' ? chats : state.view === 'benchmarks' ? runs : D.tasks
+      state.project = ''; state.hidden = Object.create(null); state.q = byId('q').value = ''
+      render()
+    })
+  })
   byId('q').addEventListener('input', function (e) { state.q = e.target.value; table() })
   document.querySelectorAll('[data-metric]').forEach(function (b) {
     b.addEventListener('click', function () { state.metric = b.getAttribute('data-metric'); document.querySelectorAll('[data-metric]').forEach(function (x) { x.classList.toggle('on', x === b) }); chart() })
@@ -564,7 +779,7 @@ const FAVICON = `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www
 
 const SEARCH_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>'
 
-export function boardHtml(tasks: Task[], now: number): string {
+export function boardHtml(tasks: Task[], now: number, metadata = ''): string {
   const seg = (attr: string, items: [string, string][], on: string) =>
     items.map(([value, label]) => `<button type="button" data-${attr}="${value}"${value === on ? ' class="on"' : ''}>${label}</button>`).join('')
   return `<!doctype html><html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ponytail board</title><link rel="icon" href="${FAVICON}"><style>${CSS}</style></head>
@@ -573,14 +788,15 @@ export function boardHtml(tasks: Task[], now: number): string {
 <aside class="side"><div class="brand"><span class="logo"><svg viewBox="${LOGO_VIEWBOX}" aria-hidden="true"><use href="#pt-logo"/></svg></span>ponytail</div><div class="side-label">Projects</div><nav id="projects"></nav><div class="side-foot"><div class="foot-text">Local board<br>${esc(day(now))}</div><span class="foot-sep"></span>${THEME_BUTTON}</div></aside>
 <main>
 <div class="top"><div><div class="crumb">Board / <b id="crumb"></b></div><h1 id="title"></h1><p id="subtitle"></p></div>
-<div class="actions"><div class="seg" role="group" aria-label="Period">${seg('period', [['7', '7d'], ['30', '30d'], ['90', '90d'], ['0', 'All']], '30')}</div><button type="button" class="btn" id="share">Share card</button></div></div>
+<div class="actions"><div class="seg" role="group" aria-label="Period">${seg('period', [['7', '7d'], ['30', '30d'], ['90', '90d'], ['0', 'All']], '7')}</div><button type="button" class="btn" id="share">Share card</button></div></div>
+<div class="seg" id="view" role="group" aria-label="Activity type">${seg('view', [['threads', 'Threads'], ['benchmarks', 'Benchmarks'], ['all', 'All activity']], 'threads')}</div>
 <section class="kpis" id="kpis"></section>
+<section class="card list"><div class="list-head"><h3><span id="list-title">Threads</span><span class="n" id="count"></span></h3><label class="search">${SEARCH_ICON}<input id="q" type="search" placeholder="Search activity" aria-label="Search activity"></label></div>
+<div class="table-wrap"><table><thead><tr><th id="item">Thread</th><th class="r">Agent time</th><th class="r">Cost</th><th class="r">Tokens</th><th class="r">Turns</th><th>Tests</th></tr></thead><tbody id="rows"></tbody></table></div></section>
+<div class="grid2">
 <section class="card chart-card"><div class="chart-head"><div><div class="label" id="chart-sub"></div><div class="big num" id="chart-total"></div></div>
 <div class="seg" role="group" aria-label="Metric">${seg('metric', [['time', 'Agent time'], ['cost', 'Cost'], ['tokens', 'Tokens']], 'time')}</div></div>
 <div class="chart-wrap"><svg id="stream" role="img" aria-label="Per project and day"></svg><div class="tip" id="tip" hidden></div></div><div class="legend" id="legend"></div></section>
-<div class="grid2">
-<section class="card list"><div class="list-head"><h3>Sessions<span class="n" id="count"></span></h3><label class="search">${SEARCH_ICON}<input id="q" type="search" placeholder="Search sessions" aria-label="Search sessions"></label></div>
-<div class="table-wrap"><table><thead><tr><th>Session</th><th class="r">Agent time</th><th class="r">Cost</th><th class="r">Tokens</th><th class="r">Turns</th><th>Tests</th></tr></thead><tbody id="rows"></tbody></table></div></section>
 <section class="card heat"><h3>Activity</h3><div class="sub">Agent time per day, last 12 weeks</div><svg id="heat" role="img" aria-label="Agent time per day, last 12 weeks"></svg>
 <div class="heroes"><div><div class="hero-label"><i style="color:#5fe08a">✦</i>Active days</div><div class="hero-value num" id="h-active"></div><div class="hero-sub" id="h-active-sub"></div></div>
 <div><div class="hero-label"><i style="color:#ffd166">◆</i>Streak</div><div class="hero-value num" id="h-streak"></div><div class="hero-sub" id="h-streak-sub"></div></div></div><div id="facts"></div></section>
@@ -588,6 +804,6 @@ export function boardHtml(tasks: Task[], now: number): string {
 <footer>Measured by ponytail's band in Claude Code. Cost is the API-priced cost Claude Code reports (/cost), not a bill. Nothing here is estimated.</footer>
 </main></div>
 <dialog id="share-dialog"><div class="dlg-head"><b>Share card</b><div class="dlg-actions"><button type="button" class="btn" id="save-png">Save PNG</button><button type="button" class="btn" id="save-svg">Save SVG</button><button type="button" class="btn" id="share-close">Close</button></div></div><div class="dlg-body">${CARD}</div></dialog>
-<script type="application/json" id="board-data">${json({ now, tasks })}</script>
+<script type="application/json" id="board-data">${json({ now, tasks: threads(tasks, metadata) })}</script>
 <script>${APP}</script></body></html>`
 }

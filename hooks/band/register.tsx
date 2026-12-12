@@ -63,6 +63,7 @@ const EMPTY: Band = {
 }
 // The counters of one task: what a new session or /clear starts over.
 const TASK = {
+  agentIds: [],
   ledgerReadFailed: false,
   restoredRow: undefined,
   ledgerKey: undefined,
@@ -185,7 +186,11 @@ async function record($: EngineInterface, b: Band, options: Options, send: (post
     // The engine's fs has no exclusive create. The shared Node writer takes the same
     // lock as the other band adapters and replaces the ledger atomically.
     const transcript = agentId && b.ledgerKey ? await sessionTranscript($, b.session, b.transcript) : b.transcript
-    const stdin = JSON.stringify({ file, header: CSV_HEADER, key: row.key, legacyKey: legacyTaskKey(row.key), restoredKey: current.ledgerKey ?? null, row: csvRow(row, agentId ? b.restoredRow : undefined), transcript, turnDurationMs, agentId })
+    const stdin = JSON.stringify({
+      file, header: CSV_HEADER, key: row.key, legacyKey: legacyTaskKey(row.key), restoredKey: current.ledgerKey ?? null,
+      row: csvRow(row, agentId ? b.restoredRow : undefined), transcript, turnDurationMs, agentId,
+      agentIds: b.agentIds, projects: `${await claudeDir($)}/projects`,
+    })
     const written = await $.process.run(['node', ledgerWriter], { stdin })
     if (written.exitCode !== 0) throw new Error(written.stderr || 'ledger writer failed')
     if (current.ledgerKey !== row.key || (transcript && !current.transcript)) {
@@ -225,13 +230,18 @@ async function writeBoard($: EngineInterface, dir: string) {
   })
   const texts = await Promise.all(entries.filter(f => f.kind === 'file' && f.name.endsWith('.csv')).map(f => $.fs.read(`${dir}/${f.name}`)))
   const file = `${dir}/board.html`
-  await $.fs.write(file, boardHtml(texts.flatMap(tasksFrom), await $.clock.now()))
+  const metadata = await $.fs.read(`${dir}/board-threads.json`).catch(() => '')
+  await $.fs.write(file, boardHtml(texts.flatMap(tasksFrom), await $.clock.now(), metadata))
   return file
 }
 
 // Builds the board fresh and opens it in the browser.
 async function openBoard($: EngineInterface) {
-  const file = await writeBoard($, await ledgerDir($))
+  const dir = await ledgerDir($)
+  const stdin = JSON.stringify({ indexThreads: true, dir, projects: `${await claudeDir($)}/projects` })
+  const indexed = await $.process.run(['node', ledgerWriter], { stdin }).catch(() => undefined)
+  if (indexed?.exitCode !== 0) await $.ui.status('ponytail band: could not refresh thread details')
+  const file = await writeBoard($, dir)
   const windows = (await $.env.get('OS')) === 'Windows_NT'
   const mac = !windows && (await $.process.run(['uname'])).stdout.trim() === 'Darwin'
   await $.process.run(windows ? ['cmd', '/c', 'start', '', file] : [mac ? 'open' : 'xdg-open', file])
@@ -284,6 +294,7 @@ async function start($: EngineInterface, options: Options): Promise<Map<string, 
   }
   await update($, band, b => resume({
     ...EMPTY, ...b, level, details, project, session, ledgerReadFailed, cost: usage?.cost?.usd ?? b.cost,
+    agentIds: b.session === session ? b.agentIds : [],
     restoredRow: b.ledgerKey === key ? b.restoredRow : undefined, ledgerKey: undefined,
   }, csv, key))
   return grep?.exitCode === 0 ? parseDefs(grep.stdout) : new Map()
@@ -382,10 +393,11 @@ export const register: Register = (on, options) => {
     const used = e.usage
     if (e.agentId !== undefined) {
       // Subagents add work even in parallel. Their cost is already in the session total.
-      const durationMs = e.durationMs || 0
+      const durationMs = e.durationMs || 0, agentId = e.agentId
       if (used || durationMs) {
         const b = await update($, band, b => ({
           ...EMPTY, ...b,
+          agentIds: union(b.agentIds ?? [], [agentId]),
           tokens: used ? addTokens(b.tokens ?? NO_TOKENS, used) : (b.tokens ?? NO_TOKENS),
           busyMs: (b.busyMs ?? 0) + durationMs,
         }))
