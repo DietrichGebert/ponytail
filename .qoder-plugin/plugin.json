@@ -11,6 +11,5 @@
   "license": "MIT",
   "keywords": ["yagni", "minimalism", "code-review", "productivity"],
   "skills": "./skills/",
-  "rules": "./.qoder/rules/",
   "hooks": "./hooks/qoder-hooks.json"
 }

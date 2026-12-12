@@ -30,7 +30,7 @@ test('qoder plugin manifest exists and has required fields', () => {
   assert.ok(manifest.author, 'manifest must declare an author');
   assert.equal(manifest.license, 'MIT');
   assert.equal(manifest.skills, './skills/');
-  assert.equal(manifest.rules, './.qoder/rules/');
+  assert.equal(manifest.rules, undefined, 'manifest must not load the static rules file: the UserPromptSubmit hook already injects the level-aware ruleset every turn (#1400)');
   assert.equal(manifest.hooks, './hooks/qoder-hooks.json');
 });
 
