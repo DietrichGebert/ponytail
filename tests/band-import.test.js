@@ -60,6 +60,23 @@ const early = sessionStats([records[1], { type: 'cost-state', sessionId: 'abcd12
 assert.ok(Math.abs(early.cost - est) < 1e-9, 'a total written before later replies is not final');
 assert.equal(sessionStats([...records, { type: 'custom-title', customTitle: 'Cart totals' }]).name, 'Cart totals', 'the sidebar name wins');
 
+// IDE sessions prepend XML context blocks before the user's actual prompt block.
+const ideRecords = [
+  prompt('00:00', [
+    { type: 'text', text: '<ide_opened_file>The user opened src/auth.ts in the IDE.</ide_opened_file>' },
+    { type: 'text', text: 'Fix the session timeout redirect\nwith a regression test' },
+  ]),
+  reply('00:10', 'ide-1', u(1000, 100)),
+  prompt('01:00', 'looks good, commit it'),
+  reply('01:10', 'ide-2', u(500, 50)),
+];
+assert.equal(sessionStats(ideRecords).name, 'Fix the session timeout redirect');
+const xmlOnlyRecords = [
+  prompt('00:00', [{ type: 'text', text: '<ide_opened_file>The user opened src/auth.ts.</ide_opened_file>' }]),
+  reply('00:10', 'xml-1', u(1000, 100)),
+];
+assert.equal(sessionStats(xmlOnlyRecords).name, '', 'a prompt with only XML context stays untitled');
+
 // A copied reply counts once regardless of which transcript supplies the complete counters or billing details.
 const splitUsage = { ...u(10, 5), cache_creation_input_tokens: 100, cache_creation: { ephemeral_1h_input_tokens: 100 } };
 const searchUsage = { ...u(10, 5), cache_creation_input_tokens: 100, server_tool_use: { web_search_requests: 3 } };
@@ -238,6 +255,14 @@ try {
     assert.equal(cells[3], 'Fix the cart totals');
     assert.equal(Number(cells[7]), 3300);
   }
+
+  // Multi-block IDE prompts keep the readable text block through readRecords/slim.
+  const ideId = 'dead0001-1111';
+  fs.writeFileSync(path.join(projects, ideId + '.jsonl'), jsonl(ideRecords.map(withCwd)));
+  const beforeIde = fs.readFileSync(ledger, 'utf8');
+  assert.deepEqual(run(), { sessions: 6, added: 1 });
+  const ideRow = fs.readFileSync(ledger, 'utf8').slice(beforeIde.length).trimEnd().split(',');
+  assert.equal(ideRow[3], 'Fix the session timeout redirect');
 } finally {
   for (const [k, v] of Object.entries(env)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
   fs.rmSync(temp, { recursive: true, force: true });
