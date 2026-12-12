@@ -4,7 +4,7 @@ import type { Engine } from 'claude-code/testing'
 
 import { ledgerWriterPath } from '../hooks/band/register'
 import { navigation } from '../hooks/band/navigation.mjs'
-import { boardHtml, costSummary, parseCsv, tasksFrom } from '../hooks/band/board'
+import { boardHtml, costSummary, modelName, parseCsv, tasksFrom } from '../hooks/band/board'
 import type { Band } from '../hooks/band/types'
 import {
   NO_TOKENS,
@@ -191,6 +191,20 @@ describe('board', () => {
     const html = boardHtml([], Date.UTC(2026, 9, 15, 12, 0))
     expect(dataOf(html).tasks).toEqual([])
     expect(html).toContain('No sessions yet')
+  })
+
+  test('formats model ids with context suffixes without dropping the minor version', () => {
+    const fmt = (id: string) => modelName(id).replace(/\u00a0/g, ' ')
+    expect([
+      fmt('claude-opus-5-5'),
+      fmt('claude-opus-5-5[1m]'),
+      fmt('claude-opus-4-6[1m]'),
+      fmt('claude-sonnet-4-6[1m]'),
+      fmt('claude-sonnet-4-5-20250929[1m]'),
+      fmt('claude-haiku-4-5-20251001'),
+      fmt(''),
+    ]).toEqual(['Opus 5.5', 'Opus 5.5', 'Opus 4.6', 'Sonnet 4.6', 'Sonnet 4.5', 'Haiku 4.5', ''])
+    expect(boardHtml([], 0)).toContain('var modelName = function modelName(')
   })
 })
 
