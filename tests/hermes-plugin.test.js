@@ -357,6 +357,35 @@ print(json.dumps(cases, sort_keys=True))
   assert.equal(data.hello, null);
 });
 
+test('Hermes gateway rewrite handles multiline and tab-separated skill commands', () => {
+  const output = python(String.raw`
+import importlib.util, json
+spec = importlib.util.spec_from_file_location('ponytail_hermes_plugin', '__init__.py')
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+class Event:
+    def __init__(self, text): self.text = text
+cases = {}
+for text in [
+    '/ponytail-task-to-pr\nFix login redirect\nKeep session cookie',
+    '/ponytail-review\tstaged',
+    '/ponytail_audit\r\ncheck auth/',
+    '/ ponytail-review',
+    '/',
+]:
+    cases[text] = mod.rewrite_gateway_command(event=Event(text))
+print(json.dumps(cases, sort_keys=True))
+`);
+  const data = JSON.parse(output);
+  assert.equal(data['/ponytail-task-to-pr\nFix login redirect\nKeep session cookie']?.action, 'rewrite');
+  assert.match(data['/ponytail-task-to-pr\nFix login redirect\nKeep session cookie'].text, /ponytail:ponytail-task-to-pr/);
+  assert.match(data['/ponytail-task-to-pr\nFix login redirect\nKeep session cookie'].text, /User arguments: Fix login redirect\nKeep session cookie$/);
+  assert.match(data['/ponytail-review\tstaged']?.text || '', /ponytail:ponytail-review[\s\S]*User arguments: staged$/);
+  assert.match(data['/ponytail_audit\r\ncheck auth/']?.text || '', /ponytail:ponytail-audit[\s\S]*User arguments: check auth\/$/);
+  assert.equal(data['/ ponytail-review'], null);
+  assert.equal(data['/'], null);
+});
+
 test('Hermes mode filter does not drop a rule bullet whose label matches a mode name', () => {
   // Regression for the Hermes side of #571: a rule bullet shaped "- Full: ..."
   // has the same "label: text" shape as a worked example, but isn't one — it
