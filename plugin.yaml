@@ -1,5 +1,5 @@
 name: ponytail
-version: 5.3.3
+version: 5.4.0
 description: Lazy senior dev mode for Hermes Agent, always-on context, bundled skills, and slash commands.
 author: Dietrich Gebert
 provides_hooks:
@@ -12,6 +12,7 @@ provides_commands:
   - ponytail-debt
   - ponytail-gain
   - ponytail-help
+  - ponytail-task-to-pr
 provides_skills:
   - ponytail
   - ponytail-review
@@ -19,3 +20,4 @@ provides_skills:
   - ponytail-debt
   - ponytail-gain
   - ponytail-help
+  - ponytail-task-to-pr

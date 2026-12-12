@@ -1,0 +1,753 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+const { CSV_HEADER, run, sessionStats } = require('../hooks/ponytail-band-import');
+
+const at = time => '2026-10-01T10:' + time + 'Z';
+const prompt = (time, content) => ({ type: 'user', timestamp: at(time), origin: { kind: 'human' }, message: { content } });
+const reply = (time, id, output = 110, model = 'claude-opus-5-5') => ({
+  type: 'assistant', timestamp: at(time), message: { id, model, usage: { input_tokens: 1000, output_tokens: output } },
+});
+const priced = (time, id, input) => ({
+  type: 'assistant', timestamp: at(time), message: { id, model: 'claude-opus-5-5', usage: { input_tokens: input } },
+});
+const parent = [prompt('00:00', 'Parent'), reply('00:05', 'a1'), reply('00:10', 'a2')];
+const child = [...parent, prompt('01:00', 'Child'), reply('01:10', 'b1')];
+
+function fixture(t) {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'ponytail-fork-'));
+  const env = { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME };
+  const claude = process.env.CLAUDE_CONFIG_DIR = path.join(temp, 'claude');
+  const config = process.env.XDG_CONFIG_HOME = path.join(temp, 'config');
+  t.after(() => {
+    for (const [k, v] of Object.entries(env)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    fs.rmSync(temp, { recursive: true, force: true });
+  });
+  const dir = path.join(config, 'ponytail', 'band');
+  function write(id, records, project = 'shop') {
+    const file = path.join(claude, 'projects', project, id + '.jsonl');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, records.map(r => JSON.stringify({ ...r, cwd: '/work/' + project })).join('\n') + '\n');
+    return file;
+  }
+  const csv = (project = 'shop') => fs.readFileSync(path.join(dir, project + '.csv'), 'utf8');
+  function rows(project) {
+    const header = CSV_HEADER.split(',');
+    return csv(project).trimEnd().split('\n').slice(1).map(row =>
+      Object.fromEntries(row.split(',').map((v, i) => [header[i], v])));
+  }
+  return { write, rows, csv, dir };
+}
+
+test('subagent work adds 300 seconds to one main turn, including across transcript copies', t => {
+  const { write, rows } = fixture(t);
+  const main = [prompt('00:00', 'Delegate'), priced('00:05', 'main-1', 11), priced('00:10', 'main-2', 11)];
+  const agent = [{ ...prompt('00:06', 'Investigate'), origin: undefined, isSidechain: true },
+    priced('01:40', 'sub-1', 11), priced('05:06', 'sub-2', 11)];
+  const stats = sessionStats(main, agent);
+  assert.deepEqual([stats.agentMs, stats.tokens, stats.turns], [310000, 44, 1]);
+
+  write('aaaa', main);
+  write('aaaa/subagents/agent-worker', agent.slice(0, 2));
+  write('aaaa', main, 'tree');
+  write('aaaa/subagents/agent-worker', agent, 'tree');
+  write('bbbb', [...main, prompt('06:00', 'Continue'), priced('06:10', 'new', 11)]);
+  write('bbbb/subagents/agent-copy', agent);
+  run();
+  assert.deepEqual(rows().map(r => [r.agent_minutes, +r.tokens_total, +r.turns]), [['5.2', 44, 1], ['0.2', 11, 1]]);
+});
+
+test('the prompt and tool result measure work even when their reply has no timestamp', t => {
+  const { write, rows } = fixture(t);
+  const main = [prompt('00:00', 'Delegate'), priced('00:10', 'main', 11)];
+  const worker = [prompt('00:20', 'Run tool'), { ...priced('00:20', 'worker', 11), timestamp: undefined },
+    { type: 'user', timestamp: at('01:20'), message: { content: [{ type: 'tool_result' }] } }];
+  assert.equal(sessionStats(worker).agentMs, 60000);
+  const stats = sessionStats(main, [worker, worker]);
+  assert.deepEqual([stats.agentMs, stats.tokens, stats.turns], [70000, 22, 1]);
+  write('aaaa', main);
+  write('aaaa/subagents/agent-worker', worker);
+  write('bbbb', [...main, prompt('02:00', 'Fork'), priced('02:10', 'fork', 11)]);
+  write('bbbb/subagents/agent-copy', worker);
+  run();
+  assert.deepEqual(rows().map(r => [r.agent_minutes, +r.tokens_total, +r.turns]), [['1.2', 22, 1], ['0.2', 11, 1]]);
+});
+
+test('a worktree copy preserves out-of-order agent events across an idle gap', t => {
+  const { write, rows } = fixture(t);
+  const agent = [prompt('00:00', 'Work'), priced('40:00', 'first', 1), priced('20:00', 'late-copy', 1), priced('41:00', 'last', 1)];
+  write('aaaa', parent);
+  write('aaaa/subagents/agent-worker', agent);
+  write('aaaa', parent, 'tree');
+  write('aaaa/subagents/agent-worker', agent, 'tree');
+  run();
+  assert.equal(rows()[0].agent_minutes, '1.2');
+});
+
+test('the owner gets a tool result only present in the fork and synthetic time counts once', t => {
+  const { write, rows } = fixture(t);
+  const sub = [prompt('00:06', 'Work'), priced('01:40', 'agent-model', 11)];
+  const synthetic = priced('02:00', 'agent-synthetic', 0);
+  synthetic.message.model = '<synthetic>';
+  write('aaaa', parent);
+  write('aaaa/subagents/agent-worker', [...sub, synthetic]);
+  write('bbbb', child);
+  write('bbbb/subagents/agent-worker', [...sub, synthetic,
+    { type: 'user', timestamp: at('05:06'), message: { content: [{ type: 'tool_result' }] } }]);
+  run();
+  assert.deepEqual(rows().map(r => [r.agent_minutes, +r.turns]), [['5.2', 1], ['0.2', 1]]);
+});
+
+for (const incremental of [false, true]) {
+  test(`an agent's partial fork fills only missing seconds (incremental: ${incremental})`, t => {
+    const { write, rows, csv } = fixture(t);
+    const started = prompt('00:06', 'Investigate');
+    const first = priced('01:40', 'worker-1', 11), last = priced('05:06', 'worker-2', 11);
+    write('aaaa', parent);
+    write('aaaa/subagents/agent-worker', incremental ? [started, first] : [started, first, last]);
+    if (incremental) run();
+    const saved = incremental && csv();
+    write('bbbb', child);
+    const tail = { type: 'user', timestamp: at('05:06'), message: { content: [{ type: 'tool_result' }] } };
+    write('bbbb/subagents/agent-copy', incremental ? [started, first, tail] : [started, last]);
+    run();
+    assert.deepEqual(rows().map(r => r.agent_minutes), incremental ? ['1.7', '3.6'] : ['5.2', '0.2']);
+    if (incremental) assert.ok(csv().startsWith(saved));
+    assert.equal(run().added, 0);
+  });
+}
+
+test('a later fork cannot charge the middle of an interval already saved under another reply', t => {
+  const { write, rows } = fixture(t);
+  const started = prompt('00:06', 'Work'), last = priced('05:06', 'last', 11);
+  write('aaaa', parent);
+  write('aaaa/subagents/agent-worker', [started, last]);
+  run();
+  write('bbbb', child);
+  write('bbbb/subagents/agent-worker', [started, priced('01:40', 'middle', 11), last]);
+  run();
+  assert.deepEqual(rows().map(r => r.agent_minutes), ['5.2', '0.2']);
+});
+
+for (const incremental of [false, true]) {
+  test(`two partial copies of the same agent cover one shared prefix (incremental: ${incremental})`, t => {
+    const { write, rows } = fixture(t);
+    const start = prompt('00:00', 'Agent'), end = priced('00:30', 'c', 1);
+    const file = write('aaaa', parent);
+    write('aaaa/subagents/agent-worker', [start, priced('00:10', 'a', 1), end]);
+    if (incremental) {
+      run();
+      fs.unlinkSync(file);
+    }
+    write('bbbb', child);
+    write('bbbb/subagents/agent-copy', [start, priced('00:20', 'b', 1), end]);
+    run();
+    assert.deepEqual(rows().map(r => r.agent_minutes), ['0.7', '0.2']);
+  });
+}
+
+for (const incremental of [false, true]) {
+  test(`partial forks combine timestamps before excluding idle gaps (incremental: ${incremental})`, t => {
+    const { write, rows } = fixture(t);
+    const start = prompt('00:00', 'Agent'), end = priced('50:00', 'third', 1);
+    const file = write('aaaa', parent);
+    write('aaaa/subagents/agent-worker', [start, priced('15:00', 'first', 1), end]);
+    if (incremental) { run(); fs.unlinkSync(file); }
+    write('bbbb', child);
+    write('bbbb/subagents/agent-copy', [start, priced('35:00', 'second', 1), end]);
+    run();
+    assert.equal(rows().reduce((sum, r) => sum + Math.round(10 * r.agent_minutes), 0), 504);
+  });
+}
+
+test('a time-only live update preserves coverage when a fork later adds more tool time', t => {
+  const { write, rows, dir } = fixture(t);
+  const started = [prompt('00:06', 'Worker'), priced('01:40', 'agent-reply', 11)];
+  const tool = time => ({ type: 'user', timestamp: at(time), message: { content: [{ type: 'tool_result' }] } });
+  const source = write('aaaa', parent);
+  write('aaaa/subagents/agent-worker', started);
+  run();
+  const first = rows()[0];
+  const finished = [...started, tool('05:06')];
+  write('aaaa/subagents/agent-worker', finished);
+  const live = [first.key, first.started, 'shop', 'Resumed A', first.cost_usd, 1, '5.2',
+    first.tokens_total, first.tokens_output, '', '', '', '', '', 'full', first.model, ''].join(',');
+  require('node:child_process').execFileSync(process.execPath, [require.resolve('../hooks/band/ledger')], { input: JSON.stringify({
+    file: path.join(dir, 'shop.csv'), header: CSV_HEADER, row: live, key: first.key,
+    legacyKey: first.key, restoredKey: first.key, transcript: source, agentId: 'worker',
+  }) });
+  assert.notEqual(rows()[0].import_usage, first.import_usage);
+  fs.unlinkSync(source);
+  write('bbbb', child);
+  write('bbbb/subagents/agent-worker', finished);
+  run();
+  assert.deepEqual(rows().map(r => r.agent_minutes), ['5.2', '0.2']);
+  write('cccc', [...parent, prompt('06:00', 'Another'), priced('06:10', 'extra-main', 1)]);
+  write('cccc/subagents/agent-worker', [...finished, tool('06:06')]);
+  run();
+  assert.deepEqual(rows().map(r => r.agent_minutes), ['5.2', '0.2', '1.2']);
+});
+
+for (const [replyAt, toolAt, minutes, turnDurationMs] of [
+  ['07:00', '08:00', '2.7', undefined],
+  ['06:02', '07:02', '1.7', 2000],
+  ['06:00', '07:00', '1.7', 0],
+]) {
+  test(`a resumed main turn ending at ${replyAt} preserves timing at ${minutes} ledger minutes`, t => {
+    const { write, rows, dir } = fixture(t);
+    const started = [prompt('00:06', 'Worker'), priced('01:40', 'agent-reply', 11)];
+    const source = write('aaaa', parent);
+    write('aaaa/subagents/agent-worker', started);
+    run();
+    const first = rows()[0];
+    const resumed = [...parent, prompt('06:00', 'Resume'), priced(replyAt, 'main-resume', 11)];
+    write('aaaa', resumed);
+    const live = [first.key, first.started, 'shop', 'Resumed A', first.cost_usd, 2, minutes,
+      +first.tokens_total + 11, first.tokens_output, '', '', '', '', '', 'full', first.model, ''].join(',');
+    require('node:child_process').execFileSync(process.execPath, [require.resolve('../hooks/band/ledger')], { input: JSON.stringify({
+      file: path.join(dir, 'shop.csv'), header: CSV_HEADER, row: live, key: first.key,
+      legacyKey: first.key, restoredKey: first.key, transcript: source, turnDurationMs,
+    }) });
+    fs.unlinkSync(source);
+    write('bbbb', [...resumed, prompt('08:00', 'Fork'), priced('08:10', 'fork', 11)]);
+    write('bbbb/subagents/agent-worker', [...started,
+      { type: 'user', timestamp: at('05:06'), message: { content: [{ type: 'tool_result' }] } }]);
+    run();
+    assert.deepEqual(rows().map(r => r.agent_minutes), [minutes, '3.6']);
+    write('cccc', resumed);
+    write('cccc/subagents/agent-copy', [...resumed,
+      { type: 'user', timestamp: at(toolAt), message: { content: [{ type: 'tool_result' }] } }]);
+    run();
+    assert.deepEqual(rows().slice(-1).map(r => [r.agent_minutes, +r.turns, +r.tokens_total]), [['1.0', 0, 0]]);
+  });
+}
+
+for (const workerFirst of [true, false]) {
+  test(`a live completion verifies its transcript with another worker running (worker first: ${workerFirst})`, t => {
+    const { write, rows, dir } = fixture(t);
+    const a = [prompt('01:00', 'A'), priced('02:00', 'reply-a', 11)];
+    const b = [prompt('01:00', 'B'), priced('01:30', 'reply-b1', 5), priced('03:00', 'reply-b2', 17)];
+    const source = write('aaaa', parent);
+    run();
+    const first = rows()[0];
+    const resumed = [...parent, prompt('04:00', 'Resume'), priced('04:10', 'resumed', 11)];
+    write('aaaa/subagents/agent-worker-a', a);
+    write('aaaa/subagents/agent-worker-b', b.slice(0, 2));
+    function finish(tokens, turns, minutes, turnDurationMs, agentId) {
+      const row = [first.key, first.started, 'shop', 'Resumed A', first.cost_usd, turns, minutes, +first.tokens_total + tokens,
+        first.tokens_output, '', '', '', '', '', 'full', first.model, ''].join(',');
+      const before = rows()[0].import_usage;
+      require('node:child_process').execFileSync(process.execPath, [require.resolve('../hooks/band/ledger')], { input: JSON.stringify({
+        file: path.join(dir, 'shop.csv'), header: CSV_HEADER, row, key: first.key, legacyKey: first.key,
+        restoredKey: first.key, transcript: source, agentId, turnDurationMs,
+      }) });
+      assert.notEqual(rows()[0].import_usage, before);
+    }
+    if (workerFirst) finish(11, 1, '1.2', 60000, 'worker-a');
+    write('aaaa', resumed);
+    finish(workerFirst ? 22 : 11, 2, workerFirst ? '1.3' : '0.3', 10000);
+    if (!workerFirst) finish(22, 2, '1.3', 60000, 'worker-a');
+    write('aaaa/subagents/agent-worker-b', b);
+    finish(44, 2, '3.3', 120000, 'worker-b');
+    fs.unlinkSync(source);
+    write('bbbb', [...resumed, prompt('05:00', 'Fork'), priced('05:10', 'fork', 11)]);
+    write('bbbb/subagents/agent-worker-a', [...a,
+      { type: 'user', timestamp: at('03:00'), message: { content: [{ type: 'tool_result' }] } }]);
+    write('bbbb/subagents/agent-worker-b', b);
+    run();
+    assert.deepEqual(rows().map(r => [r.agent_minutes, +r.tokens_total, +r.turns]),
+      [['3.3', +first.tokens_total + 44, 2], ['1.2', 11, 1]]);
+  });
+}
+
+test('a completed zero-duration worker can later have a verified tool tail', t => {
+  const { write, rows, dir } = fixture(t);
+  const source = write('aaaa', parent);
+  run();
+  const first = rows()[0];
+  const worker = [prompt('01:00', 'Worker'), priced('01:00', 'instant', 11)];
+  write('aaaa/subagents/agent-worker', worker);
+  const live = [first.key, first.started, 'shop', 'Resumed A', first.cost_usd, 1, first.agent_minutes,
+    +first.tokens_total + 11, first.tokens_output, '', '', '', '', '', 'full', first.model, ''].join(',');
+  require('node:child_process').execFileSync(process.execPath, [require.resolve('../hooks/band/ledger')], { input: JSON.stringify({
+    file: path.join(dir, 'shop.csv'), header: CSV_HEADER, row: live, key: first.key, legacyKey: first.key,
+    restoredKey: first.key, transcript: source, agentId: 'worker', turnDurationMs: 0,
+  }) });
+  fs.unlinkSync(source);
+  write('bbbb', child);
+  write('bbbb/subagents/agent-worker', [...worker,
+    { type: 'user', timestamp: at('02:00'), message: { content: [{ type: 'tool_result' }] } }]);
+  run();
+  assert.deepEqual(rows().map(r => r.agent_minutes), ['0.2', '1.2']);
+});
+
+test('a worker turn ending in an error keeps its time and contributes no billed reply', t => {
+  const { write, rows } = fixture(t);
+  const scope = { uuid: 'worker-error-prompt', ...prompt('01:00', 'Try again') };
+  const error = { type: 'assistant', timestamp: at('02:00'), message: { model: '<synthetic>', content: 'error' } };
+  const worker = [prompt('00:00', 'Work'), priced('00:10', 'agent', 11), scope, error];
+  const asMain = sessionStats(worker);
+  const asAgent = sessionStats(parent, worker);
+  assert.deepEqual([asMain.agentMs, asMain.turns, asMain.tokens], [70000, 2, 11]);
+  assert.deepEqual([asAgent.agentMs, asAgent.turns, asAgent.tokens], [80000, 1, 2231]);
+  const anonymous = [prompt('01:00', 'Try again'), error];
+  assert.equal(sessionStats(parent, [anonymous, anonymous]).agentMs, 130000, 'independent anonymous agents can fail together');
+  const source = write('aaaa', parent);
+  write('aaaa/subagents/agent-worker', worker);
+  run();
+  fs.unlinkSync(source);
+  write('bbbb', child);
+  write('bbbb/subagents/agent-copy', worker);
+  run();
+  assert.deepEqual(rows().map(r => [r.agent_minutes, +r.turns, +r.tokens_total]), [['1.3', 1, 2231], ['0.2', 1, 1110]]);
+  write('cccc', parent);
+  write('cccc/subagents/agent-own', [{ ...scope, uuid: 'separate-failure' }, error]);
+  run();
+  assert.deepEqual(rows().slice(-1).map(r => [r.agent_minutes, +r.turns, +r.tokens_total]), [['1.0', 0, 0]]);
+});
+
+test('a worker copy keeps just the work after the measured main intervals', t => {
+  const { write, rows } = fixture(t);
+  const main = [prompt('00:00', 'Main'), priced('00:10', 'shared', 11)];
+  const error = { type: 'assistant', uuid: 'local-error', timestamp: at('01:10'), message: { model: '<synthetic>' } };
+  const failed = [...main, error];
+  const worker = [...failed, prompt('02:00', 'New work'), priced('02:10', 'worker', 11)];
+  const copied = sessionStats(failed, worker);
+  assert.deepEqual([copied.agentMs, copied.tokens, copied.turns], [80000, 22, 1]);
+  const extended = [...main, { type: 'user', timestamp: at('01:10'), message: { content: [{ type: 'tool_result' }] } }];
+  const tail = sessionStats(main, extended);
+  assert.deepEqual([tail.agentMs, tail.tokens, tail.turns], [70000, 11, 1]);
+  write('aaaa', failed);
+  write('aaaa/subagents/agent-copy', worker);
+  run();
+  assert.deepEqual(rows().map(r => [r.agent_minutes, +r.tokens_total, +r.turns]), [['1.3', 22, 1]]);
+});
+
+test('a later worker extends a main reply after the main transcript is removed', t => {
+  const { write, rows } = fixture(t);
+  const original = [prompt('00:00', 'Main'), priced('00:10', 'shared', 11)];
+  const file = write('aaaa', original);
+  run();
+  fs.unlinkSync(file);
+  write('bbbb', original);
+  write('bbbb/subagents/agent-copy', [...original,
+    { type: 'user', timestamp: at('01:10'), message: { content: [{ type: 'tool_result' }] } }]);
+  run();
+  assert.deepEqual(rows().map(r => [r.agent_minutes, +r.tokens_total, +r.turns]), [['0.2', 11, 1], ['1.0', 0, 0]]);
+});
+
+test('parent and fork keep three replies, two turns and their own work', t => {
+  const { write, rows, csv } = fixture(t);
+  write('aaaa-parent', parent);
+  write('bbbb-child', child);
+  assert.deepEqual(run(), { sessions: 2, added: 2 });
+  const [a, b] = rows();
+  assert.deepEqual([a.name, b.name], ['Parent', 'Child']);
+  assert.deepEqual([+a.tokens_total, +b.tokens_total], [2220, 1110]);
+  assert.equal(+a.tokens_total + +b.tokens_total, 3330);
+  assert.deepEqual([+a.turns, +b.turns], [1, 1]);
+  assert.deepEqual([a.agent_minutes, b.agent_minutes], ['0.2', '0.2']);
+  assert.equal(b.key, `bbbb-child-${Date.parse(at('01:10'))}`);
+  const original = csv();
+  assert.deepEqual(run(), { sessions: 2, added: 0 });
+  assert.equal(csv(), original);
+
+  write('0000-new-fork', [...parent, prompt('02:00', 'New fork'), reply('02:10', 'c1')]);
+  assert.deepEqual(run(), { sessions: 3, added: 1 });
+  assert.ok(csv().startsWith(original));
+  assert.equal(+rows()[2].tokens_total, 1110, 'a new fork cannot reclaim the recorded parent replies');
+});
+
+test('out-of-order copies keep the new tool time, task name and verified fork cost', t => {
+  const { write, rows } = fixture(t);
+  write('zzzz-parent', parent);
+  const slash = prompt('01:00', '/help');
+  const first = reply('01:10', 'child-help', 110, 'unpriced-model');
+  const tool = { type: 'user', timestamp: at('01:40'), message: { content: [{ type: 'tool_result', tool_use_id: 'tool1' }] } };
+  write('aaaa-child', [slash, first, parent[1], tool, prompt('02:00', 'Fix checkout'),
+    reply('02:10', 'child-fix', 110, 'unpriced-model'), parent[2],
+    { type: 'cost-state', sessionId: 'aaaa-child', totalCostUSD: 1.50 },
+    { type: 'cost-state', sessionId: 'zzzz-parent', totalCostUSD: 9 }]);
+  write('zzzz-parent/subagents/agent-copy', [reply('00:11', 'shared-agent', 1)]);
+  write('aaaa-child/subagents/agent-copy', [reply('00:11', 'shared-agent')]);
+  assert.deepEqual(run(), { sessions: 2, added: 2 });
+  const [a, b] = rows();
+  assert.deepEqual([+a.tokens_total, +b.tokens_total], [3330, 2220], 'the earlier session gets the best subagent snapshot');
+  assert.equal(b.key, `aaaa-child-${Date.parse(at('01:10'))}`);
+  assert.equal(b.turns, '2');
+  assert.equal(b.agent_minutes, '0.8', '40 seconds for the first turn and 10 for the second');
+  assert.equal(b.name, 'Fix checkout');
+  assert.equal(b.cost_usd, '1.50');
+});
+
+test('a copied reply cannot make a fork cost stale, but new owned work does', t => {
+  const { write, rows } = fixture(t);
+  write('aaaa-parent', parent);
+  for (const [id, tail, costId] of [
+    ['bbbb-final', [parent[1]], 'bbbb-final'],
+    ['cccc-stale', [reply('02:00', 'later', 110, 'unpriced-model'), parent[1]], 'cccc-stale'],
+    ['dddd-wrong', [parent[1]], 'aaaa-parent'],
+  ]) {
+    write(id, [...parent, prompt('01:00', id), reply('01:10', id, 110, 'unpriced-model'),
+      { type: 'cost-state', sessionId: costId, totalCostUSD: 1.50 }, ...tail]);
+  }
+  run();
+  assert.deepEqual(rows().slice(1).map(r => [r.name, r.cost_usd]).sort(([a], [b]) => a.localeCompare(b)), [
+    ['bbbb-final', '1.50'], ['cccc-stale', ''], ['dddd-wrong', ''],
+  ]);
+});
+
+test('a subagent-only fork uses its own model and only a cost covering its last work', t => {
+  const { write, rows } = fixture(t);
+  write('aaaa-parent', parent);
+  for (const [id, costTime] of [['bbbb-final', '00:30'], ['cccc-stale', '00:20']]) {
+    write(id, [...parent, { type: 'cost-state', timestamp: at(costTime), sessionId: id, totalCostUSD: 1.50 }]);
+    write(id + '/subagents/agent-own', [reply('00:15', id, 100, 'unpriced-model'), reply('00:25', id, 110, 'unpriced-model')]);
+  }
+  run();
+  assert.deepEqual(rows().slice(1).map(r => [r.cost_usd, r.model, +r.tokens_total, +r.turns]), [
+    ['1.50', 'unpriced-model', 1110, 0], ['', 'unpriced-model', 1110, 0],
+  ]);
+});
+
+for (const [parentId, forkId] of [['aaaa', 'zzzz'], ['zzzz', 'aaaa']]) {
+  test(`verified parent and fork bills survive ID order ${parentId}/${forkId}`, t => {
+    const { write, rows } = fixture(t);
+    const history = [prompt('00:00', 'Parent'), reply('00:05', 'a1', 110, 'unpriced'), reply('00:10', 'a2', 110, 'unpriced')];
+    write(parentId, [...history, { type: 'cost-state', sessionId: parentId, totalCostUSD: 1.50 }]);
+    write(forkId, [...history, prompt('01:00', 'Fork'), reply('01:10', 'b1', 110, 'unpriced'),
+      { type: 'cost-state', sessionId: forkId, totalCostUSD: 2.50 }]);
+    run();
+    assert.deepEqual(rows().map(r => [r.name, +r.tokens_total, +r.turns, r.cost_usd]), [
+      ['Parent', 2220, 1, '1.50'], ['Fork', 1110, 1, '2.50'],
+    ]);
+  });
+}
+
+for (const [parentCost, expectedChild] of [[4.10, '0.10'], [1.08, '3.04']]) {
+  test(`shared price uses only the uncovered part of a continued parent's ${parentCost} charge`, t => {
+    const { write, rows } = fixture(t);
+    const shared = [prompt('00:00', 'Shared'), priced('00:05', 'shared', 1000000)];
+    write('aaaa-fork', [...shared, prompt('01:00', 'Child'), priced('01:10', 'child', 10000),
+      { type: 'cost-state', sessionId: 'aaaa-fork', totalCostUSD: 0.10 }]);
+    write('zzzz-parent', [...shared, prompt('02:00', 'Continued parent'), priced('02:10', 'p1', 10000),
+      priced('02:20', 'p2', 10000), { type: 'cost-state', sessionId: 'zzzz-parent', totalCostUSD: parentCost }]);
+    run();
+    assert.deepEqual(rows().map(r => [+r.tokens_total, r.cost_usd]), [[1010000, expectedChild], [20000, parentCost.toFixed(2)]]);
+  });
+}
+
+for (const [both, one] of [['aaaa', 'zzzz'], ['zzzz', 'aaaa']]) {
+  test(`shared prices fit overlapping process charges in either fork ID order ${both}/${one}`, t => {
+    const { write, rows } = fixture(t);
+    const [a, b] = [priced('00:05', 'a', 250000), priced('00:10', 'b', 250000)];
+    write('parent', [prompt('00:00', 'Parent'), a, b]);
+    write(both, [prompt('01:00', 'Both'), a, b, priced('01:10', 'extra-both', 10000),
+      { type: 'cost-state', sessionId: both, totalCostUSD: 1.04 }]);
+    write(one, [prompt('01:00', 'One'), a, priced('01:10', 'extra-one-1', 10000), priced('01:20', 'extra-one-2', 10000),
+      { type: 'cost-state', sessionId: one, totalCostUSD: 1.08 }]);
+    run();
+    assert.deepEqual(Object.fromEntries(rows().map(r => [r.name, r.cost_usd])), { Parent: '0.00', Both: '1.04', One: '1.08' });
+  });
+}
+
+for (const [middle, last] of [['bbbb', 'cccc'], ['cccc', 'bbbb']]) {
+  test(`charges follow both shared replies through a chain in ID order ${middle}/${last}`, t => {
+    const { write, rows } = fixture(t);
+    const x = priced('00:05', 'x', 250000);
+    const y = priced('00:06', 'y', 250000);
+    write('aaaa', [prompt('00:00', 'A'), x]);
+    write(middle, [prompt('00:00', 'B'), x, y, { type: 'cost-state', sessionId: middle, totalCostUSD: 1 }]);
+    write(last, [prompt('00:00', 'C'), y, priced('00:07', 'z', 10000), { type: 'cost-state', sessionId: last, totalCostUSD: 1.04 }]);
+    run();
+    assert.equal(rows().reduce((sum, r) => sum + Number(r.tokens_total), 0), 510000);
+    assert.deepEqual(Object.fromEntries(rows().map(r => [r.name, r.cost_usd])), { A: '0.00', B: '1.00', C: '1.04' });
+  });
+}
+
+test('a distinct process charge survives even when every reply was copied', t => {
+  const { write, rows } = fixture(t);
+  write('aaaa-original', [...parent, { type: 'cost-state', sessionId: 'aaaa-original', totalCostUSD: 1.50 }]);
+  write('bbbb-copy', [...parent, { type: 'cost-state', sessionId: 'bbbb-copy', timestamp: at('02:00'), totalCostUSD: 0.75 }]);
+  write('cccc-copy', [...parent, { type: 'cost-state', sessionId: 'aaaa-original', totalCostUSD: 1.50 }]);
+  run();
+  assert.deepEqual(rows().map(r => [+r.tokens_total, +r.turns, r.cost_usd]), [[2220, 1, '1.50'], [0, 0, '0.75']]);
+  assert.equal(rows()[1].key, `bbbb-copy-${Date.parse(at('02:00'))}`);
+  assert.equal(rows()[1].model, '');
+});
+
+test('a new fork retains replies appended to its parent after the first import', t => {
+  const { write, rows, csv } = fixture(t);
+  const a = [prompt('00:00', 'A'), reply('00:10', 'a')];
+  const b = [...a, prompt('01:00', 'B'), reply('01:10', 'b')];
+  write('aaaa', a);
+  run();
+  const first = csv();
+  write('aaaa', b);
+  write('bbbb', [...b, prompt('02:00', 'C'), reply('02:10', 'c')]);
+  assert.deepEqual(run(), { sessions: 2, added: 1 });
+  assert.ok(csv().startsWith(first));
+  assert.deepEqual(rows().map(r => [+r.tokens_total, +r.turns]), [[1110, 1], [2220, 2]]);
+  const imported = csv();
+  assert.deepEqual(run(), { sessions: 2, added: 0 });
+  assert.equal(csv(), imported);
+});
+
+for (const legacy of [false, true]) {
+  test(`renames and later partial snapshots preserve the billed prefix (legacy: ${legacy})`, t => {
+    const { write, rows, csv, dir } = fixture(t);
+    const a = [prompt('00:00', 'A'), reply('00:10', 'a')];
+    write('aaaa', a);
+    run();
+    if (legacy) {
+      const file = path.join(dir, 'shop.csv');
+      fs.writeFileSync(file, csv().replace(/,import_usage(?=\n)/, '').replace(/,v2\.[a-f0-9]{64}(?=\n)/g, ''));
+    }
+    const original = csv().split('\n')[1];
+    const partial = reply('02:05', 'c');
+    delete partial.message.usage;
+    const history = [...a, { type: 'custom-title', customTitle: 'Renamed' }, prompt('01:00', 'B'), reply('01:10', 'b'),
+      prompt('02:00', 'C'), partial, reply('02:10', 'c')];
+    write('aaaa', history);
+    write('bbbb', [...history, prompt('03:00', 'D'), reply('03:10', 'd')]);
+    run();
+    assert.equal(csv().split('\n')[1], original);
+    assert.deepEqual(rows().map(r => [+r.tokens_total, +r.turns]), [[1110, 1], [3330, 3]]);
+  });
+}
+
+test('a fuller saved reply counts only its extra usage, once, even after the original is removed', t => {
+  const { write, rows, csv } = fixture(t);
+  const a = [prompt('00:00', 'A'), reply('00:10', 'a')];
+  const file = write('aaaa', a);
+  run();
+  const original = csv();
+  fs.unlinkSync(file);
+  const b = [a[0], reply('00:10', 'a', 210), prompt('01:00', 'B'), reply('01:10', 'b')];
+  write('bbbb', b);
+  run();
+  assert.ok(csv().startsWith(original));
+  assert.deepEqual(rows().map(r => [+r.tokens_total, +r.tokens_output, +r.turns]), [[1110, 110, 1], [1210, 210, 1]]);
+  write('cccc', [...b, prompt('02:00', 'C'), reply('02:10', 'c')]);
+  run();
+  assert.deepEqual(rows().map(r => [+r.tokens_total, +r.tokens_output, +r.turns]), [[1110, 110, 1], [1210, 210, 1], [1110, 110, 1]]);
+});
+
+for (const incremental of [false, true]) {
+  test(`one updated reply keeps the same tokens, turns and price (incremental: ${incremental})`, t => {
+    const { write, rows } = fixture(t);
+    const a = [prompt('00:00', 'A'), reply('00:10', 'a', 100000)];
+    write('aaaa', a);
+    if (incremental) run();
+    write('bbbb', [a[0], reply('00:10', 'a', 200000), prompt('01:00', 'B'), reply('01:10', 'b', 100000)]);
+    run();
+    const total = col => rows().reduce((sum, r) => sum + Number(r[col]), 0);
+    assert.deepEqual([total('tokens_total'), total('tokens_output'), total('turns')], [302000, 300000, 2]);
+    assert.equal(total('cost_usd'), 6); // Each row rounds its own $0.004 input charge to cents.
+  });
+}
+
+test('one saved session in two project ledgers does not keep retrying the same write', t => {
+  const { write, rows, dir } = fixture(t);
+  write('prior', parent, 'aa');
+  write('new', child, 'zz');
+  fs.mkdirSync(dir, { recursive: true });
+  for (const project of ['aa', 'zz']) {
+    fs.writeFileSync(path.join(dir, project + '.csv'), CSV_HEADER + '\nprior-1,old,' + project + ',saved,0.01\n');
+  }
+  const mkdtemp = fs.mkdtempSync;
+  let attempts = 0;
+  t.mock.method(fs, 'mkdtempSync', (...args) => {
+    assert.ok(++attempts < 4, 'unchanged ledger retried');
+    return mkdtemp(...args);
+  });
+  assert.deepEqual(run(), { sessions: 2, added: 1 });
+  assert.equal(rows('zz').length, 2);
+});
+
+test('a second live task for the same session preserves the first task receipt', t => {
+  const { write, rows, csv, dir } = fixture(t);
+  const a = [prompt('00:00', 'A'), reply('00:10', 'a')];
+  const file = write('aaaa', a);
+  run();
+  fs.appendFileSync(path.join(dir, 'shop.csv'), 'aaaa-2,old,shop,Live,0.10,1,1,10,1,,,,,,full,model\n');
+  fs.unlinkSync(file);
+  const prior = csv();
+  write('bbbb', [...a, prompt('01:00', 'B'), reply('01:10', 'b')]);
+  run();
+  assert.ok(csv().startsWith(prior));
+  assert.deepEqual(rows().slice(-1).map(r => [+r.tokens_total, +r.turns]), [[1110, 1]]);
+});
+
+for (const keepParent of [false, true]) {
+  test(`live writes retain receipt coverage when a fork arrives (parent available: ${keepParent})`, t => {
+    const { upsertLedger } = require('../hooks/band/ledger');
+    const { write, rows, csv, dir } = fixture(t);
+    const a = [prompt('00:00', 'A'), reply('00:10', 'a')];
+    const b = [...a, prompt('01:00', 'B'), reply('01:10', 'b')];
+    const source = write('aaaa', a);
+    run();
+    const [first] = rows();
+    const key = first.key;
+    const live = [key, first.started, 'shop', 'Resumed A', '0.02', 2, '0.3', 2220, 220, '', '', '', '', '', 'full', first.model, ''].join(',');
+    upsertLedger(path.join(dir, 'shop.csv'), CSV_HEADER, key, live, key, key);
+    assert.equal(rows()[0].import_usage, first.import_usage);
+    if (keepParent) write('aaaa', b);
+    else fs.unlinkSync(source);
+    const original = csv();
+    write('bbbb', [...(keepParent ? b : a), prompt('02:00', 'C'), reply('02:10', 'c')]);
+    run();
+    assert.ok(csv().startsWith(original));
+    assert.deepEqual(rows().map(r => [+r.tokens_total, +r.turns]), [[2220, 2], [1110, 1]]);
+  });
+}
+
+test('the live writer saves new replies before the parent transcript is removed', t => {
+  const { execFileSync } = require('node:child_process');
+  const { write, rows, csv, dir } = fixture(t);
+  const a = [prompt('00:00', 'A'), reply('00:10', 'a')];
+  let history = a;
+  const transcript = write('aaaa', a);
+  run();
+  const first = rows()[0];
+  const file = path.join(dir, 'shop.csv');
+  for (const [i, id] of ['b', 'c'].entries()) {
+    history = [...history, prompt('0' + (i + 1) + ':00', id), reply('0' + (i + 1) + ':10', id)];
+    write('aaaa', history);
+    const turns = i + 2;
+    const row = [first.key, first.started, 'shop', 'Resumed A', '0.03', turns, '0.5',
+      turns * 1110, turns * 110, '', '', '', '', '', 'full', first.model, ''].join(',');
+    execFileSync(process.execPath, [require.resolve('../hooks/band/ledger')], { input: JSON.stringify({
+      file, header: CSV_HEADER, key: first.key, row, legacyKey: first.key, restoredKey: first.key, transcript,
+    }) });
+  }
+  fs.unlinkSync(transcript);
+  const original = csv();
+  write('bbbb', [...history, prompt('03:00', 'D'), reply('03:10', 'd')]);
+  run();
+  assert.ok(csv().startsWith(original));
+  assert.deepEqual(rows().map(r => [+r.tokens_total, +r.turns]), [[3330, 3], [1110, 1]]);
+});
+
+test('a receipt published from a different transcript directory invalidates the plan', t => {
+  const { write, rows } = fixture(t);
+  const a = [prompt('00:00', 'A'), reply('00:10', 'a')];
+  const originalDir = process.env.CLAUDE_CONFIG_DIR;
+  const parentFile = write('aaaa', a);
+  const alternate = path.join(path.dirname(originalDir), 'other-claude');
+  const projects = path.join(alternate, 'projects', 'shop');
+  fs.mkdirSync(projects, { recursive: true });
+  fs.renameSync(parentFile, path.join(projects, 'aaaa.jsonl'));
+  write('bbbb', [...a, prompt('01:00', 'B'), reply('01:10', 'b')]);
+  const mkdtemp = fs.mkdtempSync;
+  const gate = t.mock.method(fs, 'mkdtempSync', (...args) => {
+    gate.mock.restore();
+    process.env.CLAUDE_CONFIG_DIR = alternate;
+    try { run(); } finally { process.env.CLAUDE_CONFIG_DIR = originalDir; }
+    return mkdtemp(...args);
+  });
+  assert.deepEqual(run(), { sessions: 1, added: 1 });
+  assert.deepEqual(rows().map(r => [+r.tokens_total, +r.turns]), [[1110, 1], [1110, 1]]);
+});
+
+test('reply history stays outside the engine board size limit', t => {
+  const { write, rows, csv } = fixture(t);
+  // One oversized ID exercises the same storage boundary without a 72,000-record fixture.
+  const id = 'a'.repeat(4 * 1024 * 1024);
+  write('aaaa', [prompt('00:00', 'A'), reply('00:10', id)]);
+  run();
+  assert.ok(Buffer.byteLength(csv()) < 1024);
+  write('bbbb', [prompt('00:00', 'Fork'), reply('00:10', id), reply('00:11', 'b')]);
+  run();
+  assert.deepEqual(rows().map(r => +r.tokens_total), [1110, 1110]);
+});
+
+test('a damaged receipt prevents new charges until its original contents are restored', t => {
+  const { write, rows, csv, dir } = fixture(t);
+  write('aaaa', parent);
+  run();
+  const original = csv();
+  const hash = rows()[0].import_usage.slice(3);
+  const file = path.join(dir, 'import-usage', hash + '.json');
+  const data = fs.readFileSync(file);
+  write('bbbb', child);
+  fs.writeFileSync(file, '[]');
+  assert.throws(run, /Invalid import receipt/);
+  assert.equal(csv(), original);
+  fs.writeFileSync(file, data);
+  assert.deepEqual(run(), { sessions: 2, added: 1 });
+  assert.equal(+rows()[1].tokens_total, 1110);
+});
+
+test('a later charge can cover new work when an existing row paid its full price', t => {
+  const { write, rows, csv } = fixture(t);
+  const a = [prompt('00:00', 'A, "quoted"'), priced('00:10', 'x', 250000)];
+  const b = [...a, prompt('01:00', 'B'), priced('01:10', 'y', 250000)];
+  write('aaaa', a);
+  run();
+  const prior = csv();
+  write('bbbb', b);
+  write('cccc', [...b, prompt('02:00', 'C'), priced('02:10', 'z', 10000),
+    { type: 'cost-state', sessionId: 'cccc', totalCostUSD: 1.04 }]);
+  assert.deepEqual(run(), { sessions: 3, added: 2 });
+  assert.ok(csv().startsWith(prior));
+  assert.deepEqual(rows().slice(1).map(r => [+r.tokens_total, +r.turns, r.cost_usd]), [
+    [250000, 1, '0.00'], [10000, 1, '1.04'],
+  ]);
+});
+
+test('retrying a partial import uses each shared cost allowance once across projects', t => {
+  const { write, rows, dir } = fixture(t);
+  const a = reply('00:10', 'a', 50000);
+  const b = reply('00:10', 'b', 50000);
+  write('aaaa', [prompt('00:00', 'A'), a], 'a');
+  write('bbbb', [prompt('00:00', 'B'), b], 'b');
+  write('cccc', [prompt('00:00', 'Both'), a, b,
+    { type: 'cost-state', sessionId: 'cccc', totalCostUSD: 1 }], 'c');
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === path.join(dir, 'b.csv')) throw new Error('test write failure');
+    return rename(from, to);
+  });
+  assert.throws(run, /test write failure/);
+  const first = rows('a')[0];
+  fs.renameSync = rename;
+  run();
+  assert.deepEqual(rows('a')[0], first);
+  assert.deepEqual(['a', 'b', 'c'].map(p => rows(p)[0].cost_usd), ['0.00', '1.00', '1.00']);
+});
+
+test('a failed parent or fork write can be retried across projects', t => {
+  const { write, rows, dir } = fixture(t);
+  write('bbbb-fork', child, 'a-fork');
+  write('aaaa-parent', parent, 'z-parent');
+  const rename = fs.renameSync;
+  let failProject = 'z-parent';
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === path.join(dir, failProject + '.csv')) throw new Error('test write failure');
+    return rename(from, to);
+  });
+  assert.throws(run, /test write failure/);
+  assert.ok(!fs.existsSync(path.join(dir, 'a-fork.csv')));
+  failProject = 'a-fork';
+  assert.throws(run, /test write failure/);
+  failProject = null;
+  assert.deepEqual(run(), { sessions: 2, added: 1 });
+  assert.equal(+rows('z-parent')[0].tokens_total + +rows('a-fork')[0].tokens_total, 3330);
+});
+
+test('an append between the scan and ledger write keeps turns and usage on one snapshot', t => {
+  const { write, rows } = fixture(t);
+  write('aaaa-parent', parent);
+  const file = write('bbbb-child', child);
+  const mkdtemp = fs.mkdtempSync;
+  t.mock.method(fs, 'mkdtempSync', (...args) => {
+    fs.mkdtempSync = mkdtemp;
+    fs.appendFileSync(file, [prompt('02:00', 'Later'), reply('02:10', 'later')].map(r => JSON.stringify(r)).join('\n') + '\n');
+    return mkdtemp(...args);
+  });
+  run();
+  assert.deepEqual(rows().map(r => [+r.tokens_total, +r.turns]), [[2220, 1], [1110, 1]]);
+});

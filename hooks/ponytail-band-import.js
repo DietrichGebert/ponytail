@@ -7,11 +7,13 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { createHash } = require('node:crypto');
 const { StringDecoder } = require('string_decoder');
 const { getClaudeDir } = require('./ponytail-config');
+const { atomicWrite, updateLedger, ledgerRows, rowKey, csvField, importUsageRef } = require('./band/ledger');
 
 // The band's columns (CSV_HEADER in hooks/band/metrics.ts; a test keeps the two equal).
-const CSV_HEADER = 'key,started,project,name,cost_usd,turns,agent_minutes,tokens_total,tokens_output,reuse_pct,reused,new,callers_open,tests,level,model';
+const CSV_HEADER = 'key,started,project,name,cost_usd,turns,agent_minutes,tokens_total,tokens_output,reuse_pct,reused,new,callers_open,tests,level,model,import_usage';
 
 // USD per million tokens from https://platform.claude.com/docs/en/about-claude/pricing, checked
 // 2026-10-17: [input, 5-minute cache write, 1-hour cache write, cache read, output]. Opus 5.5 and
@@ -40,13 +42,19 @@ const WEB_SEARCH = 10 / 1000;
 const IDLE_MS = 30 * 60000;
 const modelId = m => m.replace(/\[.*\]$/, '').replace(/-\d{8}$/, '');
 
+const splitTokens = cc => (cc?.ephemeral_5m_input_tokens || 0) + (cc?.ephemeral_1h_input_tokens || 0);
+const cacheWrites = u => u.cache_creation_input_tokens || splitTokens(u.cache_creation);
+const completeSplit = (cc, writes) => cc && (cc.ephemeral_5m_input_tokens !== undefined || cc.ephemeral_1h_input_tokens !== undefined)
+  && splitTokens(cc) === writes;
+
 // One reply's price from its usage, or null when the price is not known.
 function replyCost(model, u) {
   let p = PRICES[modelId(model)];
   if (!p || u.speed === 'fast') return null;
-  const cc = u.cache_creation || {};
-  const split = cc.ephemeral_5m_input_tokens !== undefined || cc.ephemeral_1h_input_tokens !== undefined;
-  const w5 = split ? cc.ephemeral_5m_input_tokens || 0 : u.cache_creation_input_tokens || 0;
+  const cc = u.cache_creation;
+  const writes = cacheWrites(u);
+  const split = completeSplit(cc, writes);
+  const w5 = split ? cc.ephemeral_5m_input_tokens || 0 : writes;
   const w1 = split ? cc.ephemeral_1h_input_tokens || 0 : 0;
   const input = u.input_tokens || 0;
   const read = u.cache_read_input_tokens || 0;
@@ -56,145 +64,416 @@ function replyCost(model, u) {
 }
 
 const human = r => r.type === 'user' && (r.turnOrigin === 'human' || (r.origin && r.origin.kind === 'human'));
+const hasOrigin = r => r.type === 'user' && Boolean(r.turnOrigin || r.origin?.kind);
+const fromSdk = r => typeof r.entrypoint === 'string' && r.entrypoint.startsWith('sdk');
 const promptText = r => {
   const c = r.message && r.message.content;
   const t = typeof c === 'string' ? c : Array.isArray(c) ? (c.find(b => b && b.type === 'text') || {}).text || '' : '';
   return t.trim();
 };
+const readableTitle = text => text && !text.startsWith('<') && !text.startsWith('/');
 const ms = r => (r.timestamp ? Date.parse(r.timestamp) : NaN);
 const toolResult = r => (r.toolResult !== undefined ? r.toolResult
   : Array.isArray(r.message && r.message.content) && r.message.content.some(b => b && b.type === 'tool_result'));
 
+const startsTurn = r => r.type === 'user' && !r.isMeta && !toolResult(r);
+const legacyTurn = r => startsTurn(r) && !r.isSidechain;
+const legacyPrompt = r => legacyTurn(r) && !fromSdk(r);
+const interactivePrompt = r => typeof r.entrypoint === 'string' && r.entrypoint !== '' && legacyPrompt(r);
+
+// User origins take precedence. SDK evidence requires an explicit interactive entrypoint in older logs.
+function promptRule(records, current = legacyPrompt) {
+  if (current === human || records.some(hasOrigin)) return human;
+  return current === interactivePrompt || records.some(fromSdk) ? interactivePrompt : legacyPrompt;
+}
+
 // Only what the numbers need from one record: a long session's transcript can pass 500 MB.
 function slim(r) {
   const m = r.message || {};
-  const c = human(r) ? m.content : undefined;
+  const timingIdentity = startsTurn(r) || (r.type === 'assistant' && !(reply(r) && m.id));
+  const c = human(r) || (!hasOrigin(r) && legacyPrompt(r)) ? m.content : undefined;
   const text = typeof c === 'string' ? c.slice(0, 500)
     : Array.isArray(c) ? c.filter(b => b && b.type === 'text').slice(0, 1).map(b => ({ type: 'text', text: String(b.text).slice(0, 500) })) : undefined;
   return {
-    type: r.type, timestamp: r.timestamp, turnOrigin: r.turnOrigin, origin: r.origin && { kind: r.origin.kind },
-    isMeta: r.isMeta, toolResult: toolResult(r),
+    type: r.type, uuid: timingIdentity ? r.uuid : undefined, agentId: timingIdentity ? r.agentId : undefined,
+    timestamp: r.timestamp, turnOrigin: r.turnOrigin, origin: r.origin && { kind: r.origin.kind },
+    isMeta: r.isMeta, isSidechain: r.isSidechain, entrypoint: r.entrypoint, toolResult: toolResult(r),
     sessionId: r.sessionId, customTitle: r.customTitle, totalCostUSD: r.totalCostUSD,
     message: { id: m.id, model: m.model, usage: m.usage, content: text },
   };
 }
 
 // A JSONL file line by line, so no transcript is too big to read (one string stops at 512 MB).
-function readRecords(file) {
+function readRecords(file, source) {
   const out = [];
-  const take = l => { if (l.startsWith('{')) try { out.push(slim(JSON.parse(l))); } catch (e) {} };
+  const take = line => {
+    if (!line.startsWith('{')) return;
+    try {
+      const record = JSON.parse(line);
+      if (source && !source.cwd && typeof record.cwd === 'string') source.cwd = record.cwd;
+      out.push(slim(record));
+    } catch (e) {}
+  };
   const fd = fs.openSync(file, 'r');
   const buf = Buffer.alloc(1 << 20);
   const dec = new StringDecoder('utf8');
   let rest = '';
   try {
-    for (let n; (n = fs.readSync(fd, buf, 0, buf.length, null)) > 0;) {
+    // Fork timing may need a second pass. Read exactly the same bytes even if Claude appends more.
+    const limit = source?.bytes ?? fs.fstatSync(fd).size;
+    const hash = source && createHash('sha256');
+    let bytes = 0;
+    function anchor(end) {
+      if (!(end > 0) || end > limit) return;
+      const tail = Buffer.alloc(Math.min(end, 128));
+      const n = fs.readSync(fd, tail, 0, tail.length, end - tail.length);
+      if (n === tail.length && tail[n - 1] === 10) return createHash('sha256').update(tail).digest('hex');
+    }
+    const previous = source?.previous;
+    if (Array.isArray(previous) && Number.isSafeInteger(previous[0]) && typeof previous[1] === 'string'
+      && anchor(previous[0]) === previous[1]) bytes = previous[0];
+    while (bytes < limit) {
+      const n = fs.readSync(fd, buf, 0, Math.min(buf.length, limit - bytes), bytes);
+      if (!n) break;
+      bytes += n;
+      if (hash) hash.update(buf.subarray(0, n));
       const parts = (rest + dec.write(buf.subarray(0, n))).split('\n');
       rest = parts.pop();
       parts.forEach(take);
     }
     take(rest + dec.end());
+    if (source) {
+      const digest = hash.digest('hex');
+      if (source.digest && source.digest !== digest) throw new Error(`Transcript changed during import: ${file}`);
+      if ('previous' in source) {
+        const tag = anchor(bytes);
+        if (tag) source.cursor = [bytes, tag];
+      }
+      source.bytes = bytes;
+      source.digest = digest;
+    }
   } finally {
     fs.closeSync(fd);
   }
   return out;
 }
 
-// One session's numbers from its transcript records and its subagents' records. Null for a session
-// nobody typed into (benchmarks, `claude -p`, scripts) or one without a model reply.
-function sessionStats(records, subagentRecords = [], sessionId = '') {
-  const prompts = records.filter(human);
-  if (prompts.length === 0) return null;
+const reply = r => r.type === 'assistant' && r.message && r.message.model && r.message.model !== '<synthetic>';
+const tokenCount = u => (u.input_tokens || 0) + (u.output_tokens || 0) + (u.cache_read_input_tokens || 0) + cacheWrites(u);
 
-  // Usage repeats on every record of one message: count each message id once, subagents included.
-  const seen = new Set();
-  const replies = {};
-  let tokens = 0;
-  let output = 0;
-  let estimate = 0;
-  const reply = r => r.type === 'assistant' && r.message && r.message.model && r.message.model !== '<synthetic>';
-  for (const r of records) if (reply(r)) replies[r.message.model] = (replies[r.message.model] || 0) + 1;
-  for (const r of [...records, ...subagentRecords]) {
-    if (!reply(r)) continue;
+// Keep one token snapshot per reply. Billing details can appear in either copy independently.
+function combineUsage(a, b) {
+  // A tie on total tokens prefers the more advanced output counter, then the cache counters.
+  const newer = tokenCount(b) - tokenCount(a) || (b.output_tokens || 0) - (a.output_tokens || 0)
+    || cacheWrites(b) - cacheWrites(a) || (b.cache_read_input_tokens || 0) - (a.cache_read_input_tokens || 0);
+  const [best, other] = newer > 0 ? [b, a] : [a, b];
+  const usage = { ...best };
+  if (other.speed === 'fast') usage.speed = 'fast';
+  if ((other.server_tool_use?.web_search_requests || 0) > (usage.server_tool_use?.web_search_requests || 0)) {
+    usage.server_tool_use = other.server_tool_use;
+  }
+  if (a.cache_creation || b.cache_creation) {
+    // A partial breakdown must not hide writes that are present in the aggregate.
+    const writes = cacheWrites(best);
+    const splits = [a.cache_creation, b.cache_creation].filter(cc => completeSplit(cc, writes));
+    usage.cache_creation = splits.sort((x, y) => (y.ephemeral_1h_input_tokens || 0) - (x.ephemeral_1h_input_tokens || 0))[0];
+  }
+  return usage;
+}
+
+function collectUsage(messages, records) {
+  for (const r of records) {
+    if (!reply(r) || !r.message.id) continue;
     const { id, model, usage } = r.message;
-    if (!usage || !id || seen.has(id)) continue;
-    seen.add(id);
-    tokens += (usage.input_tokens || 0) + (usage.output_tokens || 0) + (usage.cache_read_input_tokens || 0) + (usage.cache_creation_input_tokens || 0);
-    output += usage.output_tokens || 0;
-    const c = replyCost(model, usage);
-    estimate = estimate === null || c === null ? null : estimate + c;
+    const prior = messages.get(id);
+    const t = ms(r);
+    messages.set(id, {
+      model, usage: prior?.usage && usage ? combineUsage(prior.usage, usage) : usage || prior?.usage,
+      firstMs: Math.min(prior?.firstMs ?? Infinity, Number.isFinite(t) ? t : Infinity),
+      lastMs: Math.max(prior?.lastMs ?? -Infinity, Number.isFinite(t) ? t : -Infinity),
+    });
+  }
+}
+
+function finalCostRecord(records, sessionId, dropped) {
+  for (let i = records.length - 1; i >= 0; i--) {
+    const r = records[i];
+    if (r.type === 'assistant' && !(reply(r) && dropped?.has(r.message.id))) break;
+    if (r.type === 'cost-state' && (!sessionId || r.sessionId === sessionId)) {
+      return Number.isFinite(r.totalCostUSD) ? r : null;
+    }
+  }
+  return null;
+}
+
+function* transcriptTurns(records, starts) {
+  let prompt;
+  let work = [];
+  for (const r of records) {
+    if (starts(r)) {
+      if (prompt && work.length) yield { prompt, work };
+      prompt = r;
+      work = [];
+    } else if (prompt && (r.type === 'assistant' || (r.type === 'user' && toolResult(r)))) {
+      work.push(r);
+    }
+  }
+  if (prompt && work.length) yield { prompt, work };
+}
+
+// Each reply owns the preceding interval and any following tool results. A copied reply
+// remains a time boundary. Long waits and timestamps that move backwards add no time.
+function* workIntervals(prompt, work, identify) {
+  let prev = ms(prompt);
+  let owner;
+  for (const r of work) {
+    const t = ms(r);
+    if (r.type === 'assistant' && (!Number.isFinite(t) || !Number.isFinite(prev) || t >= prev)) {
+      owner = identify(r);
+    }
+    if (!Number.isFinite(t)) continue;
+    if (Number.isFinite(prev) && t > prev) yield [owner, prev, t];
+    prev = Math.max(Number.isFinite(prev) ? prev : t, t);
+  }
+}
+
+function sessionInfo(records, accepts = promptRule(records), dropped) {
+  const prompts = records.filter(accepts);
+  if (prompts.length === 0) return null;
+  const replies = {};
+  let firstOwned = Infinity;
+  let copiedMain = false;
+  for (const r of records) {
+    if (!reply(r)) continue;
+    if (dropped?.has(r.message.id)) { copiedMain = true; continue; }
+    replies[r.message.model] = (replies[r.message.model] || 0) + 1;
+    const t = ms(r);
+    if (t < firstOwned) firstOwned = t;
   }
   const models = Object.keys(replies);
   if (models.length === 0) return null;
 
-  // A turn starts with any new message: a typed prompt, a slash command (not marked as typed) or a
-  // background notification. It lasts until the model's last reply or tool result before the next
-  // one, so time waiting between messages, even days before a session is reopened, never counts.
   let turns = 0;
   let agentMs = 0;
-  const starts = r => r.type === 'user' && !toolResult(r) && !r.isMeta;
-  const at = records.map((r, i) => (starts(r) ? i : -1)).filter(i => i >= 0);
-  for (let k = 0; k < at.length; k++) {
-    const work = records.slice(at[k] + 1, k + 1 < at.length ? at[k + 1] : records.length)
-      .filter(r => r.type === 'assistant' || (r.type === 'user' && toolResult(r)));
-    if (!work.some(r => r.type === 'assistant')) continue;
+  let firstOwnedPrompt;
+  const agentWork = new Map(), agentTraces = new Set();
+  for (const { prompt, work } of transcriptTurns(records, accepts === human ? startsTurn : legacyTurn)) {
+    if (!work.some(r => r.type === 'assistant' && !dropped?.has(r.message?.id) && (!copiedMain || reply(r)))) continue;
     turns++;
-    // A pause of over 30 minutes inside a turn is someone not answering a permission prompt, not work.
-    // shortcut: a single tool run over 30 minutes counts as zero; raise IDLE_MS if long builds go missing.
-    let prev = ms(records[at[k]]);
-    for (const t of work.map(ms).filter(Number.isFinite)) {
-      if (Number.isFinite(prev) && t > prev && t - prev <= IDLE_MS) agentMs += t - prev;
-      prev = Math.max(Number.isFinite(prev) ? prev : t, t);
+    if (copiedMain && !firstOwnedPrompt && accepts(prompt)) {
+      const text = promptText(prompt);
+      if (readableTitle(text)) firstOwnedPrompt = text;
+    }
+    const clock = clockTurn(prompt, work, 'main', dropped);
+    agentTraces.add(clock.trace);
+    for (const id of clock.anchors.keys()) if (!dropped?.has(id) && !agentWork.has(id)) agentWork.set(id, []);
+    for (const [id, start, end] of clock.intervals) {
+      if (end - start > IDLE_MS) continue;
+      appendRange(agentWork, id, start, end);
+      agentMs += end - start;
     }
   }
   if (turns === 0) return null;
 
-  // Two sources, and each can only miss calls: Claude Code's own total covers just its last
-  // process run (a reopened session can say $0), the estimate misses side calls the transcript
-  // does not log (titles, compaction, internal Haiku). So the larger one wins.
-  // shortcut: without an own total the estimate runs 0-15% low in real sessions; nothing better is logged.
-  const last = (a, f) => { for (let i = a.length - 1; i >= 0; i--) if (f(a[i])) return i; return -1; };
-  const costAt = last(records, r => r.type === 'cost-state' && (!sessionId || r.sessionId === sessionId));
-  const own = costAt >= 0 && last(records, r => r.type === 'assistant') < costAt ? records[costAt].totalCostUSD : null;
-  const known = [own, estimate].filter(v => typeof v === 'number' && Number.isFinite(v) && v > 0);
-  const cost = known.length ? Math.max(...known) : null;
   const titled = records.filter(r => r.type === 'custom-title' && typeof r.customTitle === 'string' && r.customTitle.trim());
-  const first = prompts.map(promptText).find(t => t && !t.startsWith('<') && !t.startsWith('/')) || '';
-  const started = records.map(ms).find(Number.isFinite);
+  const first = copiedMain ? firstOwnedPrompt || '' : prompts.map(promptText).find(readableTitle) || '';
+  const started = copiedMain && Number.isFinite(firstOwned) ? firstOwned : records.map(ms).find(Number.isFinite);
   return {
     startedMs: started,
     name: (titled.length ? titled[titled.length - 1].customTitle.trim() : first.split('\n')[0]).slice(0, 60),
     model: models.sort((a, b) => replies[b] - replies[a])[0],
-    cost,
-    own,
-    estimate,
     turns,
-    agentMs,
-    tokens,
-    output,
+    agentMs, agentWork, agentTraces,
   };
+}
+
+function withUsage(info, messages, own) {
+  let tokens = 0;
+  let output = 0;
+  let estimate = 0;
+  for (const { model, usage } of messages.values()) {
+    if (!usage) continue;
+    tokens += tokenCount(usage);
+    output += usage.output_tokens || 0;
+    const c = replyCost(model, usage);
+    estimate = estimate === null || c === null ? null : estimate + c;
+  }
+  // Two sources, and each can only miss calls: Claude Code's own total covers just its last
+  // process run (a reopened session can say $0), the estimate misses side calls the transcript
+  // does not log (titles, compaction, internal Haiku). So the larger one wins.
+  // shortcut: without an own total the estimate runs 0-15% low in real sessions; nothing better is logged.
+  const known = [own, estimate].filter(v => typeof v === 'number' && Number.isFinite(v) && v > 0);
+  return { ...info, tokens, output, own, estimate, cost: known.length ? Math.max(...known) : null };
+}
+
+// A sidechain's own prompts start its clock. A local error also ends work, even when
+// Claude records no billable reply. Its event identity is used only for timing.
+function clockTurn(prompt, work, source, dropped) {
+  const firstModel = work.find(r => reply(r) && r.message.id);
+  const identify = r => {
+    if (reply(r) && r.message.id) return r.message.id;
+    const event = r.uuid || (r.message?.id && r.message.id !== 'synthetic' && r.message.id !== '<synthetic>' ? r.message.id : '');
+    const scope = event || prompt.uuid || r.agentId || prompt.agentId || firstModel?.message.id || source;
+    return JSON.stringify(['agent-event', scope, prompt.timestamp, r.timestamp]);
+  };
+  const anchors = new Map();
+  for (const r of work) if (r.type === 'assistant') {
+    const t = ms(r);
+    const id = identify(r);
+    anchors.set(id, Math.max(anchors.get(id) ?? -Infinity, Number.isFinite(t) ? t : -Infinity));
+  }
+  if (!anchors.size) return;
+  const intervals = [], times = new Set();
+  const first = anchors.keys().next().value;
+  for (const [owner, start, end] of workIntervals(prompt, work, identify)) {
+    const id = owner ?? first;
+    if (!dropped?.has(id)) intervals.push([id, start, end]);
+    times.add(start);
+    times.add(end);
+  }
+  return { anchors, intervals, trace: { anchors: [...anchors].filter(([, t]) => Number.isFinite(t)), times: [...times] } };
+}
+
+function collectAgentTurns(turns, records, source) {
+  for (const { prompt, work } of transcriptTurns(records, startsTurn)) {
+    const turn = clockTurn(prompt, work, source);
+    if (turn) turns.push(turn);
+  }
+}
+
+function appendRange(ranges, id, start, end) {
+  if (!ranges.has(id)) ranges.set(id, []);
+  const list = ranges.get(id);
+  const last = list[list.length - 1];
+  if (last && last[1] === start) last[1] = end;
+  else list.push([start, end]);
+}
+
+// Overlap counts for independent agents. Within copies of a turn, subtract the time
+// already seen for its replies, even if a partial copy attributes a whole gap to one ID.
+function unpaidAgentTime(turns, booked = new Map(), savedTraces = []) {
+  const history = new Map(), earned = new Map();
+  if (!turns.length) return { earned, history };
+  const claimed = new Map();
+  for (const [id, ranges] of booked) if (ranges) claimed.set(id, ranges.map(r => [...r]));
+  // A shared reply identifies the common prefix even if each copy omitted different
+  // earlier replies. Work after the shared reply may belong to independent agents.
+  const known = new Set();
+  function remember(trace) {
+    if (!trace.anchors.length) return;
+    const key = JSON.stringify(trace);
+    if (known.has(key)) return;
+    known.add(key);
+    for (const [id, end] of trace.anchors) {
+      if (!history.has(id)) history.set(id, []);
+      history.get(id).push({ trace, end });
+    }
+  }
+  for (const trace of savedTraces) remember(trace);
+  for (const turn of turns) remember(turn.trace);
+  for (const { anchors, intervals } of turns.sort((a, b) => b.anchors.size - a.anchors.size || b.intervals.length - a.intervals.length)) {
+    const covered = [], prefixes = new Map();
+    for (const [id, end] of anchors) {
+      for (const range of claimed.get(id) || []) covered.push(range);
+      for (const old of history.get(id) || []) {
+        const until = Math.min(end, old.end);
+        prefixes.set(old.trace, Math.max(prefixes.get(old.trace) ?? -Infinity, until));
+      }
+    }
+    const boundaries = new Set();
+    for (const [trace, until] of prefixes) {
+      for (const t of trace.times) if (t <= until) boundaries.add(t);
+      for (const [id] of trace.anchors) for (const [from, to] of claimed.get(id) || []) {
+        if (from < until) covered.push([from, Math.min(to, until)]);
+      }
+    }
+    covered.sort((a, b) => a[0] - b[0]);
+    const times = [...boundaries].sort((a, b) => a - b);
+    let i = 0, j = 0;
+    function book(id, start, end) {
+      let at = start;
+      const add = until => {
+        if (until <= at) return;
+        appendRange(claimed, id, at, until);
+        if (booked.get(id) !== null) appendRange(earned, id, at, until);
+      };
+      while (i < covered.length && covered[i][0] < end) {
+        const [from, to] = covered[i];
+        add(from);
+        at = Math.max(at, to);
+        if (to > end) break;
+        i++;
+      }
+      add(end);
+    }
+    for (const [id, start, end] of intervals) {
+      // A gap looks idle in a partial transcript until another copy supplies a checkpoint.
+      let prev = start;
+      if (end - start > IDLE_MS) {
+        while (j < times.length && times[j] < end) {
+          const t = times[j++];
+          if (t <= prev) continue;
+          if (t - prev <= IDLE_MS) book(id, prev, t);
+          prev = t;
+        }
+      }
+      if (end - prev <= IDLE_MS) book(id, prev, end);
+    }
+  }
+  return { earned, history };
+}
+
+const rangeMs = ranges => ranges.reduce((sum, [from, to]) => sum + to - from, 0);
+
+function sessionStats(records, subagentRecords = [], sessionId = '') {
+  const info = sessionInfo(records);
+  if (!info) return null;
+  const messages = new Map();
+  collectUsage(messages, records);
+  const { agentWork, agentTraces, ...stats } = info;
+  const turns = [];
+  // Older callers pass a single flat transcript.
+  const transcripts = Array.isArray(subagentRecords[0]) ? subagentRecords : [subagentRecords];
+  for (const [index, agent] of transcripts.entries()) {
+    collectAgentTurns(turns, agent, index);
+    collectUsage(messages, agent);
+  }
+  for (const ranges of unpaidAgentTime(turns, agentWork, agentTraces).earned.values()) stats.agentMs += rangeMs(ranges);
+  return withUsage(stats, messages, finalCostRecord(records, sessionId)?.totalCostUSD ?? null);
 }
 
 // Same stamp and quoting as the band (hooks/band/metrics.ts), so the board reads both alike.
 const two = n => String(n).padStart(2, '0');
 const stamp = t => { const d = new Date(t); return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`; };
-const field = v => { const s = v === null || v === undefined ? '' : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
 
 function csvRow(sessionId, project, s) {
-  return [`${sessionId.slice(0, 8)}-${s.startedMs}`, stamp(s.startedMs), project, s.name, s.cost === null ? '' : s.cost.toFixed(2), s.turns,
-    (s.agentMs / 60000).toFixed(1), s.tokens, s.output, '', '', '', '', '', 'import', s.model].map(field).join(',');
+  return [`${sessionId}-${s.startedMs}`, stamp(s.startedMs), project, s.name, s.cost === null ? '' : s.cost.toFixed(2), s.turns,
+    (s.agentMs / 60000).toFixed(1), s.tokens, s.output, '', '', '', '', '', 'import', s.model].map(csvField).join(',');
 }
 
-// New rows go in after the ledger's own: a newer header replaces an older one, and a session
-// already recorded anywhere in the ledger (same session id prefix) is never imported twice.
-const sessionOf = row => row.slice(0, 9);
+// Deduplicate sessions across timestamps and projects. Old ledgers only know the first eight characters.
+function sessionOf(row) {
+  const key = rowKey(row);
+  return key.slice(0, key.lastIndexOf('-'));
+}
+
+const alreadyRecorded = (have, id) => have.has(id) || have.has(id.slice(0, 8));
+
 function mergeRows(existing, rows, have = new Set()) {
-  const kept = existing.split('\n').filter(l => l !== '' && !l.startsWith('key,'));
-  const added = rows.filter(r => !have.has(sessionOf(r)) && !kept.some(l => sessionOf(l) === sessionOf(r)));
+  const kept = ledgerRows(existing);
+  const recorded = new Set(have);
+  for (const row of kept) recorded.add(sessionOf(row));
+  const added = rows.filter(row => {
+    const id = sessionOf(row);
+    if (alreadyRecorded(recorded, id)) return false;
+    recorded.add(id);
+    return true;
+  });
   return { text: [CSV_HEADER, ...kept, ...added].join('\n') + '\n', added: added.length };
 }
 
 const TEMP = [os.tmpdir(), '/tmp/', '/private/tmp/', '/var/folders/', '/private/var/folders/'];
+const temporary = cwd => typeof cwd === 'string' && (TEMP.some(t => cwd.startsWith(t)) || cwd === '/tmp');
 // A worktree counts for its main repo: the desktop app's <repo>/.claude/worktrees/<name> even
 // after it is gone, and any git worktree through its common .git dir.
 function projectOf(cwd, cache) {
@@ -204,7 +483,7 @@ function projectOf(cwd, cache) {
       const git = spawnSync('git', ['-C', root, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' });
       if (git.status === 0 && /[\\/]\.git$/.test(git.stdout.trim())) root = path.dirname(git.stdout.trim());
     }
-    cache.set(cwd, path.basename(root.replace(/[\\/]+$/, '')));
+    cache.set(cwd, path.basename(root.replace(/[\\/]+$/, '')) || root);
   }
   return cache.get(cwd);
 }
@@ -213,57 +492,761 @@ function ledgerDir() {
   return path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'ponytail', 'band');
 }
 
+function readSession(id, copies) {
+  let accepts = legacyPrompt;
+  const best = new Map();
+  let own = null;
+  let start = Infinity;
+  const messages = new Map();
+  const agentFiles = new Map();
+  for (const copy of copies) {
+    let records;
+    try { records = readRecords(copy.p, copy); } catch (e) { records = []; }
+    if (temporary(copy.cwd)) continue;
+    for (const r of records) {
+      const t = ms(r);
+      if (t < start) start = t;
+    }
+    accepts = promptRule(records, accepts);
+    // A later copy can supply SDK evidence. Keep the longest explicitly interactive candidate too.
+    const rules = copies.length > 1 && accepts === legacyPrompt ? [legacyPrompt, interactivePrompt] : [accepts];
+    for (const rule of rules) {
+      if (!copy.cwd || records.length <= (best.get(rule)?.length || 0)) continue;
+      const info = sessionInfo(records, rule);
+      if (info && Number.isFinite(info.startedMs)) best.set(rule, { info, cwd: copy.cwd, length: records.length });
+    }
+    if (copies.length === 1 && !best.size) continue;
+    const cost = finalCostRecord(records, id)?.totalCostUSD ?? null;
+    if (cost !== null && (own === null || cost > own)) own = cost;
+    collectUsage(messages, records);
+    let files;
+    try { files = fs.readdirSync(copy.sub); } catch (e) { continue; }
+    for (const file of files.filter(f => /^agent-.*\.jsonl$/.test(f))) {
+      if (!agentFiles.has(file)) agentFiles.set(file, []);
+      agentFiles.get(file).push(path.join(copy.sub, file));
+    }
+  }
+  const selected = best.get(accepts);
+  if (!selected) return;
+
+  const agentTurns = [];
+  for (const [name, files] of agentFiles) {
+    // Worktrees may have overlapping or partial copies of the same agent's timeline.
+    const copies = [];
+    for (const file of files) {
+      let records;
+      try { records = readRecords(file); } catch (e) { continue; }
+      collectUsage(messages, records);
+      copies.push(records);
+    }
+    collectAgentTurns(agentTurns, copies.length > 1 ? mergeAgentCopies(copies) : copies[0] || [], name);
+  }
+  return { id, copies, accepts, ...selected, start, own, messages, agentTurns };
+}
+
+// Shared events anchor partial copies. Between anchors take the earlier head of the two
+// remaining streams. Sorting a single stream would turn out-of-order replies into active time.
+function mergeAgentCopies(copies) {
+  let merged = new Map();
+  for (const records of copies) {
+    const incoming = new Map();
+    for (const r of records) {
+      const kind = startsTurn(r) ? 'prompt' : r.type === 'assistant' ? 'reply' : toolResult(r) ? 'tool' : '';
+      if (!kind) continue;
+      incoming.set(JSON.stringify([r.timestamp, kind, r.message?.id]), r);
+    }
+    const next = new Map();
+    const left = merged.entries(), right = incoming.entries();
+    let a = left.next().value, b = right.next().value;
+    while (a || b) {
+      if (!a || (b && !merged.has(b[0]) && (incoming.has(a[0]) || ms(b[1]) < ms(a[1])))) {
+        next.set(b[0], b[1]);
+        incoming.delete(b[0]);
+        b = right.next().value;
+      } else {
+        next.set(a[0], a[1]);
+        merged.delete(a[0]);
+        if (b && a[0] === b[0]) {
+          incoming.delete(b[0]);
+          b = right.next().value;
+        }
+        a = left.next().value;
+      }
+    }
+    merged = next;
+  }
+  return [...merged.values()];
+}
+
+// Only reply IDs and usage survive the scan. Reread main transcripts for timing only when a fork lost replies.
+function forkInfo(session, dropped, lastWorkMs, onlyCharge) {
+  let own = null;
+  let costTime = NaN;
+  let longest = 0;
+  let info;
+  for (const copy of session.copies) {
+    if (!copy.digest || temporary(copy.cwd)) continue;
+    const records = readRecords(copy.p, copy);
+    const cost = finalCostRecord(records, session.id, dropped);
+    if (cost) {
+      // Subagent work can appear only in a separate file. Its timestamp relates it to the main cost.
+      const costMs = ms(cost);
+      const coversWork = Number.isFinite(costMs) && Number.isFinite(lastWorkMs)
+        ? costMs >= lastWorkMs : records.some(r => reply(r) && !dropped.has(r.message.id));
+      if ((onlyCharge || coversWork) && (own === null || cost.totalCostUSD > own)) {
+        own = cost.totalCostUSD;
+        costTime = costMs;
+      }
+    }
+    if (!copy.cwd || records.length <= longest) continue;
+    const candidate = sessionInfo(records, session.accepts, dropped);
+    if (candidate && Number.isFinite(candidate.startedMs)) {
+      longest = records.length;
+      info = candidate;
+    }
+  }
+  return { info, own, costTime };
+}
+
+function combinedMessages(sessions) {
+  const best = new Map();
+  for (const session of sessions) {
+    for (const [id, message] of session.messages) {
+      const prior = best.get(id);
+      if (!prior?.usage) best.set(id, message);
+      else if (message.usage) best.set(id, { ...prior, usage: combineUsage(prior.usage, message.usage) });
+    }
+  }
+  return best;
+}
+
+function prepareSession(session, dropped) {
+  if (!dropped.size) return { info: session.info, own: session.own };
+  const models = new Map();
+  let firstWorkMs = Infinity, lastWorkMs = -Infinity;
+  for (const [id, message] of session.messages) {
+    if (dropped.has(id)) continue;
+    firstWorkMs = Math.min(firstWorkMs, message.firstMs);
+    lastWorkMs = Math.max(lastWorkMs, message.lastMs);
+    models.set(message.model, (models.get(message.model) || 0) + 1);
+  }
+  return { ...forkInfo(session, dropped, lastWorkMs, !models.size), models, firstWorkMs };
+}
+
+function retainedInfo(session, { info, own, costTime, models, firstWorkMs }, extra) {
+  if (info) return { ...info, own };
+  if (!models.size && !(own > 0) && !extra) return null;
+  // All main replies were copied. Subagent usage and updated counters do not start a turn.
+  const model = [...models.keys()].sort((a, b) => models.get(b) - models.get(a))[0] || extra?.model || '';
+  const startedMs = [firstWorkMs, extra?.lastMs, costTime, session.info.startedMs].find(Number.isFinite);
+  return { ...session.info, model, startedMs, turns: 0, agentMs: 0, own };
+}
+
+// Match shared estimates to reported charges. Reverse edges let a bill move from one reply
+// to another when a second bill covers only the first (a capacitated bipartite matching).
+function coverSharedPrices(pricing) {
+  const participants = new Map();
+  for (const [id, row] of pricing.entries()) {
+    for (const item of row.items) {
+      const key = typeof item === 'string' ? item : item[0];
+      if (!participants.has(key)) participants.set(key, []);
+      participants.get(key).push(id);
+    }
+  }
+  const source = [], sink = [];
+  function connect(from, to, capacity) {
+    const back = { to: from, capacity: 0 };
+    const edge = { to, capacity, back };
+    back.back = edge;
+    from.push(edge);
+    to.push(back);
+    return edge;
+  }
+  const bills = new Map();
+  for (const [sessionId, row] of pricing.entries()) {
+    if (row.stats.estimate === null) continue;
+    let privateCost = row.stats.estimate;
+    for (const item of row.items) {
+      if (typeof item === 'string') continue;
+      const [id, , , price] = item;
+      if (!(price > 0) || participants.get(id).length < 2) continue;
+      row.prices.set(id, price);
+      row.sharedPrice += price;
+      privateCost -= price;
+    }
+    const own = Math.min(row.stats.own || 0, row.saved === undefined ? Infinity : row.saved || 0);
+    row.base = Math.max(own, privateCost, 0);
+    const available = own - Math.max(0, privateCost);
+    if (available > 0) {
+      const bill = [];
+      bills.set(sessionId, bill);
+      connect(source, bill, available);
+    }
+  }
+  if (!bills.size) return;
+  const groups = [];
+  const pendingOwners = [];
+  for (const row of pricing.values()) {
+    if (!row.prices.size) continue;
+    const owner = [];
+    const byBills = new Map();
+    for (const [id, price] of row.prices) {
+      const eligible = participants.get(id).filter(s => bills.has(s));
+      if (!eligible.length) continue;
+      // Replies seen by exactly the same processes share one edge, even for long copied histories.
+      const key = eligible.join('\0');
+      let group = byBills.get(key);
+      if (!group) {
+        const node = [];
+        for (const bill of eligible) connect(bills.get(bill), node, Infinity);
+        group = { row, edge: connect(node, owner, 0) };
+        byBills.set(key, group);
+        groups.push(group);
+      }
+      group.edge.capacity += price;
+    }
+    if (!byBills.size) continue;
+    if (row.saved === undefined) pendingOwners.push(owner);
+    else if (row.saved !== null) {
+      // Only a discount visible in the immutable row can have consumed a shared charge.
+      const gross = row.base + row.sharedPrice;
+      const used = gross.toFixed(2) === row.saved.toFixed(2) ? 0 : Math.max(0, gross - row.saved);
+      if (used > 0) connect(owner, sink, used);
+    }
+  }
+  for (;;) {
+    const via = new Map([[source, null]]);
+    const queue = [source];
+    for (let i = 0; i < queue.length && !via.has(sink); i++) {
+      for (const edge of queue[i]) {
+        if (edge.capacity <= 0 || via.has(edge.to)) continue;
+        via.set(edge.to, edge);
+        queue.push(edge.to);
+      }
+    }
+    if (!via.has(sink)) {
+      if (!pendingOwners.length) break;
+      // Preserve discounts already written before matching available charges to new rows.
+      for (const owner of pendingOwners) connect(owner, sink, Infinity);
+      pendingOwners.length = 0;
+      continue;
+    }
+    const path = [];
+    let amount = Infinity;
+    for (let at = sink; at !== source;) {
+      const edge = via.get(at);
+      path.push(edge);
+      amount = Math.min(amount, edge.capacity);
+      at = edge.back.to;
+    }
+    for (const edge of path) {
+      edge.capacity -= amount;
+      edge.back.capacity += amount;
+    }
+  }
+  for (const { row, edge } of groups) row.covered += edge.back.capacity;
+}
+
+// Old rows contain only totals. Accept a prefix only if it reproduces the stored row, including its turns.
+function savedPrefix(session, row) {
+  if (!row || session.copies.length !== 1) return;
+  const tokens = Number(/^(?:(?:"(?:[^"]|"")*"|[^",]*),){7}(\d+),/.exec(row)?.[1]);
+  if (!Number.isSafeInteger(tokens)) return;
+  const copy = session.copies[0];
+  const records = readRecords(copy.p, copy);
+  const seen = new Map();
+  let total = 0, start = -1, end = records.length;
+  for (let i = 0; i < records.length; i++) {
+    const r = records[i];
+    if (!reply(r) || !r.message.id) continue;
+    const before = seen.get(r.message.id)?.usage;
+    collectUsage(seen, [r]);
+    const after = seen.get(r.message.id).usage;
+    total += (after ? tokenCount(after) : 0) - (before ? tokenCount(before) : 0);
+    if (total === tokens && start < 0) start = i + 1;
+    if (total > tokens && end === records.length) end = i;
+  }
+  if (start < 0 || seen.size !== session.messages.size) return;
+  for (const [id, message] of seen) {
+    const combined = session.messages.get(id);
+    if (!combined || tokenCount(message.usage || {}) !== tokenCount(combined.usage || {})) return;
+  }
+  // A rename, tool result or cost record can change the CSV while its token count stays the same.
+  for (let cut = start; cut <= end; cut++) {
+    const prefix = records.slice(0, cut);
+    const stats = sessionStats(prefix, [], session.id);
+    if (!stats || csvRow(session.id, session.project, stats) !== row) continue;
+    const messages = new Map();
+    collectUsage(messages, prefix);
+    return { own: stats.own, items: [...messages].map(([id, message]) => usageItem(id, message)) };
+  }
+}
+
+function usageItem(id, { model, usage }) {
+  return usage ? [id, tokenCount(usage), usage.output_tokens || 0, replyCost(model, usage)] : [id, 0, 0, 0];
+}
+
+// A string is a copied reply. A tuple records only the tokens, output and price booked in this row.
+// Publish the immutable receipt first. The CSV's hash commits to exactly those counters.
+function saveReceipt(dir, stats, previous, cursors) {
+  const chunk = previous ? [stats.own, stats.items, previous, cursors] : [stats.own, stats.items];
+  if (stats.agentWork?.size) chunk[4] = [...stats.agentWork];
+  if (stats.agentTraces?.size) chunk[5] = [...stats.agentTraces];
+  if (stats.agentMs !== undefined) chunk[6] = Number((stats.agentMs / 60000).toFixed(1));
+  const data = JSON.stringify(chunk);
+  const hash = createHash('sha256').update(data).digest('hex');
+  const folder = path.join(dir, 'import-usage');
+  fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+  atomicWrite(path.join(folder, hash + '.json'), data);
+  return 'v2.' + hash;
+}
+
+function rowUsage(raw) {
+  const fields = /^(?:(?:"(?:[^"]|"")*"|[^",]*),){5}(\d+),(\d+(?:\.\d+)?),(\d+),(\d+),/.exec(raw);
+  return fields && { turns: Number(fields[1]), minutes: Number(fields[2]), tokens: Number(fields[3]), output: Number(fields[4]) };
+}
+
+function readReceipt(raw, dir, session) {
+  let ref = importUsageRef(raw);
+  if (!ref) return;
+  const merged = new Map(), visited = new Set(), agentWork = new Map(), agentTraces = [];
+  let own, cursors, verifiedMinutes, tokens = 0, output = 0;
+  while (ref) {
+    if (visited.has(ref)) throw new Error('Circular import receipt');
+    visited.add(ref);
+    let data;
+    if (/^v2\.[a-f0-9]{64}$/.test(ref)) {
+      const hash = ref.slice(3);
+      const file = path.join(dir, 'import-usage', hash + '.json');
+      data = fs.readFileSync(file, 'utf8');
+      if (createHash('sha256').update(data).digest('hex') !== hash) throw new Error('Invalid import receipt: ' + file);
+    } else if (/^v1\.[A-Za-z0-9_-]+$/.test(ref)) data = Buffer.from(ref.slice(3), 'base64url').toString('utf8');
+    else return;
+    let chunk;
+    try { chunk = JSON.parse(data); } catch { return; }
+    if (!Array.isArray(chunk)) return;
+    const [bill, items, previous, positions, timing, traces, minutes] = chunk;
+    if (verifiedMinutes === undefined && Number.isFinite(minutes)) verifiedMinutes = minutes;
+    const money = n => n === null || Number.isFinite(n) && n >= 0;
+    const count = n => Number.isSafeInteger(n) && n >= 0;
+    if (!money(bill) || !Array.isArray(items)) return;
+    if (timing != null) {
+      if (!Array.isArray(timing)) return;
+      for (const entry of timing) {
+        if (!Array.isArray(entry) || typeof entry[0] !== 'string' || !Array.isArray(entry[1])) return;
+        if (!entry[1].every(r => Array.isArray(r) && r.length === 2 && r.every(Number.isSafeInteger) && r[0] < r[1])) return;
+        agentWork.set(entry[0], (agentWork.get(entry[0]) || []).concat(entry[1]));
+      }
+    }
+    if (traces != null) {
+      if (!Array.isArray(traces) || !traces.every(trace => Array.isArray(trace?.times) && trace.times.every(Number.isSafeInteger)
+        && Array.isArray(trace.anchors) && trace.anchors.every(
+          anchor => Array.isArray(anchor) && typeof anchor[0] === 'string' && Number.isSafeInteger(anchor[1])))) return;
+      for (const trace of traces) agentTraces.push(trace);
+    }
+    if (visited.size === 1) { own = bill; cursors = positions; }
+    for (const item of items) {
+      if (typeof item === 'string') {
+        if (!merged.has(item)) merged.set(item, item);
+        continue;
+      }
+      if (!Array.isArray(item) || item.length !== 4 || typeof item[0] !== 'string'
+        || !count(item[1]) || !count(item[2]) || !money(item[3])) return;
+      tokens += item[1];
+      output += item[2];
+      const prior = merged.get(item[0]);
+      if (Array.isArray(prior)) {
+        prior[1] += item[1]; prior[2] += item[2];
+        prior[3] = prior[3] === null || item[3] === null ? null : prior[3] + item[3];
+      } else merged.set(item[0], item);
+    }
+    ref = previous;
+  }
+  const totals = rowUsage(raw);
+  if (!totals || tokens > totals.tokens || output > totals.output) return;
+  const timeMatches = verifiedMinutes === totals.minutes;
+  const items = [...merged.values()];
+  if (session && tokens < totals.tokens) {
+    const extra = [];
+    for (const [id, message] of session.messages) {
+      if (merged.has(id)) continue;
+      const item = usageItem(id, message);
+      extra.push(item);
+      tokens += item[1];
+      output += item[2];
+      if (tokens >= totals.tokens) break;
+    }
+    if (tokens === totals.tokens && output === totals.output) return { own: savedCost(raw), items: items.concat(extra), agentWork, agentTraces, timeMatches };
+  }
+  return { own, items, cursors, tokens, output, agentWork, agentTraces, timeMatches };
+}
+
+function matchedUsage(messages, billed, prior, target) {
+  const added = [], updates = [];
+  let tokens = prior.tokens, output = prior.output;
+  for (const [id, message] of messages) {
+    const old = billed.get(id);
+    const item = usageItem(id, message);
+    if (old === undefined) {
+      added.push(item); tokens += item[1]; output += item[2];
+    } else if (Array.isArray(old)) {
+      item[1] = Math.max(0, item[1] - old[1]);
+      item[2] = Math.max(0, item[2] - old[2]);
+      item[3] = old[3] === null || item[3] === null ? null : Math.max(0, item[3] - old[3]);
+      if (item[1] || item[2]) updates.push(item);
+    }
+  }
+  if (tokens !== target.tokens || output !== target.output) {
+    for (const item of updates) { added.push(item); tokens += item[1]; output += item[2]; }
+  }
+  if (tokens === target.tokens && output === target.output) return added;
+}
+
+// Live writes extend a resumed task's receipt while its transcript is still available.
+// The new file records only the increment, so earlier reply histories are not copied on every turn.
+function liveReceipt({ file, row, transcript, agentId, turnDurationMs }, priorRow) {
+  if (path.basename(transcript) !== sessionOf(row) + '.jsonl') return;
+  const dir = path.dirname(file);
+  const target = rowUsage(row);
+  const prior = readReceipt(priorRow, dir);
+  if (!target || !prior || target.tokens < prior.tokens) return;
+  const previous = rowUsage(priorRow);
+  const addedMs = Math.round((target.minutes - previous.minutes) * 60000);
+  const mainTurns = target.turns - previous.turns;
+  const checkTime = prior.timeMatches && (addedMs > 0 || mainTurns > 0 || (agentId && Number.isFinite(turnDurationMs) && turnDurationMs >= 0));
+  const billed = new Map(prior.items.map(i => [typeof i === 'string' ? i : i[0], i]));
+  // Each snapshot rounds to 0.1 minute. Their difference can be off by less than six seconds.
+  const fits = duration => Number.isFinite(duration) && duration >= 0 && Math.abs(duration - addedMs) < 6000;
+  let mainMs, mainTiming;
+  if (target.tokens === prior.tokens && !checkTime) return;
+
+  const agentTurns = [];
+  const messages = new Map(), cursors = { ...prior.cursors };
+  const collect = (name, filename) => {
+    const source = { previous: prior.cursors?.[name] };
+    const records = readRecords(filename, source);
+    collectUsage(messages, records);
+    if (checkTime) {
+      if (name === 'main') {
+        if (mainTurns > 0) {
+          mainTiming = sessionInfo(records, promptRule(records), billed);
+          if (mainTiming?.turns !== mainTurns) mainTiming = null;
+          if (!agentId && mainTurns === 1 && Number.isFinite(turnDurationMs)) mainMs = turnDurationMs;
+          else if (mainTiming) mainMs = mainTiming.agentMs;
+        }
+      } else if (!fits(mainMs) && (!agentId || name === `agent-${agentId}.jsonl`)) {
+        collectAgentTurns(agentTurns, source.previous ? readRecords(filename) : records, name);
+      }
+    }
+    if (source.cursor) cursors[name] = source.cursor;
+    else delete cursors[name];
+  };
+  let added;
+  try {
+    if (!agentId) {
+      collect('main', transcript);
+      added = matchedUsage(messages, billed, prior, target);
+    }
+    // A worker can already be logging tokens while another completion is being saved.
+    // Read only the completing worker. Keep the other files' cursors for their own events.
+    if (agentId || !added || (checkTime && !fits(mainMs))) {
+      const sub = path.join(path.dirname(transcript), sessionOf(row), 'subagents');
+      for (const entry of fs.readdirSync(sub, { withFileTypes: true })) {
+        if (entry.isFile() && /^agent-.*\.jsonl$/.test(entry.name) && (!agentId || entry.name === `agent-${agentId}.jsonl`)) {
+          collect(entry.name, path.join(sub, entry.name));
+        }
+      }
+      added = matchedUsage(messages, billed, prior, target);
+    }
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
+  }
+  if (added) {
+    const stats = { own: savedCost(row), items: added };
+    if (fits(mainMs)) {
+      stats.agentMs = target.minutes * 60000;
+      if (mainTiming && fits(mainTiming.agentMs)) {
+        stats.agentWork = mainTiming.agentWork;
+        stats.agentTraces = mainTiming.agentTraces;
+      }
+    }
+    if (agentTurns.length) {
+      const booked = new Map(prior.agentWork);
+      for (const id of billed.keys()) if (!booked.has(id)) booked.set(id, null);
+      if (mainTiming) for (const [id, ranges] of mainTiming.agentWork) {
+        if (booked.get(id) !== null) booked.set(id, (booked.get(id) || []).concat(ranges));
+      }
+      const { earned, history } = unpaidAgentTime(agentTurns, booked, [...prior.agentTraces, ...(mainTiming?.agentTraces || [])]);
+      let measured = 0;
+      for (const ranges of earned.values()) measured += rangeMs(ranges);
+      if ((measured > 0 || (agentId && turnDurationMs === 0)) && fits((mainMs ?? 0) + measured)) {
+        stats.agentMs = target.minutes * 60000;
+        stats.agentWork = new Map(mainTiming?.agentWork);
+        stats.agentTraces = new Set(mainTiming?.agentTraces);
+        for (const turn of agentTurns) for (const id of turn.anchors.keys()) {
+          if (!billed.has(id) && !stats.agentWork.has(id)) stats.agentWork.set(id, []);
+        }
+        for (const [id, ranges] of earned) {
+          stats.agentWork.set(id, (stats.agentWork.get(id) || []).concat(ranges));
+          for (const { trace } of history.get(id) || []) stats.agentTraces.add(trace);
+        }
+      }
+    }
+    if (!added.length && stats.agentMs === undefined) return;
+    return saveReceipt(dir, stats, importUsageRef(priorRow), cursors);
+  }
+}
+
+function planRows(sessions, recorded, best, dir) {
+  const planned = new Map();
+  if (sessions.every(s => alreadyRecorded(recorded, s.id))) return planned;
+  const pricing = [];
+  const paid = new Map(), booked = new Map(), savedTraces = [];
+  function account(id, info, items, raw) {
+    const stats = { ...info, tokens: 0, output: 0, estimate: 0 };
+    if (raw !== undefined) {
+      for (const trace of info.agentTraces || []) savedTraces.push(trace);
+      for (const [key, ranges] of info.agentWork || []) {
+        if (info.timeMatches === false || booked.get(key) === null) booked.set(key, null);
+        else booked.set(key, (booked.get(key) || []).concat(ranges));
+      }
+    }
+    for (const item of items) {
+      if (typeof item === 'string') continue;
+      const [key, tokens, output, price] = item;
+      // Old receipts identify the reply but cannot prove how much of its time was saved.
+      if (raw !== undefined && !info.agentWork?.has(key)) booked.set(key, null);
+      stats.tokens += tokens;
+      stats.output += output;
+      stats.estimate = price === null || stats.estimate === null ? null : stats.estimate + price;
+      const prior = paid.get(key) || [0, 0, 0];
+      paid.set(key, [prior[0] + tokens, prior[1] + output, prior[2] === null || price === null ? null : prior[2] + price]);
+    }
+    stats.cost = Math.max(stats.own || 0, stats.estimate || 0) || null;
+    const saved = raw === undefined ? undefined : savedCost(raw);
+    pricing.push({ stats, saved, items, prices: new Map(), sharedPrice: 0, covered: 0 });
+    if (raw === undefined) {
+      stats.items = items;
+      planned.set(id, stats);
+    }
+  }
+  const olderRows = new Map();
+  const byId = new Map(sessions.map(s => [s.id, s]));
+  for (const [id, raw] of recorded) {
+    for (const row of ledgerRows(raw)) {
+      const receipt = readReceipt(row, dir, byId.get(id));
+      if (receipt) account(id, receipt, receipt.items, row);
+      else olderRows.set(id, olderRows.has(id) ? olderRows.get(id) + '\n' + row : row);
+    }
+  }
+  const legacy = [];
+  for (const session of sessions) {
+    const raw = olderRows.get(session.id) ?? olderRows.get(session.id.slice(0, 8));
+    if (raw === undefined) continue;
+    const prefix = savedPrefix(session, raw);
+    if (prefix) account(session.id, prefix, prefix.items, raw);
+    else legacy.push(session);
+  }
+  // Establish which main intervals each row actually owns before charging worker copies.
+  const pending = [...legacy, ...sessions.filter(s => !alreadyRecorded(recorded, s.id))];
+  const claimed = new Set(paid.keys()), prepared = new Map();
+  for (const session of pending) {
+    const dropped = new Set();
+    for (const id of session.messages.keys()) {
+      if (claimed.has(id)) dropped.add(id);
+      claimed.add(id);
+    }
+    const result = prepareSession(session, dropped);
+    prepared.set(session, result);
+    if (!result.info) continue;
+    for (const [id, ranges] of result.info.agentWork) {
+      if (booked.get(id) !== null) booked.set(id, (booked.get(id) || []).concat(ranges));
+    }
+    for (const trace of result.info.agentTraces) savedTraces.push(trace);
+  }
+  const { earned, history } = unpaidAgentTime(sessions.flatMap(s => s.agentTurns), booked, savedTraces);
+  for (const session of pending) {
+    const raw = olderRows.get(session.id) ?? olderRows.get(session.id.slice(0, 8));
+    const base = prepared.get(session);
+    const items = [];
+    let extra;
+    const agentWork = new Map(base.info?.agentWork), agentTraces = new Set(base.info?.agentTraces);
+    let agentMs = 0;
+    function bookTime(id, alreadyPaid) {
+      const ranges = earned.get(id);
+      if (!alreadyPaid || ranges?.length) {
+        agentWork.set(id, (agentWork.get(id) || []).concat(ranges || []));
+        if (ranges) agentMs += rangeMs(ranges);
+        for (const { trace } of history.get(id) || []) agentTraces.add(trace);
+      }
+      earned.delete(id);
+    }
+    for (const [id, message] of session.messages) {
+      const item = usageItem(id, best.get(id));
+      const prior = paid.get(id);
+      bookTime(id, prior);
+      if (!prior) { items.push(item); continue; }
+      item[1] = Math.max(0, item[1] - prior[0]);
+      item[2] = Math.max(0, item[2] - prior[1]);
+      item[3] = item[3] === null || prior[2] === null ? null : Math.max(0, item[3] - prior[2]);
+      if (item[1] || item[2] || item[3] > 1e-10 || agentWork.get(id)?.length) {
+        items.push(item);
+        extra ??= message;
+      } else items.push(id);
+    }
+    for (const turn of session.agentTurns) {
+      for (const [id, end] of turn.anchors) {
+        if (session.messages.has(id) || (agentWork.has(id) && !earned.has(id))) continue;
+        if (earned.has(id)) extra ??= { lastMs: end };
+        bookTime(id, booked.has(id));
+      }
+    }
+    const info = retainedInfo(session, base, extra);
+    if (info) {
+      info.agentMs += agentMs;
+      info.agentWork = agentWork;
+      info.agentTraces = agentTraces;
+      account(session.id, info, items, raw);
+    }
+  }
+  coverSharedPrices(pricing);
+  for (const row of pricing.values()) {
+    if (row.saved === undefined && row.sharedPrice > 0) row.stats.cost = row.base + Math.max(0, row.sharedPrice - row.covered);
+  }
+  return planned;
+}
+
+function savedCost(csv) {
+  // cost_usd follows the first four CSV fields. A quoted task title may include commas and newlines.
+  const costField = /^(?:(?:"(?:[^"]|"")*"|[^",]*),){4}("?)([^",]*)\1(?:,|$)/;
+  let total = 0;
+  for (const row of ledgerRows(csv)) {
+    const raw = costField.exec(row)?.[2].trim();
+    const cost = raw ? Number(raw) : NaN;
+    if (!Number.isFinite(cost) || cost < 0) return null;
+    total += cost;
+  }
+  return total;
+}
+
+function recordedSessions(dir, current, existing = '') {
+  const have = new Map();
+  function collect(csv) {
+    for (const row of ledgerRows(csv)) {
+      const id = sessionOf(row);
+      have.set(id, have.has(id) ? have.get(id) + '\n' + row : row);
+    }
+  }
+  for (const name of fs.readdirSync(dir).sort()) {
+    if (!name.endsWith('.csv')) continue;
+    const file = path.join(dir, name);
+    if (file === current) { collect(existing); continue; }
+    try {
+      if (fs.statSync(file).isFile()) collect(fs.readFileSync(file, 'utf8'));
+    } catch (e) {
+      if (e.code !== 'ENOENT') throw e;
+    }
+  }
+  return have;
+}
+
+// Publish the owner before dependent forks so a failed project write can be retried.
+function writeStages(sessions, planned) {
+  const stages = [];
+  const order = new Map();
+  for (const s of sessions) {
+    if (!planned.has(s.id)) continue;
+    const items = planned.get(s.id).items;
+    let stage = 0;
+    for (const item of items) {
+      if (typeof item === 'string' && order.has(item)) stage = Math.max(stage, order.get(item) + 1);
+    }
+    for (const item of items) if (Array.isArray(item)) order.set(item[0], stage);
+    const projects = stages[stage] ??= new Map();
+    if (!projects.has(s.file)) projects.set(s.file, []);
+    projects.get(s.file).push(s);
+  }
+  return stages;
+}
+
 function run() {
   const root = path.join(getClaudeDir(), 'projects');
-  const byProject = new Map();
   const roots = new Map();
   let dirs = [];
   try { dirs = fs.readdirSync(root); } catch (e) { return { sessions: 0, added: 0 }; }
-  let sessions = 0;
+  const sources = new Map();
   for (const dir of dirs) {
     let files = [];
     try { files = fs.readdirSync(path.join(root, dir)).filter(f => f.endsWith('.jsonl')); } catch (e) { continue; }
     for (const file of files) {
       const p = path.join(root, dir, file);
-      // The working dir sits in the first records; scratch and temp dirs are never real projects.
       let head = '';
-      try { const fd = fs.openSync(p, 'r'); const b = Buffer.alloc(65536); head = b.toString('utf8', 0, fs.readSync(fd, b, 0, b.length, 0)); fs.closeSync(fd); } catch (e) { continue; }
-      const m = /"cwd":"((?:[^"\\]|\\.)*)"/.exec(head);
-      if (!m) continue;
-      const cwd = JSON.parse(`"${m[1]}"`);
-      if (TEMP.some(t => cwd.startsWith(t)) || cwd === '/tmp') continue;
-      // A session's first prompt is typed by a person; automated runs (benchmarks, `claude -p`) never are.
-      if (head.includes('"type":"user"') && !/"turnOrigin":"human"|"origin":\{"kind":"human"/.test(head)) continue;
+      let fd;
+      try {
+        fd = fs.openSync(p, 'r');
+        const buf = Buffer.alloc(65536);
+        head = buf.toString('utf8', 0, fs.readSync(fd, buf, 0, buf.length, 0));
+      } catch (e) { continue; } finally { if (fd !== undefined) fs.closeSync(fd); }
+      let cwd;
+      try {
+        const first = JSON.parse(head.split('\n', 1)[0]);
+        if (typeof first.cwd === 'string') cwd = first.cwd;
+      } catch (e) {}
+      if (temporary(cwd)) continue;
       const id = file.slice(0, -'.jsonl'.length);
-      let records;
-      try { records = readRecords(p); } catch (e) { continue; }
-      const sub = path.join(root, dir, id, 'subagents');
-      let subRecords = [];
-      try { subRecords = fs.readdirSync(sub).filter(f => /^agent-.*\.jsonl$/.test(f)).flatMap(f => readRecords(path.join(sub, f))); } catch (e) {}
-      const stats = sessionStats(records, subRecords, id);
-      if (!stats || !Number.isFinite(stats.startedMs)) continue;
-      sessions++;
-      const project = projectOf(cwd, roots);
-      if (!byProject.has(project)) byProject.set(project, []);
-      byProject.get(project).push(csvRow(id, project, stats));
+      if (!sources.has(id)) sources.set(id, []);
+      sources.get(id).push({ cwd, p, sub: path.join(root, dir, id, 'subagents') });
     }
   }
+  const loaded = [];
+  for (const [id, copies] of sources) {
+    const session = readSession(id, copies);
+    if (!session) continue;
+    session.project = projectOf(session.cwd, roots);
+    session.file = session.project.replace(/[^\w.-]/g, '_') + '.csv';
+    loaded.push(session);
+  }
+  // Commit owners before any fork that depends on them, including across project files.
+  // A fork can copy the parent's first timestamp too. A strict subset of its replies belongs first.
+  loaded.sort((a, b) => a.start - b.start || a.messages.size - b.messages.size || (a.id < b.id ? -1 : 1));
+  const best = combinedMessages(loaded);
   const dir = ledgerDir();
   fs.mkdirSync(dir, { recursive: true });
-  const have = new Set();
-  for (const f of fs.readdirSync(dir).filter(f => f.endsWith('.csv'))) {
-    try { fs.readFileSync(path.join(dir, f), 'utf8').split('\n').forEach(l => l && !l.startsWith('key,') && have.add(sessionOf(l))); } catch (e) {}
-  }
+  if (!loaded.length) return { sessions: 0, added: 0 };
   let added = 0;
-  for (const [project, rows] of byProject) {
-    const file = path.join(dir, `${project.replace(/[^\w.-]/g, '_')}.csv`);
-    let existing = '';
-    try { existing = fs.readFileSync(file, 'utf8'); } catch (e) {}
-    const merged = mergeRows(existing, rows, have);
-    if (merged.added > 0) fs.writeFileSync(file, merged.text);
-    added += merged.added;
-  }
-  return { sessions, added };
+  let changed;
+  do {
+    const recorded = recordedSessions(dir);
+    const planned = planRows(loaded, recorded, best, dir);
+    changed = false;
+    for (const projects of writeStages(loaded, planned)) {
+      for (const [name, batch] of projects) {
+        const rows = batch.map(s => {
+          const stats = planned.get(s.id);
+          return csvRow(s.id, s.project, stats) + ',' + saveReceipt(dir, stats);
+        });
+        const file = path.join(dir, name);
+        let inserted = 0;
+        updateLedger(file, existing => {
+          const have = recordedSessions(dir, file, existing);
+          // Another importer or the live hook can claim a reply while we calculate outside the lock.
+          changed = have.size !== recorded.size;
+          for (const [id, rows] of have) {
+            if (recorded.get(id) !== rows) { changed = true; break; }
+          }
+          if (changed) return null;
+          const merged = mergeRows(existing, rows, have.keys());
+          inserted = merged.added;
+          return inserted ? merged.text : null;
+        });
+        if (changed) break;
+        added += inserted;
+        for (const row of rows) recorded.set(sessionOf(row), row);
+      }
+      if (changed) break;
+    }
+  } while (changed);
+  return { sessions: loaded.length, added };
 }
 
 if (require.main === module) {
@@ -271,4 +1254,4 @@ if (require.main === module) {
   process.stdout.write(`ponytail band import: ${sessions} past sessions found, ${added} new rows in the board.\n`);
 }
 
-module.exports = { CSV_HEADER, PRICES, replyCost, sessionStats, csvRow, mergeRows, readRecords, run };
+module.exports = { CSV_HEADER, PRICES, replyCost, sessionStats, csvRow, mergeRows, readRecords, liveReceipt, run };
