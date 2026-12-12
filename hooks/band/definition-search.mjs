@@ -1,11 +1,12 @@
-// Top-level definitions per language, close to ponytail-map.js, plus plain JS functions.
+// Top-level definitions per language, close to ponytail-map.js, plus plain JS functions and generator methods.
 // shortcut: regex, not a parser; nested and dynamic definitions are missed. Use tree-sitter if it matters.
 /** @type {[string[], RegExp[]][]} */
 const DEFS = [
   [['.py'], [/^(?:async\s+)?def\s+([A-Za-z]\w*)/gm, /^class\s+([A-Za-z]\w*)/gm]],
   [['.js', '.jsx', '.ts', '.tsx', '.mjs', '.mjsx', '.mts', '.mtsx', '.cjs', '.cjsx', '.cts', '.ctsx'], [
-    /^export\s+(?:default\s+)?(?:async\s+)?(?:function\*?|class|const|let|var)\s+([A-Za-z_$][\w$]*)/gm,
-    /^(?:async\s+)?function\*?\s+([A-Za-z_$][\w$]*)/gm,
+    /^export\s+(?:default\s+)?(?:async\s+)?(?:function(?:\s*\*\s*|\s+)|(?:class|const|let|var)\s+)([A-Za-z_$][\w$]*)/gm,
+    /^(?:async\s+)?function(?:\s*\*\s*|\s+)([A-Za-z_$][\w$]*)/gm,
+    /^(?:async\s+)?\*\s*([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*\{/gm,
   ]],
   [['.go'], [/^func\s+(?:\([^)]*\)\s*)?([A-Za-z]\w*)/gm]],
   [['.rs'], [/^(?:pub\s+)?(?:async\s+)?fn\s+(\w+)/gm]],
@@ -13,7 +14,7 @@ const DEFS = [
 ]
 
 // Lines worth a closer look; the per-language regexes above decide.
-export const GREP_DEFS = '^[[:space:]]*(export|async|def|class|function|func|pub|fn)[[:space:]]'
+export const GREP_DEFS = '^[[:space:]]*((export|async|def|class|function|func|pub|fn)[[:space:]]|function\\*|\\*)'
 
 // These are the band's case-sensitive globs even when the calling shell treats paths differently.
 export const DEF_PATH_ENV = { GIT_LITERAL_PATHSPECS: '0', GIT_ICASE_PATHSPECS: '0' }
