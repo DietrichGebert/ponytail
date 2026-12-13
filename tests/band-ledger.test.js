@@ -458,6 +458,31 @@ test('a worker log ahead of its live save cannot replace completed usage on refr
   assert.ok(next.agents.every(w => !w.completed && w.tokens === null));
 });
 
+test('resume counts each main reply once before estimating older worker usage', async t => {
+  const dir = tempDir(t), projects = path.join(dir, 'projects'), file = path.join(dir, 'shop.csv');
+  const key = 'chat-1', request = { file, key, legacyKey: key, projects, read: true, claimLegacy: true, project: 'shop' };
+  const log = (id, tokens) => [
+    { type: 'user', timestamp: '2026-10-01T10:00:00Z' },
+    { type: 'assistant', timestamp: '2026-10-01T10:01:00Z', message: { id, model: 'test', usage: { input_tokens: tokens } } },
+  ].map(r => JSON.stringify(r)).join('\n');
+  for (const project of ['shop', 'tree']) {
+    const root = path.join(projects, project);
+    fs.mkdirSync(root, { recursive: true });
+    fs.writeFileSync(path.join(root, 'chat.jsonl'), log('main', 100));
+  }
+  const sub = path.join(projects, 'shop', 'chat', 'subagents');
+  fs.mkdirSync(sub, { recursive: true });
+  fs.writeFileSync(path.join(sub, 'agent-one.jsonl'), log('work', 31));
+  fs.writeFileSync(file, [CSV_HEADER, boardRow(key)].join('\n'));
+  const resumed = JSON.parse(await runWriter(request));
+  assert.deepEqual(resumed.workers, []);
+  await runWriter({ file, key, projects, header: CSV_HEADER, row: boardRow(key).replace(',1,5.0,', ',2,5.0,'), workers: resumed.workers });
+  await runWriter({ indexThreads: true, dir, projects });
+  assert.deepEqual(JSON.parse(await runWriter(request)).workers, []);
+  fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('100,0', '131,0')].join('\n'));
+  assert.equal(JSON.parse(await runWriter(request)).workers[0].tokens, 31);
+});
+
 test('a rounded ledger keeps both completed workers and a delayed save cannot erase the second', async t => {
   const { indexThreads } = require('../hooks/band/threads');
   const dir = tempDir(t), projects = path.join(dir, 'projects'), file = path.join(dir, 'shop.csv');

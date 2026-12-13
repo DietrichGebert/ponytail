@@ -488,11 +488,12 @@ function workerStats({ turns, messages }, booked) {
 }
 
 // The receipt covers the whole session. Reserve the main chat's work before attributing worker time.
-function workerReceipt(row, dir, sources, session) {
+function workerReceipt({ raw: row, turns }, dir, sources, session) {
   const imported = importUsageRef(row) || /,import,[^,]*,?$/.test(row || '');
   let saved;
   try { saved = readReceipt(row, dir); } catch { /* No verifiable breakdown. */ }
   const tokens = imported ? new Map() : undefined, main = new Map(), traces = [];
+  const mainUsage = new Map();
   for (const item of saved?.items || []) if (Array.isArray(item)) tokens.set(item[0], item[1]);
   // Match a local error only when its scope and timestamp identify one saved event.
   const events = new Map();
@@ -511,6 +512,12 @@ function workerReceipt(row, dir, sources, session) {
     const file = path.join(folder, session + '.jsonl');
     if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue;
     const records = readRecords(file);
+    if (!imported) {
+      // Older live rows have no receipt. Exclude turns after the save and merge worktree copies by reply ID.
+      let n = 0;
+      const next = records.findIndex(r => startsTurn(r) && ++n > turns);
+      collectUsage(mainUsage, next < 0 ? records : records.slice(0, next));
+    }
     // A recorded automated run owns its main intervals just like an interactive chat.
     const info = sessionInfo(records, startsTurn);
     // A missing prompt may have supplied the error's scope. Its saved turn still links the replies.
@@ -553,7 +560,9 @@ function workerReceipt(row, dir, sources, session) {
     for (const [id, ranges] of info.agentWork) main.set(id, (main.get(id) || []).concat(ranges));
     for (const trace of info.agentTraces) traces.push(trace);
   }
-  return { tokens, claimed: main, traces, work: saved?.agentWork, timed: saved?.timeMatches };
+  let mainTokens = 0;
+  for (const { usage } of mainUsage.values()) if (usage) mainTokens += tokenCount(usage);
+  return { tokens, mainTokens, claimed: main, traces, work: saved?.agentWork, timed: saved?.timeMatches };
 }
 
 function sessionStats(records, subagentRecords = [], sessionId = '') {
