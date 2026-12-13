@@ -8,10 +8,11 @@ const { spawnSync } = require('node:child_process');
 test('history import keeps projects beside the temporary directory and skips its descendants', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ponytail-import-paths-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const temporary = path.join(dir, 'temporary');
+  // These cwd values are transcript metadata, not files we create. Keep them
+  // outside the host's /tmp so that its separate exclusion cannot mask this test.
+  const temporary = path.join(path.parse(dir).root, 'ponytail-import-fixture', 'temporary');
   const claude = path.join(dir, 'claude');
   const config = path.join(dir, 'config');
-  fs.mkdirSync(temporary);
   for (const [id, cwd] of [
     ['persistent', path.join(temporary + '-projects', 'shop')],
     ['child', path.join(temporary, 'scratch')],
