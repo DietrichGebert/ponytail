@@ -430,7 +430,13 @@ const rangeMs = ranges => ranges.reduce((sum, [from, to]) => sum + to - from, 0)
 function workerLog(files, agent, booked) {
   const messages = new Map();
   const copies = files.map(file => {
-    const records = readRecords(file).filter(r => !r.agentId || r.agentId === agent);
+    let start;
+    const records = readRecords(file).filter(r => {
+      if (r.agentId && r.agentId !== agent) return false;
+      if (!Number.isFinite(booked.cutoffMs)) return true;
+      if (startsTurn(r)) start = ms(r);
+      return (Number.isFinite(start) ? start : ms(r)) < booked.cutoffMs;
+    });
     collectUsage(messages, records);
     return records;
   });
@@ -562,7 +568,7 @@ function workerReceipt({ raw: row, turns }, dir, sources, session) {
     for (const [id, ranges] of info.agentWork) main.set(id, (main.get(id) || []).concat(ranges));
     for (const trace of info.agentTraces) traces.push(trace);
   }
-  let mainTokens = 0, mainMs = 0;
+  let mainTokens = 0, mainMs = 0, cutoffMs;
   if (legacyCopies.length && turns) {
     // The saved turn count applies once to the whole session, even across worktrees.
     const history = legacyCopies.length === 1 ? legacyCopies[0] : mergeAgentCopies(legacyCopies);
@@ -572,6 +578,7 @@ function workerReceipt({ raw: row, turns }, dir, sources, session) {
     for (const { prompt, work } of transcriptTurns(history, startsTurn)) {
       if (!work.some(r => r.type === 'assistant')) continue;
       if (++answered > turns) {
+        cutoffMs = ms(prompt);
         prefix = history.slice(0, history.indexOf(prompt));
         break;
       }
@@ -584,7 +591,7 @@ function workerReceipt({ raw: row, turns }, dir, sources, session) {
       if (message?.usage) mainTokens += tokenCount(message.usage);
     }
   }
-  return { tokens, mainTokens, mainMs, claimed: main, traces, work: saved?.agentWork, timed: saved?.timeMatches };
+  return { tokens, mainTokens, mainMs, cutoffMs, claimed: main, traces, work: saved?.agentWork, timed: saved?.timeMatches };
 }
 
 function sessionStats(records, subagentRecords = [], sessionId = '') {

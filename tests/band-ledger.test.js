@@ -486,6 +486,12 @@ test('resume counts each main reply once before estimating older worker usage', 
   assert.equal(JSON.parse(await runWriter(request)).workers[0].tokens, 31);
   fs.writeFileSync(path.join(projects, 'tree', 'chat.jsonl'), log('later', 80).replaceAll('T10:', 'T11:'));
   assert.equal(JSON.parse(await runWriter(request)).workers[0].tokens, 31);
+  const later = log('other', 11).replaceAll('T10:', 'T11:');
+  fs.writeFileSync(path.join(sub, 'agent-a.jsonl'), later);
+  fs.unlinkSync(path.join(dir, 'board-threads.json'));
+  assert.deepEqual(JSON.parse(await runWriter(request)).workers.map(w => [w.id, w.tokens]), [['one', 31]]);
+  fs.unlinkSync(path.join(sub, 'agent-a.jsonl'));
+  fs.appendFileSync(path.join(sub, 'agent-one.jsonl'), '\n' + later);
   fs.writeFileSync(path.join(projects, 'shop', 'chat.jsonl'), log('main', 100).split('\n')[1]);
   fs.writeFileSync(path.join(sub, 'agent-copy.jsonl'), log('main', 100));
   const { workers } = JSON.parse(await runWriter(request));
