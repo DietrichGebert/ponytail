@@ -443,6 +443,11 @@ test('a worker log ahead of its live save cannot replace completed usage on refr
   await runWriter({ indexThreads: true, dir, projects });
   const { chat } = JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8'));
   assert.deepEqual(chat.agents.map(w => [w.id, w.tokens]), [['one', 11], ['two', null]]);
+  const updated = { ...worker, turns: 2, tokens: 33 };
+  await runWriter({ file: path.join(dir, 'shop.csv'), header: require('../hooks/ponytail-band-import').CSV_HEADER,
+    key: 'chat-1', row: row.replace(',22,', ',44,'), transcript, workers: [updated], projects });
+  await runWriter({ indexThreads: true, dir, projects });
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8')).chat.agents[0].tokens, 33);
 });
 
 test('a higher-turn short row limits worker usage even when a full ledger key exists', async t => {
@@ -456,6 +461,10 @@ test('a higher-turn short row limits worker usage even when a full ledger key ex
   fs.writeFileSync(path.join(sub, 'agent-one.jsonl'), JSON.stringify({ type: 'assistant', timestamp: '2026-10-01T10:01:00Z',
     message: { id: 'm', model: 'test', usage: { input_tokens: 31 } } }));
   await runWriter({ indexThreads: true, dir, projects });
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8'))[id].agents[0].tokens, null);
+  await runWriter({ file: path.join(dir, 'shop.csv'), header: require('../hooks/ponytail-band-import').CSV_HEADER, projects,
+    key: id + '-1', row: row(id, 1, 42), transcript: path.join(folder, id + '.jsonl'),
+    workers: [{ id: 'one', started: '2026-10-01 10:00', turns: 1, tokens: 31, agentMinutes: 1 }] });
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8'))[id].agents[0].tokens, null);
 });
 

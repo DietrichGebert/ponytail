@@ -165,7 +165,7 @@ function savedRows(dir) {
     const existing = rows.get(owner);
     if (existing) {
       const a = rowUsage(existing), b = rowUsage(row);
-      if (!b || (a && (a.turns > b.turns || (a.turns === b.turns && a.tokens >= b.tokens)))) continue;
+      if (a && (!b || a.turns > b.turns || (a.turns === b.turns && a.tokens >= b.tokens))) continue;
     }
     rows.set(owner, row);
   }
@@ -190,16 +190,17 @@ function liveWorkers(info, previous, row, live) {
     const known = workers.get(w.id);
     if (!w.started) {
       if (!known) workers.set(w.id, { id: w.id });
-    } else if (!known?.completed || w.id === live.agentId) {
+    } else if (!known?.completed || w.turns > known.turns || (w.turns === known.turns && w.tokens > known.tokens)) {
       workers.set(w.id, { ...known, ...w, completed: true });
     }
   }
   info.agents = [...workers.values()];
   const usage = rowUsage(row);
   if (!usage) return;
+  const completedOnly = !importUsageRef(row) && info.liveKey === key;
   let tokens = usage.tokens, minutes = usage.minutes + 0.05; // CSV time rounds to tenths.
   for (const w of info.agents.slice().sort((a, b) => Number(!!b.completed) - Number(!!a.completed))) {
-    if ((info.liveKey === key && !w.completed) || w.tokens > tokens || w.agentMinutes > minutes) {
+    if ((completedOnly && !w.completed) || w.tokens > tokens || w.agentMinutes > minutes) {
       Object.assign(w, unknownUsage, { completed: false });
       continue;
     }
@@ -218,8 +219,12 @@ function indexThreads(dir, projects, live, desktop = desktopRoot(projects)) {
     folders.get(id).add(folder);
   }
   const full = !live || !fs.existsSync(file);
-  const wanted = full ? savedRows(dir) : new Map();
+  const wanted = savedRows(dir);
   const current = live?.key.replace(/-\d+$/, '');
+  if (live?.row && wanted.get(current) !== live.row) {
+    if (!full) return;
+    live = undefined;
+  }
   if (full) {
     for (const project of entries(projects)) {
       if (!project.isDirectory()) continue;
@@ -232,7 +237,6 @@ function indexThreads(dir, projects, live, desktop = desktopRoot(projects)) {
     }
   }
   if (live) {
-    if (!full) wanted.set(current, live.row);
     if (live.transcript && path.basename(live.transcript) === current + '.jsonl') visit(path.dirname(live.transcript), current);
     if (!folders.has(current)) folders.set(current, new Set());
     if (!full && live.agentId && /^[\w-]+$/.test(current)) {
@@ -261,7 +265,7 @@ function indexThreads(dir, projects, live, desktop = desktopRoot(projects)) {
     workers.sort((a, b) => a.messages.size - b.messages.size || a.turns.length - b.turns.length || a.agent.localeCompare(b.agent));
     for (const worker of workers) {
       const stats = workerStats(worker, booked);
-      if (stats || booked) Object.assign(agents.get(worker.agent), stats || unknownUsage);
+      if (stats || booked.tokens) Object.assign(agents.get(worker.agent), stats || unknownUsage);
     }
     if (agents.size) info.agents = [...agents.values()];
     found.set(id, info);
@@ -269,6 +273,7 @@ function indexThreads(dir, projects, live, desktop = desktopRoot(projects)) {
   if (full || (live && !live.agentId)) {
     const chats = desktopChats(desktop), roots = new Map();
     for (const [id, chat] of chats) {
+      if (!full && id !== current) continue;
       if (!wanted.has(id) && !wanted.has(id.slice(0, 8))) continue;
       const info = found.get(id) || {};
       applyDesktop(info, chat, roots);
@@ -290,8 +295,14 @@ function indexThreads(dir, projects, live, desktop = desktopRoot(projects)) {
     for (const [id, info] of found) {
       const row = wanted.get(id) || wanted.get(id.slice(0, 8));
       const previous = index[id];
+      // Reassign all estimates together. Only completed hook counters survive a missing log.
+      if (full || (live?.agentId && importUsageRef(row))) {
+        for (const w of previous?.agents || []) {
+          if (!w.completed && w.started) Object.assign(w, unknownUsage);
+        }
+      }
       const merged = merge(previous, info);
-      if (!importUsageRef(row)) liveWorkers(merged, previous, row, id === current ? live : undefined);
+      liveWorkers(merged, previous, row, id === current ? live : undefined);
       index[id] = merged;
     }
     const updated = JSON.stringify(index);

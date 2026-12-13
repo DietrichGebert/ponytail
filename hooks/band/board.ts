@@ -590,10 +590,16 @@ const APP = `(function () {
       list = Array.from(groups, function (n) { return summary(n, keys) })
     } else list = rows
     function matches(n) {
-      return n.label.toLowerCase().includes(q) || n.children.some(matches)
+      var active = inDays(n.rows, keys)
+      if (active.some(rowMatches)) return true
+      if ((active.length || (n.owner && !n.rows.length && inDays([n.owner], keys).length)) && n.label.toLowerCase().includes(q)) return true
+      return n.children.some(matches)
+    }
+    function rowMatches(t) {
+      return [t.name, t.project, t.workspace, t.model, modelName(t.model || '')].join(' ').toLowerCase().includes(q)
     }
     if (q) list = list.filter(function (t) {
-      return [t.name, t.project, t.workspace, modelName(t.model || '')].join(' ').toLowerCase().includes(q) || (t.node && matches(t.node))
+      return rowMatches(t) || (t.node && matches(t.node))
     })
     list.sort(function (a, b) { return b.started.localeCompare(a.started) })
     byId('count').textContent = String(list.length)

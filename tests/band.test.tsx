@@ -210,6 +210,8 @@ describe('metrics', () => {
     expect(b.busyMs).toBe(55.5 * 60000)
     expect(totalTokens(b.tokens)).toBe(107_900_000)
     expect(b.tokens.output).toBe(250_000)
+    const workers = [{ id: 'a', started: '2026-10-15 01:10', turns: 1, tokens: 10, agentMinutes: 1.03 }]
+    expect(resume({ ...fresh, workers }, csv.replace('55.5', '1.0'), '4c69e3db-7').busyMs).toBe(61800)
     // A band that already counted more keeps its own numbers and name.
     const ahead: Band = { ...BASE, spent: 50, turns: 35, busyMs: 4_000_000, tokens: { input: 0, output: 1, cacheRead: 200_000_000, cacheWrite: 0 } }
     expect(resume(ahead, csv, '4c69e3db-7')).toEqual({ ...ahead, ledgerKey: '4c69e3db-7' })

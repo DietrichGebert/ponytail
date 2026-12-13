@@ -444,44 +444,42 @@ function workerLog(files, agent, booked) {
       for (const id of turn.anchors.keys()) {
         for (const [from, to] of booked.work.get(id) || []) turn.intervals.push([id, from, to]);
       }
-    } else if (booked) turn.intervals = turn.intervals.filter(([id]) => booked.tokens.has(id));
+    } else if (booked.tokens) turn.intervals = turn.intervals.filter(([id]) => booked.tokens.has(id));
     turns.push({ ...turn, start: ms(prompt) });
   }
   return { agent, turns, messages };
 }
 
 function workerStats({ turns, messages }, booked) {
-  if (booked && !booked.work) return;
+  if (booked.tokens && !booked.work) return;
   // Receipt ranges already passed the idle check, sometimes with checkpoints from other copies.
-  const { earned } = unpaidAgentTime(turns.slice(), booked?.claimed, booked?.traces, booked?.timed ? Infinity : IDLE_MS);
+  const { earned } = unpaidAgentTime(turns.slice(), booked.claimed, booked.traces, booked.timed ? Infinity : IDLE_MS);
   let tokens = 0, agentMs = 0, model, firstReply = Infinity;
   const owned = new Set(earned.keys());
   for (const ranges of earned.values()) agentMs += rangeMs(ranges);
   for (const [id, message] of messages) {
-    if (booked && (!booked.tokens.has(id) || booked.claimed.has(id))) continue;
-    tokens += booked ? booked.tokens.get(id) : message.usage ? tokenCount(message.usage) : 0;
+    if (booked.claimed.has(id) || (booked.tokens && !booked.tokens.has(id))) continue;
+    tokens += booked.tokens ? booked.tokens.get(id) : message.usage ? tokenCount(message.usage) : 0;
     owned.add(id);
     firstReply = Math.min(firstReply, message.firstMs);
     model ??= message.model;
   }
   const active = turns.filter(turn => [...turn.anchors.keys()].some(id => owned.has(id)));
   const start = active.find(turn => Number.isFinite(turn.start))?.start ?? firstReply;
-  if (!Number.isFinite(start) || (booked && !tokens && !agentMs)) return;
-  if (booked) {
-    for (const id of owned) booked.claimed.set(id, (booked.claimed.get(id) || []).concat(earned.get(id) || []));
-    for (const turn of active) booked.traces.push(turn.trace);
-  }
+  if (!Number.isFinite(start) || (!tokens && !agentMs)) return;
+  for (const id of owned) booked.claimed.set(id, (booked.claimed.get(id) || []).concat(earned.get(id) || []));
+  for (const turn of active) booked.traces.push(turn.trace);
   return { started: stamp(start), agentMinutes: agentMs / 60000, turns: active.length, tokens, model };
 }
 
 // The receipt covers the whole session. Reserve the main chat's work before attributing worker time.
 function workerReceipt(row, dir, sources, session) {
-  if (!importUsageRef(row) && !/,import,[^,]*,?$/.test(row || '')) return;
+  const imported = importUsageRef(row) || /,import,[^,]*,?$/.test(row || '');
   let saved;
   try { saved = readReceipt(row, dir); } catch { /* No verifiable breakdown. */ }
-  const tokens = new Map(), main = new Map(), traces = [];
+  const tokens = imported ? new Map() : undefined, main = new Map(), traces = [];
   for (const item of saved?.items || []) if (Array.isArray(item)) tokens.set(item[0], item[1]);
-  if (saved) for (const folder of sources) {
+  for (const folder of sources) {
     const file = path.join(folder, session + '.jsonl');
     if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue;
     const records = readRecords(file);

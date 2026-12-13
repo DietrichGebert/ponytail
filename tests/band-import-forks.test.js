@@ -275,6 +275,23 @@ for (const workerFirst of [true, false]) {
   });
 }
 
+test('a resumed import keeps the completed worker duration when its raw clock spans longer', t => {
+  const { write, rows, dir, board } = fixture(t);
+  const transcript = write('aaaa', parent);
+  run();
+  const first = rows()[0];
+  write('aaaa/subagents/agent-worker', [prompt('01:00', 'A'), priced('02:00', 'extra', 11)]);
+  const row = [first.key, first.started, 'shop', 'Resume', first.cost_usd, 1, '0.3', +first.tokens_total + 11,
+    first.tokens_output, '', '', '', '', '', 'full', first.model, ''].join(',');
+  require('node:child_process').execFileSync(process.execPath, [require.resolve('../hooks/band/ledger')], { input: JSON.stringify({
+    file: path.join(dir, 'shop.csv'), header: CSV_HEADER, row, key: first.key, restoredKey: first.key, transcript,
+    projects: path.dirname(path.dirname(transcript)), agentId: 'worker', turnDurationMs: 6000,
+    workers: [{ id: 'worker', started: first.started, turns: 1, tokens: 11, agentMinutes: 0.1 }],
+  }) });
+  const [detail] = board().aaaa.agents;
+  assert.deepEqual([detail.agentMinutes, detail.tokens], [0.1, 11]);
+});
+
 test('a completed zero-duration worker can later have a verified tool tail', t => {
   const { write, rows, dir } = fixture(t);
   const source = write('aaaa', parent);
@@ -435,14 +452,23 @@ test('a subagent-only fork uses its own model and only a cost covering its last 
 
 for (const [original, copy] of [['a', 'b'], ['z', 'a']]) {
   test(`a worker that copies another worker only shows its own later work (${original} to ${copy})`, t => {
-    const { write, rows, board } = fixture(t);
+    const { write, rows, board, csv, dir } = fixture(t);
     write('aaaa', [prompt('00:00', 'Main'), priced('00:10', 'main', 11)]);
     const first = [prompt('01:00', 'Worker'), priced('02:00', 'worker', 11)];
-    write('aaaa/subagents/agent-' + original, first);
+    const source = write('aaaa/subagents/agent-' + original, first);
     write('aaaa/subagents/agent-' + copy, [...first, prompt('03:00', 'More'), priced('04:00', 'more', 11)]);
     run();
     assert.equal(+rows()[0].tokens_total, 33);
     assert.deepEqual(board().aaaa.agents.map(w => [w.tokens, w.agentMinutes, w.turns]), [[11, 1, 1], [11, 1, 1]]);
+    const file = path.join(dir, 'shop.csv');
+    const raw = csv();
+    fs.writeFileSync(file, raw.replace(rows()[0].import_usage, '').replace(',import,', ',full,'));
+    assert.deepEqual(board().aaaa.agents.map(w => w.tokens), [11, 11]);
+    fs.writeFileSync(file, raw);
+    fs.unlinkSync(source);
+    const workers = board().aaaa.agents;
+    assert.equal(workers.find(w => w.id === original).tokens, null);
+    assert.equal(workers.find(w => w.id === copy).tokens, 22);
   });
 }
 
