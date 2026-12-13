@@ -259,17 +259,17 @@ async function taskToResume($: EngineInterface, dir: string, project: string, ke
     const local = csv === undefined ? await $.fs.exists(file) : [key, legacyKey].some(k => csv.includes(k.replace(/"/g, '""')))
     if (!local && !await $.fs.list(dir)
       .then(entries => entries.some(e => e.kind === 'file' && e.name.endsWith('.csv') && `${dir}/${e.name}` !== file))
-      .catch(() => $.fs.exists(dir))) return ''
-  } else if (csv !== undefined || !await $.fs.exists(file)) return csv ?? ''
-  const stdin = JSON.stringify({ read: true, file, key, legacyKey, claimLegacy, ...(claimLegacy ? { project } : {}) })
+      .catch(() => $.fs.exists(dir))) return { csv: '' }
+  } else if (csv !== undefined || !await $.fs.exists(file)) return { csv: csv ?? '' }
+  const stdin = JSON.stringify({ read: true, file, key, legacyKey, claimLegacy, ...(claimLegacy ? { project, projects: `${await claudeDir($)}/projects` } : {}) })
   const found = await $.process.run(['node', ledgerWriter], { stdin })
   if (found.exitCode !== 0) throw new Error(found.stderr || 'could not read the task ledger')
-  if (!claimLegacy) return found.stdout
-  const restored = JSON.parse(found.stdout) as { csv: string; changed: boolean }
+  if (!claimLegacy) return { csv: found.stdout }
+  const restored = JSON.parse(found.stdout) as { csv: string; changed: boolean; workers?: Band['workers'] }
   if (restored.changed) {
     await writeBoard($, dir).catch(() => $.ui.status('ponytail band: could not write the board'))
   }
-  return restored.csv
+  return restored
 }
 
 // Sets the band up for a session (level, project, task row, cost baseline); returns the definitions that exist now.
@@ -291,21 +291,11 @@ async function start($: EngineInterface, options: Options): Promise<Map<string, 
   let workers: Band['workers'] = []
   try {
     if (!usage) throw new Error('session start time unavailable')
-    const dir = await ledgerDir($)
-    csv = await taskToResume($, dir, project, key, options.ledger !== false)
-    if (csv && options.ledger !== false) {
-      try {
-        const saved = JSON.parse(await $.fs.read(`${dir}/board-threads.json`))[session]
-        if (saved?.savedKey === key && Array.isArray(saved.agents)) {
-          for (const w of saved.agents) {
-            if (typeof w?.id !== 'string' || typeof w.started !== 'string') continue
-            const { id, started, turns, tokens, agentMinutes } = w
-            if ([turns, tokens, agentMinutes].every(n => Number.isFinite(n) && n >= 0)) {
-              workers.push({ id, started, turns, tokens, agentMinutes })
-            }
-          }
-        }
-      } catch { /* Older ledgers have no worker index. */ }
+    const restored = await taskToResume($, await ledgerDir($), project, key, options.ledger !== false)
+    csv = restored.csv
+    if ('workers' in restored && Array.isArray(restored.workers)) {
+      workers = restored.workers.filter(w => typeof w?.id === 'string' && typeof w.started === 'string'
+        && [w.turns, w.tokens, w.agentMinutes].every(n => Number.isFinite(n) && n >= 0))
     }
   } catch (error) {
     ledgerReadFailed = options.ledger !== false

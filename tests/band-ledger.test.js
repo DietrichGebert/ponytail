@@ -481,6 +481,28 @@ test('a higher-turn short row limits worker usage even when a full ledger key ex
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8'))[id].agents[0].tokens, null);
 });
 
+test('resume indexes old worker logs before the first live save, with or without a short key', async t => {
+  const dir = tempDir(t), projects = path.join(dir, 'projects'), folder = path.join(projects, 'shop');
+  const file = path.join(dir, 'shop.csv');
+  for (const prefix of ['12345678', '9abcdef0']) {
+    const id = prefix + '-1000-4000-8000-000000000001', key = id + '-1', legacyKey = prefix + '-1';
+    const sub = path.join(folder, id, 'subagents');
+    fs.mkdirSync(sub, { recursive: true });
+    fs.writeFileSync(path.join(folder, id + '.jsonl'), '');
+    const worker = path.join(sub, 'agent-one.jsonl');
+    const reply = { type: 'assistant', timestamp: '2026-10-01T10:01:00Z', message: { id: 'm', model: 'test', usage: { input_tokens: 11 } } };
+    fs.writeFileSync(worker, JSON.stringify(reply));
+    const short = prefix === '9abcdef0';
+    fs.writeFileSync(file, [CSV_HEADER, boardRow(short ? legacyKey : key).replace('same-title', 'Old\rtask')].join('\n'));
+    if (short) await runWriter({ indexThreads: true, dir, projects });
+    const result = JSON.parse(await runWriter({ read: true, claimLegacy: true, file, project: 'shop', key, legacyKey, projects }));
+    assert.equal(result.workers[0].tokens, 11);
+    await runWriter({ file, header: CSV_HEADER, key, projects, row: boardRow(key).replace(',1,5.0,', ',2,5.0,'), workers: result.workers });
+    await runWriter({ indexThreads: true, dir, projects });
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8'))[id].agents[0].tokens, 11);
+  }
+});
+
 test('resume preserves old worker usage and a new snapshot cannot inherit it from a missing transcript', async t => {
   const dir = tempDir(t), projects = path.join(dir, 'projects'), folder = path.join(projects, 'shop');
   const sub = path.join(folder, 'chat', 'subagents'), transcript = path.join(folder, 'chat.jsonl');
@@ -495,6 +517,12 @@ test('resume preserves old worker usage and a new snapshot cannot inherit it fro
     await runWriter({ indexThreads: true, dir, projects });
     return JSON.parse(fs.readFileSync(index, 'utf8')).chat.agents[0].tokens;
   };
+  assert.equal(await refresh(), 11);
+  for (const counters of ['"8",0', '8,']) {
+    fs.writeFileSync(file, [CSV_HEADER, row.replace('100,0', counters)].join('\n'));
+    assert.equal(await refresh(), null);
+  }
+  fs.writeFileSync(file, [CSV_HEADER, row].join('\n'));
   assert.equal(await refresh(), 11);
   await runWriter({ file, header: CSV_HEADER, key: 'chat-1', row: row.replace(',1,5.0,', ',2,5.0,'), transcript, workers: [], projects });
   assert.equal(await refresh(), 11);

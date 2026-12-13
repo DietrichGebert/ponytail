@@ -466,7 +466,7 @@ test('a resumed Windows session sends its old totals and both keys to the locked
       if (input.read) {
         expect(input.key).toBe(session + '-0')
         expect(input.claimLegacy).toBe(true)
-        return { value: { exitCode: 0, stdout: JSON.stringify({ csv: old.replace(input.legacyKey, input.key), changed: false }), stderr: '' } } as never
+        return { value: { exitCode: 0, stdout: JSON.stringify({ csv: old.replace(input.legacyKey, input.key), changed: false, workers: [saved] }), stderr: '' } } as never
       }
       ledger = input
       return { value: { exitCode: 0, stdout: '', stderr: '' } } as never
@@ -476,9 +476,7 @@ test('a resumed Windows session sends its old totals and both keys to the locked
   on('fs.exists', ($, e) => ({ value: e.path.replace(/\\/g, '/').endsWith('/shop.csv') || e.path.endsWith(session + '.jsonl') }))
   on('session.root', () => ({ value: 'C:/repo/shop' }))
   const saved = { id: 'worker-a', started: '1970-01-01 00:00', completed: true, tokens: 31, turns: 1, agentMinutes: 0.5 }
-  on('fs.read', ($, e) => e.path.endsWith('board-threads.json')
-    ? { value: JSON.stringify({ [session]: { savedKey: session + '-0', agents: [saved] } }) }
-    : { deny: 'file too large' } as never)
+  on('fs.read', () => ({ deny: 'file too large' }) as never)
   on('fs.list', () => ({ value: [] }))
   const written: string[] = []
   on('fs.write', ($, e) => {

@@ -318,7 +318,11 @@ test('continuing an imported worker keeps its first turn and owns the reply ahea
   const w = workers.find(w => w.id === 'worker');
   assert.deepEqual([w.tokens, w.agentMinutes, w.turns, w.started], [33, 2, 2, before.agents[0].started]);
   assert.equal(workers.find(w => w.id === 'copy').tokens, null);
+  write('aaaa', parent, 'tree');
+  const partial = write('aaaa/subagents/agent-worker', log.slice(0, 2), 'tree');
   fs.unlinkSync(original);
+  assert.equal((await board()).aaaa.agents.find(w => w.id === 'copy').tokens, null);
+  fs.unlinkSync(partial);
   assert.equal((await board()).aaaa.agents.find(w => w.id === 'copy').tokens, null);
 });
 

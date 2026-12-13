@@ -1,8 +1,18 @@
 // RFC 4180 rows: quoted fields may hold commas, doubled quotes and line breaks.
-function parseCsv(text) {
+function parseCsv(text, raw) {
   const rows = []
   let row = []
   let field = ''
+  let start = 0
+  function finish(end) {
+    row.push(field)
+    if (row.some(f => f !== '')) {
+      rows.push(row)
+      raw?.push(text.slice(start, end))
+    }
+    row = []
+    field = ''
+  }
   let quoted = false
   // Ponytail writes LF or CRLF. Old unquoted titles can contain a lone CR.
   const crOnly = !text.includes('\n')
@@ -19,15 +29,12 @@ function parseCsv(text) {
       row.push(field)
       field = ''
     } else if (c === '\n' || (c === '\r' && (crOnly || text[i + 1] === '\n'))) {
+      finish(i)
       if (c === '\r' && text[i + 1] === '\n') i++
-      row.push(field)
-      if (row.some(f => f !== '')) rows.push(row)
-      row = []
-      field = ''
+      start = i + 1
     } else field += c
   }
-  row.push(field)
-  if (row.some(f => f !== '')) rows.push(row)
+  finish(text.length)
   return rows
 }
 
