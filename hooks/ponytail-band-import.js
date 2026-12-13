@@ -452,20 +452,34 @@ function workerLog(files, agent, booked) {
 
 function workerStats({ turns, messages }, booked) {
   if (booked.tokens && !booked.work) return;
+  const timing = turns.slice();
+  if (booked.timed) {
+    // A surviving reply can prove time without proving a turn. Exclude work already claimed as usual.
+    const seen = new Set(turns.flatMap(t => [...t.anchors.keys()]));
+    for (const [id, message] of messages) {
+      const ranges = booked.work.get(id);
+      if (seen.has(id) || !ranges?.length) continue;
+      timing.push({ anchors: new Map([[id, message.lastMs]]), intervals: ranges.map(([from, to]) => [id, from, to]),
+        trace: { anchors: [], times: [] } });
+    }
+  }
   // Receipt ranges already passed the idle check, sometimes with checkpoints from other copies.
-  const { earned } = unpaidAgentTime(turns.slice(), booked.claimed, booked.traces, booked.timed ? Infinity : IDLE_MS);
-  let tokens = 0, agentMs = 0, model, firstReply = Infinity;
+  const { earned } = unpaidAgentTime(timing, booked.claimed, booked.traces, booked.timed ? Infinity : IDLE_MS);
+  let tokens = 0, agentMs = 0, model, start = Infinity;
   const owned = new Set(earned.keys());
-  for (const ranges of earned.values()) agentMs += rangeMs(ranges);
+  for (const ranges of earned.values()) {
+    agentMs += rangeMs(ranges);
+    for (const [from] of ranges) start = Math.min(start, from);
+  }
   for (const [id, message] of messages) {
     if (booked.claimed.has(id) || (booked.tokens && !booked.tokens.has(id))) continue;
     tokens += booked.tokens ? booked.tokens.get(id) : message.usage ? tokenCount(message.usage) : 0;
     owned.add(id);
-    firstReply = Math.min(firstReply, message.firstMs);
+    start = Math.min(start, message.firstMs);
     model ??= message.model;
   }
   const active = turns.filter(turn => [...turn.anchors.keys()].some(id => owned.has(id)));
-  const start = active.find(turn => Number.isFinite(turn.start))?.start ?? firstReply;
+  for (const turn of active) if (Number.isFinite(turn.start)) start = Math.min(start, turn.start);
   if (!Number.isFinite(start) || (!tokens && !agentMs)) return;
   for (const id of owned) booked.claimed.set(id, (booked.claimed.get(id) || []).concat(earned.get(id) || []));
   for (const turn of active) booked.traces.push(turn.trace);

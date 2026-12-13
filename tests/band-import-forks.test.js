@@ -537,6 +537,28 @@ for (const [original, copy] of [['a', 'b'], ['z', 'a']]) {
   });
 }
 
+test('a reply without a prompt keeps its verified time and date without inventing a turn', async t => {
+  const { write, rows, board } = fixture(t);
+  const first = priced('02:00', 'first', 11);
+  write('aaaa', [prompt('01:00', 'Main'), priced('01:10', 'main', 11)]);
+  write('aaaa/subagents/agent-worker', [prompt('01:00', 'Worker'), first]);
+  run();
+  write('aaaa/subagents/agent-worker', [first]);
+  const [detail] = (await board()).aaaa.agents;
+  assert.deepEqual([detail.tokens, detail.agentMinutes, detail.turns, detail.started], [11, 1, 0, rows()[0].started]);
+});
+
+test('a worker starting with a reply keeps its first date across a later turn', async t => {
+  const { write, rows, board } = fixture(t);
+  const later = [prompt('01:00', 'More'), priced('02:00', 'second', 22)].map(r =>
+    ({ ...r, timestamp: r.timestamp.replace('10-01', '10-02') }));
+  write('aaaa', parent);
+  write('aaaa/subagents/agent-worker', [priced('00:00', 'first', 11), ...later]);
+  run();
+  const [detail] = (await board()).aaaa.agents;
+  assert.deepEqual([detail.tokens, detail.agentMinutes, detail.turns, detail.started], [33, 1, 1, rows()[0].started]);
+});
+
 test('verified worker time keeps the checkpoints that only survive in another fork', async t => {
   const { write, rows, board } = fixture(t);
   const worker = [prompt('01:00', 'Work'), priced('02:00', 'shared', 31)];
