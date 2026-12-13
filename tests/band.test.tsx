@@ -737,6 +737,12 @@ for (const sendNames of [undefined, false, true]) {
   })
 }
 
+test('a pasted first prompt names the task after the pasted text, not its tag', async ($, on) => {
+  on('prompt.submit', ($, e) => ({ text: e.text }))
+  const { localRow } = await ledgerTurn($, on, { usd: 0.5, prompt: '<pasted_content id="734e">\nCheck cart totals\nUse the sample order.\n</pasted_content>' })
+  expect(tasksFrom(CSV_HEADER + '\n' + localRow).map(task => task.name)).toEqual(['Check cart totals'])
+})
+
 for (const [before, after] of [['old', 'shop'], ['my app', 'my_app'], ['shop', '/']]) {
   test(`a task moving from ${before} to ${after} keeps its counters and project on a worker save`, async ($, on) => {
     mock.clock(on)
