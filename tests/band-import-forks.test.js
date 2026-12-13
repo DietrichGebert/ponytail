@@ -399,33 +399,34 @@ test('a worker turn ending in an error keeps its time and contributes no billed 
   assert.deepEqual([detail.turns, detail.agentMinutes, detail.tokens], [1, 1, 0]);
 });
 
-for (const uuid of ['local-error', undefined]) test(`a worker copy keeps just its own work after a main error (ID: ${uuid})`, async t => {
-  const { write, rows, board, csv, dir } = fixture(t);
-  const main = [prompt('00:00', 'Main'), priced('00:10', 'shared', 11)];
-  const error = { type: 'assistant', uuid, timestamp: at('01:10'), message: { id: '<synthetic>', model: '<synthetic>' } };
-  const failed = [...main, error];
-  const worker = [...failed, prompt('02:00', 'New work'), priced('02:10', 'worker', 11)];
-  const copied = sessionStats(failed, worker);
-  assert.deepEqual([copied.agentMs, copied.tokens, copied.turns], [80000, 22, 1]);
-  const extended = [...main, { type: 'user', timestamp: at('01:10'), message: { content: [{ type: 'tool_result' }] } }];
-  const tail = sessionStats(main, extended);
-  assert.deepEqual([tail.agentMs, tail.tokens, tail.turns], [70000, 11, 1]);
-  write('aaaa', failed);
-  write('aaaa/subagents/agent-copy', worker);
-  run();
-  assert.deepEqual(rows().map(r => [r.agent_minutes, +r.tokens_total, +r.turns]), [['1.3', 22, 1]]);
-  const [detail] = (await board()).aaaa.agents;
-  assert.deepEqual([detail.turns, detail.agentMinutes * 60, detail.tokens], [1, 10, 11]);
-  write('aaaa', failed.slice(1));
-  const [partial] = (await board()).aaaa.agents;
-  assert.deepEqual([partial.turns, partial.agentMinutes * 60, partial.tokens], [1, 10, 11]);
-  // An older live SDK run has no import receipt or human prompt.
-  fs.writeFileSync(path.join(dir, 'shop.csv'), csv().replace(rows()[0].import_usage, '').replace(',import,', ',full,'));
-  write('aaaa', failed.map(r => ({ ...r, turnOrigin: 'sdk', origin: undefined })));
-  const automated = (await board()).aaaa;
-  const [copy] = automated.agents;
-  assert.deepEqual([automated.kind, copy.turns, copy.agentMinutes * 60, copy.tokens], ['automated', 1, 10, 11]);
-});
+for (const [uuid, promptId] of [['local-error'], [], [undefined, 'main-prompt']])
+  test(`a worker copy keeps just its own work after a main error (scope: ${uuid || promptId || 'reply'})`, async t => {
+    const { write, rows, board, csv, dir } = fixture(t);
+    const main = [{ ...prompt('00:00', 'Main'), uuid: promptId }, priced('00:10', 'shared', 11)];
+    const error = { type: 'assistant', uuid, timestamp: at('01:10'), message: { id: '<synthetic>', model: '<synthetic>' } };
+    const failed = [...main, error];
+    const worker = [...failed, prompt('02:00', 'New work'), priced('02:10', 'worker', 11)];
+    const copied = sessionStats(failed, worker);
+    assert.deepEqual([copied.agentMs, copied.tokens, copied.turns], [80000, 22, 1]);
+    const extended = [...main, { type: 'user', timestamp: at('01:10'), message: { content: [{ type: 'tool_result' }] } }];
+    const tail = sessionStats(main, extended);
+    assert.deepEqual([tail.agentMs, tail.tokens, tail.turns], [70000, 11, 1]);
+    write('aaaa', failed);
+    write('aaaa/subagents/agent-copy', worker);
+    run();
+    assert.deepEqual(rows().map(r => [r.agent_minutes, +r.tokens_total, +r.turns]), [['1.3', 22, 1]]);
+    const [detail] = (await board()).aaaa.agents;
+    assert.deepEqual([detail.turns, detail.agentMinutes * 60, detail.tokens], [1, 10, 11]);
+    write('aaaa', failed.slice(1));
+    const [partial] = (await board()).aaaa.agents;
+    assert.deepEqual([partial.turns, partial.agentMinutes * 60, partial.tokens], [1, 10, 11]);
+    // An older live SDK run has no import receipt or human prompt.
+    fs.writeFileSync(path.join(dir, 'shop.csv'), csv().replace(rows()[0].import_usage, '').replace(',import,', ',full,'));
+    write('aaaa', failed.map(r => ({ ...r, turnOrigin: 'sdk', origin: undefined })));
+    const automated = (await board()).aaaa;
+    const [copy] = automated.agents;
+    assert.deepEqual([automated.kind, copy.turns, copy.agentMinutes * 60, copy.tokens], ['automated', 1, 10, 11]);
+  });
 
 test('a missing main prompt leaves only later tool work for a worker copy', async t => {
   const { write, board } = fixture(t);

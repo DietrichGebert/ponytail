@@ -496,12 +496,15 @@ function workerReceipt(row, dir, sources, session) {
   for (const item of saved?.items || []) if (Array.isArray(item)) tokens.set(item[0], item[1]);
   // Match a local error only when its scope and timestamp identify one saved event.
   const events = new Map();
+  function remember(scope, time, id) {
+    const key = JSON.stringify([scope, time]);
+    if (events.get(key) !== id) events.set(key, events.has(key) ? null : id);
+  }
   if (saved?.timeMatches) for (const id of saved.agentWork.keys()) {
     if (!id.startsWith('["agent-event",')) continue;
     try {
       const [, scope, , time] = JSON.parse(id);
-      const key = JSON.stringify([scope, time]);
-      events.set(key, events.has(key) ? null : id);
+      remember(scope, Date.parse(time), id);
     } catch { /* An opaque reply ID can share this prefix. */ }
   }
   for (const folder of sources) {
@@ -510,13 +513,30 @@ function workerReceipt(row, dir, sources, session) {
     const records = readRecords(file);
     // A recorded automated run owns its main intervals just like an interactive chat.
     const info = sessionInfo(records, startsTurn);
+    // A missing prompt may have supplied the error's scope. Its saved turn still links the replies.
+    if (events.size) {
+      const replies = new Set(records.filter(reply).map(r => r.message.id));
+      for (const { anchors } of saved.agentTraces) {
+        if (!anchors.some(([id]) => replies.has(id))) continue;
+        for (const [id, time] of anchors) {
+          if (id.startsWith('["agent-event",') && saved.agentWork.has(id)) remember(null, time, id);
+        }
+      }
+    }
     // A partial main log still owns verified work through its last surviving reply or tool result.
     let partial, firstModel;
     for (const r of records) {
       if (r.type === 'assistant') {
-        if (reply(r) && r.message.id) firstModel ??= r.message.id;
-        const scope = eventId(r) || r.agentId || firstModel || 'main';
-        const id = reply(r) ? r.message.id : r.timestamp && events.get(JSON.stringify([scope, r.timestamp]));
+        let id;
+        if (reply(r)) {
+          id = r.message.id;
+          firstModel ??= id;
+        } else if (r.timestamp && events.size) {
+          const own = eventId(r);
+          const key = JSON.stringify([own || r.agentId || firstModel || 'main', ms(r)]);
+          id = events.get(key);
+          if (!own && !events.has(key)) id = events.get(JSON.stringify([null, ms(r)]));
+        }
         partial = undefined;
         if (!id) continue;
         if (!main.has(id)) main.set(id, []);
