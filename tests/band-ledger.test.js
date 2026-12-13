@@ -484,6 +484,11 @@ test('resume counts each main reply once before estimating older worker usage', 
   fs.unlinkSync(path.join(sub, 'agent-failed.jsonl'));
   fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '2.0,131')].join('\n'));
   assert.equal(JSON.parse(await runWriter(request)).workers[0].tokens, 31);
+  fs.writeFileSync(path.join(projects, 'shop', 'chat.jsonl'), [log('main', 100), log('main', 100)].join('\n'));
+  fs.unlinkSync(path.join(projects, 'tree', 'chat.jsonl'));
+  assert.equal(JSON.parse(await runWriter(request)).workers[0].tokens, 31);
+  fs.copyFileSync(path.join(projects, 'shop', 'chat.jsonl'), path.join(projects, 'tree', 'chat.jsonl'));
+  assert.equal(JSON.parse(await runWriter(request)).workers[0].tokens, 31);
   fs.writeFileSync(path.join(projects, 'tree', 'chat.jsonl'), log('later', 80).replaceAll('T10:', 'T11:'));
   assert.equal(JSON.parse(await runWriter(request)).workers[0].tokens, 31);
   const later = log('other', 11).replaceAll('T10:', 'T11:');

@@ -307,13 +307,20 @@ function withUsage(info, messages, own) {
 }
 
 const eventId = r => r.uuid || (r.message?.id && r.message.id !== 'synthetic' && r.message.id !== '<synthetic>' ? r.message.id : '');
+// A legacy main log can lose its prompt. Require the error's ID or a shared reply as well as the time.
+function partialError(r, firstReply) {
+  const scope = eventId(r) || firstReply;
+  return scope && r.timestamp && JSON.stringify(['partial-error', scope, r.timestamp]);
+}
 
 // A sidechain's own prompts start its clock. A local error also ends work, even when
 // Claude records no billable reply. Its event identity is used only for timing.
-function clockTurn(prompt, work, source, dropped) {
+function clockTurn(prompt, work, source, dropped, main) {
   const firstModel = work.find(r => reply(r) && r.message.id);
   const identify = r => {
     if (reply(r) && r.message.id) return r.message.id;
+    const partial = main && partialError(r, firstModel?.message.id);
+    if (partial && main.has(partial)) return partial;
     const scope = eventId(r) || prompt.uuid || r.agentId || prompt.agentId || firstModel?.message.id || source;
     return JSON.stringify(['agent-event', scope, prompt.timestamp, r.timestamp]);
   };
@@ -443,7 +450,7 @@ function workerLog(files, agent, booked) {
   const records = mergeAgentCopies(copies);
   const turns = [];
   for (const { prompt, work } of transcriptTurns(records, startsTurn)) {
-    const turn = clockTurn(prompt, work, path.basename(files[0]));
+    const turn = clockTurn(prompt, work, path.basename(files[0]), undefined, booked.claimed);
     if (!turn) continue;
     if (booked?.timed) {
       // A receipt can contain a tool result that only survived in a fork.
@@ -532,13 +539,15 @@ function workerReceipt({ raw: row, turns }, dir, sources, session) {
       }
     }
     // A partial main log still owns verified work through its last surviving reply or tool result.
-    let partial, firstModel;
+    let partial, firstModel, hasPrompt = false;
     for (const r of records) {
       if (r.type === 'assistant') {
         let id;
         if (reply(r)) {
           id = r.message.id;
           firstModel ??= id;
+        } else if (!imported && !hasPrompt) {
+          id = partialError(r, firstModel);
         } else if (r.timestamp && events.size) {
           const own = eventId(r);
           const key = JSON.stringify([own || r.agentId || firstModel || 'main', ms(r)]);
@@ -549,8 +558,10 @@ function workerReceipt({ raw: row, turns }, dir, sources, session) {
         if (!id) continue;
         if (!main.has(id)) main.set(id, []);
         partial = !info?.agentWork.has(id) ? id : undefined;
-      } else if (startsTurn(r)) partial = firstModel = undefined;
-      else if (r.type !== 'user' || !toolResult(r)) continue;
+      } else if (startsTurn(r)) {
+        hasPrompt = true;
+        partial = firstModel = undefined;
+      } else if (r.type !== 'user' || !toolResult(r)) continue;
       if (!partial) continue;
       const end = ms(r);
       if (!Number.isFinite(end)) continue;
@@ -571,7 +582,7 @@ function workerReceipt({ raw: row, turns }, dir, sources, session) {
   let mainTokens = 0, mainMs = 0, cutoffMs;
   if (legacyCopies.length && turns) {
     // The saved turn count applies once to the whole session, even across worktrees.
-    const history = legacyCopies.length === 1 ? legacyCopies[0] : mergeAgentCopies(legacyCopies);
+    const history = mergeAgentCopies(legacyCopies);
     // A surviving group of replies before the first prompt belongs to one earlier turn.
     const first = history.find(r => startsTurn(r) || r.type === 'assistant');
     let prefix = history, answered = first?.type === 'assistant' ? 1 : 0;

@@ -426,6 +426,9 @@ for (const [uuid, promptId] of [['local-error'], [], [undefined, 'main-prompt']]
     const automated = (await board()).aaaa;
     const [copy] = automated.agents;
     assert.deepEqual([automated.kind, copy.turns, copy.agentMinutes * 60, copy.tokens], ['automated', 1, 10, 11]);
+    write('aaaa', failed.slice(1));
+    const [older] = (await board()).aaaa.agents;
+    assert.deepEqual([older.turns, older.agentMinutes * 60, older.tokens], [1, 10, 11]);
   });
 
 test('a missing main prompt leaves only later tool work for a worker copy', async t => {
