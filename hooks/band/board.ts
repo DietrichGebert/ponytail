@@ -117,22 +117,24 @@ function threads(tasks: Task[], metadata: string): Thread[] {
   const result: Thread[] = []
   for (const task of tasks) {
     const key = session(task.key)
-    const id = key.length === 8 ? short.get(key) : key
-    if (!id || (!uuid.test(key) && !Object.hasOwn(index, id))) {
+    let id = key
+    if (key.length === 8) {
+      const full = short.get(key)
+      // Join only a verified transcript with a compatible start. Otherwise use the whole saved key.
+      const uniqueStart = full && !sessions.has(full) && starts.get(key)
+      id = full && Object.hasOwn(index, full) && (uniqueStart || keys.has(full + task.key.slice(8))) ? full : task.key
+    } else if (!uuid.test(key) && !Object.hasOwn(index, key)) {
       result.push(task)
       continue
     }
-    // Keep conflicting short keys separate even when only one transcript survives.
-    const unmatched = id !== key && !keys.has(id + task.key.slice(8)) && (sessions.has(id) || !starts.get(key))
-    const identity = unmatched ? task.key : id
-    const group = groups.get(identity)
+    const group = groups.get(id)
     if (group) group.push(task)
-    else groups.set(identity, [task])
+    else groups.set(id, [task])
   }
   for (const [id, group] of groups) {
     // Project moves can leave overlapping snapshots. Keep a single set of counters.
     const [main, ...others] = group.sort((a, b) => b.turns - a.turns || b.tokens - a.tokens)
-    if (id === main.key && id !== session(main.key)) {
+    if (id === main.key && session(main.key).length === 8) {
       result.push(others.length ? { ...main, snapshots: others } : main)
       continue
     }
@@ -749,7 +751,11 @@ const APP = `(function () {
     b.addEventListener('click', function () { state.metric = b.getAttribute('data-metric'); document.querySelectorAll('[data-metric]').forEach(function (x) { x.classList.toggle('on', x === b) }); chart() })
   })
   document.querySelectorAll('[data-period]').forEach(function (b) {
-    b.addEventListener('click', function () { state.period = +b.getAttribute('data-period'); document.querySelectorAll('[data-period]').forEach(function (x) { x.classList.toggle('on', x === b) }); render() })
+    b.addEventListener('click', function () {
+      state.period = +b.getAttribute('data-period'); state.hidden = Object.create(null)
+      document.querySelectorAll('[data-period]').forEach(function (x) { x.classList.toggle('on', x === b) })
+      render()
+    })
   })
   var resizing; window.addEventListener('resize', function () { clearTimeout(resizing); resizing = setTimeout(chart, 120) })
   byId('share').addEventListener('click', function () { byId('share-dialog').showModal() })

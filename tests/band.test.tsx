@@ -139,6 +139,7 @@ describe('board', () => {
     const old = [tasks[0], { ...tasks[0], cost: 5, turns: 3 }, { ...differentStart[0], cost: 2 }]
     const unassigned = dataOf(boardHtml(old, 0, JSON.stringify(index))).tasks
     expect(costSummary(unassigned).total).toBe(7)
+    expect(costSummary(dataOf(boardHtml(old, 0)).tasks).total).toBe(7)
     expect(navigation(unassigned).more[3].rows.map((t: { project: string }) => t.project)).toEqual(['shop', 'shop'])
     const benchmark = rows.find((t: { id: string }) => t.id === run)
     expect([benchmark.batch, benchmark.parent, benchmark.cost]).toEqual(['20261212-130000', chat, null])

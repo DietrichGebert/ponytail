@@ -38,11 +38,15 @@ function fixture(t) {
     return csv(project).trimEnd().split('\n').slice(1).map(row =>
       Object.fromEntries(row.split(',').map((v, i) => [header[i], v])));
   }
-  return { write, rows, csv, dir };
+  function board() {
+    require('../hooks/band/threads').indexThreads(dir, path.join(claude, 'projects'));
+    return JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8'));
+  }
+  return { write, rows, csv, dir, board };
 }
 
 test('subagent work adds 300 seconds to one main turn, including across transcript copies', t => {
-  const { write, rows, dir } = fixture(t);
+  const { write, rows, board } = fixture(t);
   const main = [prompt('00:00', 'Delegate'), priced('00:05', 'main-1', 11), priced('00:10', 'main-2', 11)];
   const agent = [{ ...prompt('00:06', 'Investigate'), origin: undefined, isSidechain: true },
     priced('01:40', 'sub-1', 11), priced('05:06', 'sub-2', 11)];
@@ -57,9 +61,7 @@ test('subagent work adds 300 seconds to one main turn, including across transcri
   write('bbbb/subagents/agent-copy', agent);
   run();
   assert.deepEqual(rows().map(r => [r.agent_minutes, +r.tokens_total, +r.turns]), [['5.2', 44, 1], ['0.2', 11, 1]]);
-  const { indexThreads } = require('../hooks/band/threads');
-  indexThreads(dir, path.join(process.env.CLAUDE_CONFIG_DIR, 'projects'));
-  const index = JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8'));
+  const index = board();
   const [worker] = index.aaaa.agents;
   assert.deepEqual([worker.tokens, worker.agentMinutes, worker.turns], [22, 5, 1]);
   assert.equal(index.bbbb.agents[0].tokens, null);
@@ -93,7 +95,7 @@ test('a worktree copy preserves out-of-order agent events across an idle gap', t
 });
 
 test('the owner gets a tool result only present in the fork and synthetic time counts once', t => {
-  const { write, rows, dir } = fixture(t);
+  const { write, rows, dir, board } = fixture(t);
   const sub = [prompt('00:06', 'Work'), priced('01:40', 'agent-model', 11)];
   const synthetic = priced('02:00', 'agent-synthetic', 0);
   synthetic.message.model = '<synthetic>';
@@ -104,11 +106,9 @@ test('the owner gets a tool result only present in the fork and synthetic time c
     { type: 'user', timestamp: at('05:06'), message: { content: [{ type: 'tool_result' }] } }]);
   run();
   assert.deepEqual(rows().map(r => [r.agent_minutes, +r.turns]), [['5.2', 1], ['0.2', 1]]);
-  const { indexThreads } = require('../hooks/band/threads');
   const older = [rows()[1].key, rows()[1].started, 'old', 'old', 0, 0, 0, 0, 0, '', '', '', '', '', 'full', '', ''];
   fs.writeFileSync(path.join(dir, 'z-old.csv'), CSV_HEADER + '\n' + older.join(',') + '\n');
-  indexThreads(dir, path.join(process.env.CLAUDE_CONFIG_DIR, 'projects'));
-  const index = JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8'));
+  const index = board();
   assert.equal(index.aaaa.agents[0].agentMinutes, 5);
   assert.equal(index.bbbb.agents[0].tokens, null);
 });
@@ -297,7 +297,7 @@ test('a completed zero-duration worker can later have a verified tool tail', t =
 });
 
 test('a worker turn ending in an error keeps its time and contributes no billed reply', t => {
-  const { write, rows } = fixture(t);
+  const { write, rows, board } = fixture(t);
   const scope = { uuid: 'worker-error-prompt', ...prompt('01:00', 'Try again') };
   const error = { type: 'assistant', timestamp: at('02:00'), message: { model: '<synthetic>', content: 'error' } };
   const worker = [prompt('00:00', 'Work'), priced('00:10', 'agent', 11), scope, error];
@@ -319,10 +319,12 @@ test('a worker turn ending in an error keeps its time and contributes no billed 
   write('cccc/subagents/agent-own', [{ ...scope, uuid: 'separate-failure' }, error]);
   run();
   assert.deepEqual(rows().slice(-1).map(r => [r.agent_minutes, +r.turns, +r.tokens_total]), [['1.0', 0, 0]]);
+  const [detail] = board().cccc.agents;
+  assert.deepEqual([detail.turns, detail.agentMinutes, detail.tokens], [1, 1, 0]);
 });
 
 test('a worker copy keeps just the work after the measured main intervals', t => {
-  const { write, rows } = fixture(t);
+  const { write, rows, board } = fixture(t);
   const main = [prompt('00:00', 'Main'), priced('00:10', 'shared', 11)];
   const error = { type: 'assistant', uuid: 'local-error', timestamp: at('01:10'), message: { model: '<synthetic>' } };
   const failed = [...main, error];
@@ -336,10 +338,12 @@ test('a worker copy keeps just the work after the measured main intervals', t =>
   write('aaaa/subagents/agent-copy', worker);
   run();
   assert.deepEqual(rows().map(r => [r.agent_minutes, +r.tokens_total, +r.turns]), [['1.3', 22, 1]]);
+  const [detail] = board().aaaa.agents;
+  assert.deepEqual([detail.turns, detail.agentMinutes * 60, detail.tokens], [1, 10, 11]);
 });
 
 test('a later worker extends a main reply after the main transcript is removed', t => {
-  const { write, rows } = fixture(t);
+  const { write, rows, board } = fixture(t);
   const original = [prompt('00:00', 'Main'), priced('00:10', 'shared', 11)];
   const file = write('aaaa', original);
   run();
@@ -349,6 +353,8 @@ test('a later worker extends a main reply after the main transcript is removed',
     { type: 'user', timestamp: at('01:10'), message: { content: [{ type: 'tool_result' }] } }]);
   run();
   assert.deepEqual(rows().map(r => [r.agent_minutes, +r.tokens_total, +r.turns]), [['0.2', 11, 1], ['1.0', 0, 0]]);
+  const [detail] = board().bbbb.agents;
+  assert.deepEqual([detail.turns, detail.agentMinutes, detail.tokens], [1, 1, 0]);
 });
 
 test('parent and fork keep three replies, two turns and their own work', t => {

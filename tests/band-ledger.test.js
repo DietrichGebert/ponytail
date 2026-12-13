@@ -468,6 +468,11 @@ test('origin and desktop IDs identify real chats, side sessions and worker count
   const [a] = data.main.agents;
   assert.deepEqual([a.id, a.tokens, a.agentMinutes, a.turns], ['a', 10, 1, 1]);
   assert.ok(!JSON.stringify(data).includes('same prompt'));
+  const transcript = path.join(logs, 'unknown.jsonl');
+  save(transcript, { type: 'user', timestamp: '2026-12-10T00:00:00Z' });
+  indexThreads(dir, projects, { key: 'unknown-1', interactive: true, transcript }, desktop);
+  indexThreads(dir, projects, undefined, desktop);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8')).unknown.kind, 'chat');
 });
 
 test('worktree copies keep the first origin, repository and each distinct worker reply on refresh', t => {

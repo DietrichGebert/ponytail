@@ -427,41 +427,61 @@ const rangeMs = ranges => ranges.reduce((sum, [from, to]) => sum + to - from, 0)
 
 // A worker's usage is a drill-down into its owner's counters. Its transcript has no separate bill.
 function workerStats(files, agent, booked) {
-  const copies = [], dropped = new Set();
+  if (booked && !booked.work) return;
   const messages = new Map();
-  for (const file of files) {
+  const copies = files.map(file => {
     const records = readRecords(file).filter(r => !r.agentId || r.agentId === agent);
-    copies.push(records);
     collectUsage(messages, records);
-  }
-  let tokens = 0, agentMs = 0;
-  for (const [id, { usage }] of messages) {
-    if (!booked) tokens += usage ? tokenCount(usage) : 0;
-    else if (!booked.tokens.has(id)) dropped.add(id);
-    else tokens += booked.tokens.get(id);
-  }
+    return records;
+  });
   const records = copies.length === 1 ? copies[0] : mergeAgentCopies(copies);
-  if (booked?.timed) {
-    // Local failures can own time without owning a billable model reply.
-    const turns = [];
-    collectAgentTurns(turns, records, path.basename(files[0]));
-    const anchors = new Set();
-    for (const turn of turns) for (const id of turn.anchors.keys()) anchors.add(id);
-    for (const id of anchors) agentMs += rangeMs(booked.work.get(id) || []);
+  const turns = [];
+  for (const { prompt, work } of transcriptTurns(records, startsTurn)) {
+    const turn = clockTurn(prompt, work, path.basename(files[0]));
+    if (!turn) continue;
+    if (booked?.timed) {
+      // A receipt can contain a tool result that only survived in a fork.
+      turn.intervals = [];
+      for (const id of turn.anchors.keys()) {
+        for (const [from, to] of booked.work.get(id) || []) turn.intervals.push([id, from, to]);
+      }
+    } else if (booked) turn.intervals = turn.intervals.filter(([id]) => booked.tokens.has(id));
+    turns.push({ ...turn, start: ms(prompt) });
   }
-  const info = sessionInfo(records, startsTurn, dropped);
-  if (!info || !Number.isFinite(info.startedMs) || (booked && !tokens && !agentMs)) return;
-  return { started: stamp(info.startedMs), agentMinutes: (booked?.timed ? agentMs : info.agentMs) / 60000, turns: info.turns, tokens, model: info.model };
+  const { earned } = unpaidAgentTime(turns.slice(), booked?.main, booked?.traces);
+  let tokens = 0, agentMs = 0, model;
+  const owned = new Set(earned.keys());
+  for (const ranges of earned.values()) agentMs += rangeMs(ranges);
+  for (const [id, message] of messages) {
+    if (booked && (!booked.tokens.has(id) || booked.main.has(id))) continue;
+    tokens += booked ? booked.tokens.get(id) : message.usage ? tokenCount(message.usage) : 0;
+    owned.add(id);
+    model ??= message.model;
+  }
+  const active = turns.filter(turn => [...turn.anchors.keys()].some(id => owned.has(id)));
+  const start = active[0]?.start;
+  if (!Number.isFinite(start) || (booked && !tokens && !agentMs)) return;
+  return { started: stamp(start), agentMinutes: agentMs / 60000, turns: active.length, tokens, model };
 }
 
-// Receipts mark replies copied from a fork and partial amounts paid by this session.
-function workerReceipt(row, dir) {
+// The receipt covers the whole session. Reserve the main chat's work before attributing worker time.
+function workerReceipt(row, dir, sources, session) {
   if (!importUsageRef(row) && !/,import,[^,]*,?$/.test(row || '')) return;
   let saved;
   try { saved = readReceipt(row, dir); } catch { /* No verifiable breakdown. */ }
-  const tokens = new Map();
+  const tokens = new Map(), main = new Map(), traces = [];
   for (const item of saved?.items || []) if (Array.isArray(item)) tokens.set(item[0], item[1]);
-  return { tokens, work: saved?.agentWork, timed: saved?.timeMatches };
+  if (saved) for (const folder of sources) {
+    const file = path.join(folder, session + '.jsonl');
+    if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue;
+    const records = readRecords(file);
+    const info = sessionInfo(records);
+    for (const r of records) if (reply(r) && r.message.id && !main.has(r.message.id)) main.set(r.message.id, []);
+    if (!info) continue;
+    for (const [id, ranges] of info.agentWork) main.set(id, (main.get(id) || []).concat(ranges));
+    for (const trace of info.agentTraces) traces.push(trace);
+  }
+  return { tokens, main, traces, work: saved?.agentWork, timed: saved?.timeMatches };
 }
 
 function sessionStats(records, subagentRecords = [], sessionId = '') {

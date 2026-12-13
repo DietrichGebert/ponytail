@@ -131,7 +131,9 @@ function activity(dir, id, agents, logs, live) {
 
 function merge(a, b) {
   // Later transcript copies can start at a different turn, including on a live resume.
-  if (a?.kind === 'child' || (b.kind !== 'child' && a?.firstTurn < (b.firstTurn ?? Infinity))) {
+  const earlier = a?.firstTurn < (b.firstTurn ?? Infinity);
+  const sameTurn = a?.firstTurn === b.firstTurn && !b.kind && a?.kind;
+  if (a?.kind === 'child' || (b.kind !== 'child' && (earlier || sameTurn))) {
     b = { ...b, firstTurn: a.firstTurn, kind: a.kind };
   }
   if (!Array.isArray(a?.agents) || !b.agents) return { ...a, ...b };
@@ -200,7 +202,7 @@ function indexThreads(dir, projects, live, desktop = desktopRoot(projects)) {
     let info = {};
     for (const folder of sources) info = merge(info, activity(folder, id, agents, logs, full ? undefined : turn));
     if (turn?.interactive && !info.kind) info.kind = 'chat';
-    const booked = logs.size && workerReceipt(wanted.get(id) || wanted.get(id.slice(0, 8)), dir);
+    const booked = logs.size && workerReceipt(wanted.get(id) || wanted.get(id.slice(0, 8)), dir, sources, id);
     for (const [agent, files] of logs) {
       let stats;
       try { stats = workerStats(files, agent, booked); } catch { /* Partial worker log. */ }
