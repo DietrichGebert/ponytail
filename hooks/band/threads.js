@@ -204,7 +204,7 @@ function liveWorkers(info, previous, task, live) {
   info.agents = [...workers.values()];
   const completedOnly = !imported && info.liveKey === key;
   let tokens = task.tokens - (task.mainTokens || 0);
-  let remainingMs = Math.round(task.agentMinutes * 60000) + 3000; // CSV rounds to tenths of a minute.
+  let remainingMs = Math.round(task.agentMinutes * 60000) + 3000 - (task.mainMs || 0); // CSV rounds to tenths of a minute.
   for (const w of info.agents.slice().sort((a, b) => Number(!!b.completed) - Number(!!a.completed))) {
     const workerMs = Math.round((w.agentMinutes || 0) * 60000);
     if ((completedOnly && !w.completed) || w.tokens > tokens || workerMs > remainingMs) {
@@ -279,7 +279,10 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     for (const w of turn?.workers || []) if (w.started) completed.set(w.id, w);
     if (!importUsageRef(row) && (currentLive || Array.isArray(turn?.workers))) logs.clear();
     const booked = logs.size && workerReceipt(task, dir, sources, id);
-    if (booked) task.mainTokens = booked.mainTokens;
+    if (booked) {
+      task.mainTokens = booked.mainTokens;
+      task.mainMs = booked.mainMs;
+    }
     const workers = [];
     for (const [agent, files] of logs) {
       try { workers.push(workerLog(files, agent, booked)); }

@@ -473,13 +473,21 @@ test('resume counts each main reply once before estimating older worker usage', 
   const sub = path.join(projects, 'shop', 'chat', 'subagents');
   fs.mkdirSync(sub, { recursive: true });
   fs.writeFileSync(path.join(sub, 'agent-one.jsonl'), log('work', 31));
-  fs.writeFileSync(file, [CSV_HEADER, boardRow(key)].join('\n'));
+  fs.writeFileSync(path.join(sub, 'agent-failed.jsonl'), log('failed', 0).replace('"test"', '"<synthetic>"').replaceAll('T10:', 'T11:'));
+  fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '1.0,100')].join('\n'));
   const resumed = JSON.parse(await runWriter(request));
   assert.deepEqual(resumed.workers, []);
   await runWriter({ file, key, projects, header: CSV_HEADER, row: boardRow(key).replace(',1,5.0,', ',2,5.0,'), workers: resumed.workers });
   await runWriter({ indexThreads: true, dir, projects });
   assert.deepEqual(JSON.parse(await runWriter(request)).workers, []);
-  fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('100,0', '131,0')].join('\n'));
+  fs.unlinkSync(path.join(sub, 'agent-failed.jsonl'));
+  fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '2.0,131')].join('\n'));
+  assert.equal(JSON.parse(await runWriter(request)).workers[0].tokens, 31);
+  fs.writeFileSync(path.join(projects, 'tree', 'chat.jsonl'), log('later', 80).replaceAll('T10:', 'T11:'));
+  const { workers } = JSON.parse(await runWriter(request));
+  assert.deepEqual(workers.map(w => [w.tokens, w.agentMinutes]), [[31, 1]]);
+  await runWriter({ file, key, projects, header: CSV_HEADER, row: boardRow(key).replace(',1,5.0,100,', ',2,3.0,211,'), workers });
+  await runWriter({ indexThreads: true, dir, projects });
   assert.equal(JSON.parse(await runWriter(request)).workers[0].tokens, 31);
 });
 

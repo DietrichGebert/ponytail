@@ -493,7 +493,7 @@ function workerReceipt({ raw: row, turns }, dir, sources, session) {
   let saved;
   try { saved = readReceipt(row, dir); } catch { /* No verifiable breakdown. */ }
   const tokens = imported ? new Map() : undefined, main = new Map(), traces = [];
-  const mainUsage = new Map();
+  const legacyCopies = [];
   for (const item of saved?.items || []) if (Array.isArray(item)) tokens.set(item[0], item[1]);
   // Match a local error only when its scope and timestamp identify one saved event.
   const events = new Map();
@@ -512,12 +512,7 @@ function workerReceipt({ raw: row, turns }, dir, sources, session) {
     const file = path.join(folder, session + '.jsonl');
     if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue;
     const records = readRecords(file);
-    if (!imported) {
-      // Older live rows have no receipt. Exclude turns after the save and merge worktree copies by reply ID.
-      let n = 0;
-      const next = records.findIndex(r => startsTurn(r) && ++n > turns);
-      collectUsage(mainUsage, next < 0 ? records : records.slice(0, next));
-    }
+    if (!imported) legacyCopies.push(records);
     // A recorded automated run owns its main intervals just like an interactive chat.
     const info = sessionInfo(records, startsTurn);
     // A missing prompt may have supplied the error's scope. Its saved turn still links the replies.
@@ -560,9 +555,22 @@ function workerReceipt({ raw: row, turns }, dir, sources, session) {
     for (const [id, ranges] of info.agentWork) main.set(id, (main.get(id) || []).concat(ranges));
     for (const trace of info.agentTraces) traces.push(trace);
   }
-  let mainTokens = 0;
-  for (const { usage } of mainUsage.values()) if (usage) mainTokens += tokenCount(usage);
-  return { tokens, mainTokens, claimed: main, traces, work: saved?.agentWork, timed: saved?.timeMatches };
+  let mainTokens = 0, mainMs = 0;
+  if (legacyCopies.length) {
+    // The saved turn count applies once to the whole session, even across worktrees.
+    const history = legacyCopies.length === 1 ? legacyCopies[0] : mergeAgentCopies(legacyCopies);
+    let n = 0;
+    const next = history.findIndex(r => startsTurn(r) && ++n > turns);
+    const prefix = next < 0 ? history : history.slice(0, next);
+    mainMs = sessionInfo(prefix, startsTurn)?.agentMs || 0;
+    const usage = new Map();
+    for (const copy of legacyCopies) collectUsage(usage, copy);
+    for (const id of new Set(prefix.filter(reply).map(r => r.message.id))) {
+      const message = usage.get(id);
+      if (message?.usage) mainTokens += tokenCount(message.usage);
+    }
+  }
+  return { tokens, mainTokens, mainMs, claimed: main, traces, work: saved?.agentWork, timed: saved?.timeMatches };
 }
 
 function sessionStats(records, subagentRecords = [], sessionId = '') {
