@@ -514,7 +514,8 @@ const APP = `(function () {
       var active = inDays(n.rows, keys)
       if (active.some(rowMatches)) return true
       if ((active.length || (n.owner && !n.rows.length && inDays([n.owner], keys).length)) && n.label.toLowerCase().includes(q)) return true
-      return n.children.some(matches)
+      // Linked benchmark series have their own row and totals.
+      return n.children.some(function (child) { return child.kind !== 'batch' && matches(child) })
     }
     function rowMatches(t) {
       return [t.name, t.project, t.workspace, t.model, modelName(t.model || '')].join(' ').toLowerCase().includes(q)
