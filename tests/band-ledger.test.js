@@ -478,6 +478,13 @@ test('resume counts each main reply once before estimating older worker usage', 
   fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '1.0,100')].join('\n'));
   const resumed = JSON.parse(await runWriter(request));
   assert.deepEqual(resumed.workers, []);
+  for (const minute of ['32', '02']) {
+    const tool = { type: 'user', timestamp: '2026-10-01T10:' + minute + ':00Z', message: { content: [{ type: 'tool_result' }] } };
+    for (const project of ['shop', 'tree']) {
+      fs.writeFileSync(path.join(projects, project, 'chat.jsonl'), log('main', 100).split('\n')[1] + '\n' + JSON.stringify(tool));
+    }
+    assert.deepEqual(JSON.parse(await runWriter(request)).workers.map(w => w.id), minute === '32' ? ['failed'] : []);
+  }
   await runWriter({ file, key, projects, header: CSV_HEADER, row: boardRow(key).replace(',1,5.0,', ',2,5.0,'), workers: resumed.workers });
   await runWriter({ indexThreads: true, dir, projects });
   assert.deepEqual(JSON.parse(await runWriter(request)).workers, []);

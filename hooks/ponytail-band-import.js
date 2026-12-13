@@ -206,8 +206,7 @@ function finalCostRecord(records, sessionId, dropped) {
   return null;
 }
 
-function* transcriptTurns(records, starts) {
-  let prompt;
+function* transcriptTurns(records, starts, prompt) {
   let work = [];
   for (const r of records) {
     if (starts(r)) {
@@ -583,21 +582,22 @@ function workerReceipt({ raw: row, turns }, dir, sources, session) {
   if (legacyCopies.length && turns) {
     // The saved turn count applies once to the whole session, even across worktrees.
     const history = mergeAgentCopies(legacyCopies);
-    // A surviving group of replies before the first prompt belongs to one earlier turn.
-    const first = history.find(r => startsTurn(r) || r.type === 'assistant');
-    let prefix = history, answered = first?.type === 'assistant' ? 1 : 0;
-    for (const { prompt, work } of transcriptTurns(history, startsTurn)) {
-      if (!work.some(r => r.type === 'assistant')) continue;
+    // If the opening prompt is lost, only the time from the first surviving event is known.
+    let answered = 0;
+    const ids = new Set();
+    for (const { prompt, work } of transcriptTurns(history, startsTurn, history[0])) {
+      const turn = clockTurn(prompt, work, 'main');
+      if (!turn) continue;
       if (++answered > turns) {
         cutoffMs = ms(prompt);
-        prefix = history.slice(0, history.indexOf(prompt));
         break;
       }
+      for (const id of turn.anchors.keys()) ids.add(id);
+      for (const [, from, to] of turn.intervals) if (to - from <= IDLE_MS) mainMs += to - from;
     }
-    mainMs = sessionInfo(prefix, startsTurn)?.agentMs || 0;
     const usage = new Map();
     for (const copy of legacyCopies) collectUsage(usage, copy);
-    for (const id of new Set(prefix.filter(reply).map(r => r.message.id))) {
+    for (const id of ids) {
       const message = usage.get(id);
       if (message?.usage) mainTokens += tokenCount(message.usage);
     }
