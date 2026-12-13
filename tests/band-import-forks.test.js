@@ -42,7 +42,7 @@ function fixture(t) {
 }
 
 test('subagent work adds 300 seconds to one main turn, including across transcript copies', t => {
-  const { write, rows } = fixture(t);
+  const { write, rows, dir } = fixture(t);
   const main = [prompt('00:00', 'Delegate'), priced('00:05', 'main-1', 11), priced('00:10', 'main-2', 11)];
   const agent = [{ ...prompt('00:06', 'Investigate'), origin: undefined, isSidechain: true },
     priced('01:40', 'sub-1', 11), priced('05:06', 'sub-2', 11)];
@@ -57,6 +57,12 @@ test('subagent work adds 300 seconds to one main turn, including across transcri
   write('bbbb/subagents/agent-copy', agent);
   run();
   assert.deepEqual(rows().map(r => [r.agent_minutes, +r.tokens_total, +r.turns]), [['5.2', 44, 1], ['0.2', 11, 1]]);
+  const { indexThreads } = require('../hooks/band/threads');
+  indexThreads(dir, path.join(process.env.CLAUDE_CONFIG_DIR, 'projects'));
+  const index = JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8'));
+  const [worker] = index.aaaa.agents;
+  assert.deepEqual([worker.tokens, worker.agentMinutes, worker.turns], [22, 5, 1]);
+  assert.equal(index.bbbb.agents[0].tokens, null);
 });
 
 test('the prompt and tool result measure work even when their reply has no timestamp', t => {

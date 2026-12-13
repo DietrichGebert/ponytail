@@ -466,3 +466,35 @@ test('origin and desktop IDs identify real chats, side sessions and worker count
   assert.deepEqual([a.id, a.tokens, a.agentMinutes, a.turns], ['a', 10, 1, 1]);
   assert.ok(!JSON.stringify(data).includes('same prompt'));
 });
+
+test('worktree copies keep the first origin, repository and each distinct worker reply on refresh', t => {
+  const { indexThreads } = require('../hooks/band/threads');
+  const dir = tempDir(t), projects = path.join(dir, 'projects'), desktop = path.join(dir, 'desktop');
+  const repo = path.join(dir, 'shop'), cwd = path.join(repo, 'src');
+  fs.mkdirSync(cwd, { recursive: true });
+  require('node:child_process').execFileSync('git', ['init', '-q', repo]);
+  const app = path.join(desktop, 'account', 'workspace');
+  fs.mkdirSync(app, { recursive: true });
+  fs.writeFileSync(path.join(app, 'desk.json'), JSON.stringify({ sessionId: 'desk', cliSessionId: 'chat', cwd }));
+  const row = 'chat-1,chat';
+  fs.writeFileSync(path.join(dir, 'shop.csv'), [HEADER, row, 'job-1,job'].join('\n'));
+  const timestamp = n => new Date(n * 1000).toISOString();
+  const prompt = (time, turnOrigin) => ({ type: 'user', timestamp: timestamp(time), turnOrigin });
+  const pair = n => [prompt(n), { type: 'assistant', timestamp: timestamp(n + 1),
+    message: { id: 'm' + n, model: 'test', usage: { input_tokens: n } } }];
+  for (const n of [10, 20]) {
+    const root = path.join(projects, String(n)), sub = path.join(root, 'chat', 'subagents');
+    fs.mkdirSync(sub, { recursive: true });
+    fs.writeFileSync(path.join(root, 'chat.jsonl'), JSON.stringify(prompt(n, n === 10 ? 'human' : 'sdk')));
+    fs.writeFileSync(path.join(root, 'job.jsonl'), JSON.stringify(prompt(n, n === 10 ? 'sdk' : 'human')));
+    fs.writeFileSync(path.join(sub, 'agent-a.jsonl'), [...pair(2), ...pair(n)].map(r => JSON.stringify(r)).join('\n'));
+  }
+  const transcript = path.join(projects, '20', 'chat.jsonl');
+  const resumed = { key: 'chat-1', row, transcript, workers: [{ id: 'a', turns: 1, tokens: 20 }] };
+  for (const live of [undefined, resumed, { ...resumed, agentId: 'a' }, resumed]) {
+    indexThreads(dir, projects, live, desktop);
+    const { chat, job } = JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8'));
+    assert.deepEqual([chat.kind, chat.project, job.kind], ['chat', 'shop', 'automated']);
+    assert.deepEqual([chat.agents[0].tokens, chat.agents[0].turns], [32, 3]);
+  }
+});

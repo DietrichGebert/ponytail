@@ -273,7 +273,7 @@ function importUsageRef(row) {
 }
 
 function upsertLedger(file, header, key, row, legacyKey = key, restoredKey, refreshUsage) {
-  let prepared, expected;
+  let prepared, expected, updated;
   for (;;) {
     let capture;
     updateLedger(file, existing => {
@@ -288,10 +288,10 @@ function upsertLedger(file, header, key, row, legacyKey = key, restoredKey, refr
         capture = match;
         return null;
       }
-      const updated = ref ? row + (refreshUsage ? prepared : ref) : row;
+      updated = ref ? row + (refreshUsage ? prepared : ref) : row;
       return [header, ...rows.filter(r => rowKey(r) !== key), updated].join('\n') + '\n';
     });
-    if (!capture) return;
+    if (!capture) return updated;
     // Read the transcript outside the shared lock. Recheck the exact task row before publishing.
     expected = capture;
     prepared = refreshUsage(capture) || importUsageRef(capture);
@@ -422,7 +422,7 @@ if (require.main === module) {
           process.stderr.write('Keeping prior import receipt: ' + e.message + '\n');
         }
       });
-      upsertLedger(input.file, input.header, input.key, input.row, input.legacyKey, input.restoredKey, refresh);
+      input.row = upsertLedger(input.file, input.header, input.key, input.row, input.legacyKey, input.restoredKey, refresh);
       if (input.projects) {
         try { require('./threads').indexThreads(path.dirname(input.file), input.projects, input); }
         catch (e) { process.stderr.write('Board metadata unavailable: ' + e.message + '\n'); }

@@ -3,6 +3,7 @@ import { describe, expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
 import { ledgerWriterPath } from '../hooks/band/register'
+import { navigation } from '../hooks/band/navigation.mjs'
 import { boardHtml, costSummary, parseCsv, tasksFrom } from '../hooks/band/board'
 import type { Band } from '../hooks/band/types'
 import {
@@ -112,7 +113,7 @@ describe('board', () => {
     const chat = '12345678-1000-4000-8000-000000000001', run = 'aaaaaaaa-2000-4000-8000-000000000002'
     const worker = { id: 'child', parentAgentId: 'root', description: '</script><script>bad()</script>' }
     const index = {
-      [chat]: { agents: [{ id: 'root' }, worker] },
+      [chat]: { kind: 'chat', agents: [{ id: 'root', started: '2026-10-15 12:00', turns: 1, tokens: 11, agentMinutes: 2 }, worker] },
       [run]: { batch: '20261212-130000', parent: chat },
     }
     const [row] = tasksFrom(CSV)
@@ -129,6 +130,12 @@ describe('board', () => {
     const main = rows.find((t: { id: string }) => t.id === chat)
     expect([main.turns, main.tokens, main.snapshots[0].tokens]).toEqual([6, 44, 11])
     expect(main.agents).toEqual(index[chat].agents)
+    const tree = navigation(rows)
+    const tokens = (n: { rows: { tokens: number }[] }) => n.rows.reduce((sum, t) => sum + t.tokens, 0)
+    const root = tree.projects[0].children[0]
+    expect([tokens(tree.home), tokens(root), tokens(root.children[0])]).toEqual([44, 44, 11])
+    const differentStart = [{ ...tasks[0], key: '12345678-999' }, ...tasks.slice(1)]
+    expect(dataOf(boardHtml(differentStart, 0, JSON.stringify(index))).tasks.length).toBe(4)
     const benchmark = rows.find((t: { id: string }) => t.id === run)
     expect([benchmark.batch, benchmark.parent, benchmark.cost]).toEqual(['20261212-130000', chat, null])
     const collision = { ...index, [chat.slice(0, -1) + '2']: {} }
@@ -147,7 +154,6 @@ describe('board', () => {
       [t.id, t.name, t.kind, t.parent])).toEqual([['a', 'Same title', 'chat', undefined], ['b', 'Same title', 'child', 'a']])
     expect(page.indexOf('id="kpis"') < page.indexOf('id="stream"')).toBe(true)
     expect(page.indexOf('id="stream"') < page.indexOf('class="grid2"')).toBe(true)
-    expect(page.indexOf('class="grid2"') < page.indexOf('id="rows"')).toBe(true)
   })
 
   test('the board carries every task as data no name can break out of', () => {

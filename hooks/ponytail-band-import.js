@@ -426,14 +426,37 @@ function unpaidAgentTime(turns, booked = new Map(), savedTraces = []) {
 const rangeMs = ranges => ranges.reduce((sum, [from, to]) => sum + to - from, 0);
 
 // A worker's usage is a drill-down into its owner's counters. Its transcript has no separate bill.
-function workerStats(records) {
-  const info = sessionInfo(records, startsTurn);
-  if (!info || !Number.isFinite(info.startedMs)) return;
+function workerStats(files, agent, booked) {
+  const copies = [], dropped = new Set();
   const messages = new Map();
-  collectUsage(messages, records);
-  let tokens = 0;
-  for (const { usage } of messages.values()) if (usage) tokens += tokenCount(usage);
-  return { started: stamp(info.startedMs), agentMinutes: info.agentMs / 60000, turns: info.turns, tokens, model: info.model };
+  for (const file of files) {
+    const records = readRecords(file).filter(r => !r.agentId || r.agentId === agent);
+    copies.push(records);
+    collectUsage(messages, records);
+  }
+  let tokens = 0, agentMs = 0;
+  for (const [id, { usage }] of messages) {
+    if (!booked) tokens += usage ? tokenCount(usage) : 0;
+    else if (!booked.tokens.has(id)) dropped.add(id);
+    else {
+      tokens += booked.tokens.get(id);
+      agentMs += rangeMs(booked.work.get(id) || []);
+    }
+  }
+  const records = copies.length === 1 ? copies[0] : mergeAgentCopies(copies);
+  const info = sessionInfo(records, startsTurn, dropped);
+  if (!info || !Number.isFinite(info.startedMs) || (booked && !tokens && !agentMs)) return;
+  return { started: stamp(info.startedMs), agentMinutes: (booked?.timed ? agentMs : info.agentMs) / 60000, turns: info.turns, tokens, model: info.model };
+}
+
+// Receipts mark replies copied from a fork and partial amounts paid by this session.
+function workerReceipt(row, dir) {
+  if (!importUsageRef(row) && !/,import,[^,]*,?$/.test(row || '')) return;
+  let saved;
+  try { saved = readReceipt(row, dir); } catch { /* No verifiable breakdown. */ }
+  const tokens = new Map();
+  for (const item of saved?.items || []) if (Array.isArray(item)) tokens.set(item[0], item[1]);
+  return { tokens, work: saved?.agentWork, timed: saved?.timeMatches };
 }
 
 function sessionStats(records, subagentRecords = [], sessionId = '') {
@@ -1260,7 +1283,7 @@ function run() {
   return { sessions: loaded.length, added };
 }
 
-module.exports = { workerStats, startsTurn, human, fromSdk, CSV_HEADER, PRICES, replyCost, sessionStats, csvRow, mergeRows, readRecords, liveReceipt, run };
+module.exports = { projectOf, workerStats, workerReceipt, startsTurn, human, fromSdk, CSV_HEADER, PRICES, replyCost, sessionStats, csvRow, mergeRows, readRecords, liveReceipt, run };
 
 if (require.main === module) {
   const { sessions, added } = run();

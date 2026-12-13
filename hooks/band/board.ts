@@ -1,6 +1,7 @@
 // The task board: one self-contained HTML page built from the band's CSV ledgers.
 // No server and no network: inline CSS, inline SVG and a few lines of script.
 
+import { navigation } from './navigation.mjs'
 import { LOGO_PATHS, LOGO_VIEWBOX } from './logo'
 
 export const duration = (minutes: number) =>
@@ -100,7 +101,9 @@ function threads(tasks: Task[], metadata: string): Thread[] {
   const short = new Map<string, string>()
   const session = (key: string) => key.replace(/-\d+$/, '')
   const uuid = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i
-  for (const id of new Set([...Object.keys(index), ...tasks.map(t => session(t.key))])) {
+  const keys = new Set(tasks.map(t => t.key))
+  const sessions = new Set(tasks.map(t => session(t.key)))
+  for (const id of new Set([...Object.keys(index), ...sessions])) {
     if (!uuid.test(id)) continue
     const prefix = id.slice(0, 8)
     short.set(prefix, short.has(prefix) ? '' : id)
@@ -109,7 +112,9 @@ function threads(tasks: Task[], metadata: string): Thread[] {
   const result: Thread[] = []
   for (const task of tasks) {
     const key = session(task.key)
-    const id = key.length === 8 ? short.get(key) : key
+    let id = key.length === 8 ? short.get(key) : key
+    // A matching prefix alone cannot join two ledger entries with different start times.
+    if (id && id !== key && sessions.has(id) && !keys.has(id + task.key.slice(8))) id = undefined
     if (!id || (!uuid.test(key) && !Object.hasOwn(index, id))) {
       result.push(task)
       continue
@@ -358,88 +363,6 @@ const APP = `(function () {
   }
   function blur(parent, id, sd) { svg('feGaussianBlur', { stdDeviation: sd }, svg('filter', { id: id, x: '-20%', y: '-50%', width: '140%', height: '200%' }, parent)) }
 
-  function node(kind, label, rows) {
-    return { kind: kind, label: label, rows: rows, children: [] }
-  }
-
-  // A worker is a breakdown of the parent row. Only independent sessions enter the totals.
-  function addWorkers(host, t) {
-    var workers = new Map()
-    ;(t.agents || []).forEach(function (a) {
-      var label = a.description || a.agentType || 'Subagent ' + a.id.slice(0, 8)
-      var row = { name: label, project: t.project, model: a.model || '', level: 'import', cost: null,
-        started: a.started || t.started, turns: a.turns, tokens: a.tokens, agentMinutes: a.agentMinutes }
-      var measured = typeof a.started === 'string' && [a.turns, a.tokens, a.agentMinutes].every(function (n) { return Number.isFinite(n) && n >= 0 })
-      var worker = node('agent', label, measured ? [row] : [])
-      worker.owner = t
-      workers.set(a.id, worker)
-    })
-    ;(t.agents || []).forEach(function (a) {
-      var worker = workers.get(a.id), parent = workers.get(a.parentAgentId) || host
-      for (var p = parent; p; p = p.above) if (p === worker) { parent = host; break }
-      worker.above = parent
-      parent.children.push(worker)
-    })
-  }
-
-  function navigation() {
-    var ordered = D.tasks.slice().sort(function (a, b) { return b.started.localeCompare(a.started) })
-    var owners = new Map(), projects = new Map()
-    var home = node('home', 'All projects', []), benchmarks = node('benchmarks', 'Benchmarks', [])
-    var automated = node('automated', 'Automated runs', []), other = node('other', 'Unassigned', [])
-    ordered.forEach(function (t) {
-      if (t.batch) { benchmarks.rows.push(t); return }
-      if (t.id) owners.set(t.id, t)
-      t.node = node('chat', t.name || 'Chat · ' + t.started, [t])
-    })
-    ordered.forEach(function (t) {
-      if (t.batch) return
-      var path = [], seen = new Set(), current = t
-      while (current && !seen.has(current)) {
-        seen.add(current); path.push(current)
-        if (!current.parent) break
-        current = owners.get(current.parent)
-      }
-      var root = current && !current.parent && current.kind === 'chat' ? current : null
-      if (!root) {
-        var section = !t.parent && t.kind === 'automated' ? automated : other
-        section.rows.push(t); section.children.push(t.node)
-        t.workspace = t.project; t.project = section.label
-        t.node.kind = 'session'
-        t.node.label = t.name || 'Session · ' + t.started + ' · ' + t.key.slice(0, 8)
-      } else {
-        t.root = root; t.project = root.project
-        home.rows.push(t)
-        if (!projects.has(t.project)) projects.set(t.project, node('project', t.project, []))
-        var project = projects.get(t.project)
-        project.rows.push(t)
-        if (root === t) project.children.push(t.node)
-        else {
-          t.node.kind = 'child'
-          path[1].node.children.push(t.node)
-          path.slice(1).forEach(function (p) { p.node.rows.push(t) })
-        }
-      }
-      addWorkers(t.node, t)
-    })
-    var groups = new Map()
-    benchmarks.rows.forEach(function (t) {
-      var owner = owners.get(t.parent), key = t.batch + '/' + (t.parent || '')
-      t.workspace = t.project; t.project = owner ? owner.project : 'Benchmark runs'
-      if (!groups.has(key)) {
-        var b = t.batch
-        var batch = node('batch', 'Benchmark · ' + b.slice(0,4) + '-' + b.slice(4,6) + '-' + b.slice(6,8) + ' ' + b.slice(9,11) + ':' + b.slice(11,13) + ':' + b.slice(13), [])
-        groups.set(key, batch); benchmarks.children.push(batch)
-        if (owner) owner.node.children.push(batch)
-      }
-      var group = groups.get(key)
-      t.node = node('run', t.workspace, [t])
-      t.group = group; group.rows.push(t); group.children.push(t.node)
-      addWorkers(t.node, t)
-    })
-    return { home: home, projects: Array.from(projects.values()), more: [benchmarks, automated, other, node('all', 'All activity', ordered)] }
-  }
-
   function threadCount(list) { return new Set(list.map(function (t) { return t.root || t })).size }
   function isOverview() { return state.node.kind === 'home' || state.node.kind === 'project' }
   function scope() { return state.node.rows }
@@ -635,11 +558,13 @@ const APP = `(function () {
   function summary(item, keys) {
     var rows = inDays(item.rows, keys)
     if (!rows.length) return
-    var main = item.rows[0]
-    return { name: item.label, node: item, project: main.project, started: first(rows), model: main.model,
+    var main = rows[0], agents = rows.flatMap(function (t) { return t.agents || [] })
+    var tests = rows.every(function (t) { return t.tests === main.tests }) ? main.tests : 'mixed'
+    var model = rows.every(function (t) { return t.model === main.model }) ? main.model : ''
+    return { name: item.label, node: item, project: main.project, started: first(rows), model: model,
       turns: total(rows, function (t) { return t.turns }), agentMinutes: total(rows, function (t) { return t.agentMinutes }),
-      tokens: total(rows, METRICS.tokens.pick), cost: costSummary(rows).total, tests: main.tests, level: main.level,
-      snapshots: main.snapshots, runs: item.kind === 'batch' && rows.length, agents: main.agents }
+      tokens: total(rows, METRICS.tokens.pick), cost: costSummary(rows).total, tests: tests, level: main.level,
+      snapshots: main.snapshots, runs: item.kind === 'batch' && rows.length, agents: agents.length ? agents : undefined }
   }
 
   function table() {
@@ -838,7 +763,7 @@ const APP = `(function () {
     try { localStorage.setItem('ponytail-board-theme', next) } catch (e) {}
   })
 
-  var tree = navigation()
+  var tree = (${navigation.toString()})(D.tasks)
   state.node = tree.home
   var colors = Array.from(new Set(tree.projects.map(function (n) { return n.label }).concat(D.tasks.map(function (t) { return t.project }))))
   var recent = new Set(inDays(tree.home.rows, days(state.period)))

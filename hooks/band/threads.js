@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const { startsTurn, human, fromSdk, readRecords, workerStats } = require('../ponytail-band-import');
+const { startsTurn, human, fromSdk, projectOf, workerStats, workerReceipt } = require('../ponytail-band-import');
 const { ledgerRows, rowKey, updateLedger } = require('./ledger');
 
 function entries(dir) {
@@ -67,6 +67,8 @@ function origin(file, id) {
         if (!r || r.isSidechain || (r.sessionId && r.sessionId !== id)) continue;
         if (typeof r.parentSessionId === 'string' && r.parentSessionId !== id) info.parent = r.parentSessionId;
         if (!startsTurn(r)) continue;
+        const time = Date.parse(r.timestamp);
+        if (Number.isFinite(time)) info.firstTurn = time;
         if (human(r)) info.kind = 'chat';
         else if (r.turnOrigin || r.origin?.kind || fromSdk(r)) info.kind = 'automated';
         return info;
@@ -78,7 +80,7 @@ function origin(file, id) {
   return info;
 }
 
-function applyDesktop(info, chat) {
+function applyDesktop(info, chat, roots) {
   if (!chat) return;
   if (chat.from) {
     info.kind = 'child';
@@ -86,12 +88,11 @@ function applyDesktop(info, chat) {
   } else if (!info.kind) info.kind = 'chat';
   if (typeof chat.title === 'string' && chat.title.trim()) info.title = chat.title.trim().slice(0, 120);
   if (typeof chat.cwd === 'string' && chat.cwd) {
-    const root = chat.cwd.split(/[\\/]\.claude[\\/]worktrees[\\/]/)[0];
-    info.project = /[\\/]Claude[\\/]scratch-workspaces[\\/]/.test(root) ? 'No project' : path.basename(root);
+    info.project = /[\\/]Claude[\\/]scratch-workspaces[\\/]/.test(chat.cwd) ? 'No project' : projectOf(chat.cwd, roots);
   }
 }
 
-function activity(dir, id, live) {
+function activity(dir, id, agents, logs, live) {
   const info = origin(path.join(dir, id + '.jsonl'), id);
   const run = /(?:^|-)(?:ponytail-bench|benchmarks-agentic-runs)-(\d{8}-\d{6})-(?:from-([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})-)?/i.exec(path.basename(dir));
   if (info.kind !== 'chat' && run && /--.+--.+--\d+$/.test(path.basename(dir))) {
@@ -101,7 +102,6 @@ function activity(dir, id, live) {
   const session = path.join(dir, id), sub = path.join(session, 'subagents');
   if (!fs.lstatSync(session, { throwIfNoEntry: false })?.isDirectory() ||
       !fs.lstatSync(sub, { throwIfNoEntry: false })?.isDirectory()) return info;
-  const agents = new Map();
   for (const file of entries(sub)) {
     const match = /^agent-([\w-]+)\.(meta\.json|jsonl)$/.exec(file.name);
     if (!match || !file.isFile()) continue;
@@ -109,10 +109,8 @@ function activity(dir, id, live) {
     if (!agents.has(agent)) agents.set(agent, { id: agent });
     if (match[2] === 'jsonl') {
       if (!live || live.agentId === agent) {
-        try {
-          const records = readRecords(path.join(sub, file.name)).filter(r => r.isSidechain && (!r.agentId || r.agentId === agent));
-          Object.assign(agents.get(agent), workerStats(records));
-        } catch { /* A partial worker log still has a name and a parent. */ }
+        if (!logs.has(agent)) logs.set(agent, []);
+        logs.get(agent).push(path.join(sub, file.name));
       }
       continue;
     }
@@ -125,11 +123,14 @@ function activity(dir, id, live) {
       }
     } catch { /* Older or unfinished workers still appear by ID. */ }
   }
-  if (agents.size) info.agents = [...agents.values()];
   return info;
 }
 
 function merge(a, b) {
+  // Later transcript copies can start at a different turn, including on a live resume.
+  if (a?.kind === 'child' || (b.kind !== 'child' && a?.firstTurn < (b.firstTurn ?? Infinity))) {
+    b = { ...b, firstTurn: a.firstTurn, kind: a.kind };
+  }
   if (!Array.isArray(a?.agents) || !b.agents) return { ...a, ...b };
   const agents = new Map(a.agents.filter(worker => worker?.id).map(worker => [worker.id, worker]));
   for (const worker of b.agents) agents.set(worker.id, { ...agents.get(worker.id), ...worker });
@@ -139,19 +140,21 @@ function merge(a, b) {
 // Scan history only when opening the board or building the first index.
 function indexThreads(dir, projects, live, desktop = desktopRoot(projects)) {
   const file = path.join(dir, 'board-threads.json');
-  const found = new Map();
-  function visit(folder, id, turn) {
+  const found = new Map(), folders = new Map();
+  function visit(folder, id) {
     if (!/^[\w-]+$/.test(id)) return;
-    found.set(id, merge(found.get(id), activity(folder, id, turn)));
+    if (!folders.has(id)) folders.set(id, new Set());
+    folders.get(id).add(folder);
   }
   const full = !live || !fs.existsSync(file);
-  const wanted = new Set();
+  const wanted = new Map();
+  const current = live?.key.replace(/-\d+$/, '');
   if (full) {
     for (const entry of entries(dir)) {
       if (!entry.isFile() || !entry.name.endsWith('.csv')) continue;
       for (const row of ledgerRows(fs.readFileSync(path.join(dir, entry.name), 'utf8'))) {
         const key = rowKey(row);
-        wanted.add(key.slice(0, key.lastIndexOf('-')));
+        wanted.set(key.slice(0, key.lastIndexOf('-')), row);
       }
     }
     for (const project of entries(projects)) {
@@ -165,18 +168,38 @@ function indexThreads(dir, projects, live, desktop = desktopRoot(projects)) {
     }
   }
   if (live) {
-    const id = live.key.replace(/-\d+$/, '');
-    wanted.add(id);
-    if (live.transcript && path.basename(live.transcript) === id + '.jsonl') visit(path.dirname(live.transcript), id, live);
-    if (live.interactive && !found.get(id)?.kind) found.set(id, { ...found.get(id), kind: 'chat' });
-    if (live.workers?.length) found.set(id, merge({ agents: live.workers }, found.get(id) || {}));
+    wanted.set(current, live.row);
+    if (live.transcript && path.basename(live.transcript) === current + '.jsonl') visit(path.dirname(live.transcript), current);
+    if (!folders.has(current)) folders.set(current, new Set());
+    if (!full && live.agentId && /^[\w-]+$/.test(current)) {
+      for (const project of entries(projects)) {
+        const folder = path.join(projects, project.name);
+        if (project.isDirectory() && fs.lstatSync(path.join(folder, current), { throwIfNoEntry: false })?.isDirectory()) visit(folder, current);
+      }
+    }
+  }
+  for (const [id, sources] of folders) {
+    const agents = new Map(), logs = new Map();
+    const turn = id === current ? live : undefined;
+    let info = {};
+    for (const folder of sources) info = merge(info, activity(folder, id, agents, logs, full ? undefined : turn));
+    if (turn?.interactive && !info.kind) info.kind = 'chat';
+    const booked = logs.size && workerReceipt(wanted.get(id) || wanted.get(id.slice(0, 8)), dir);
+    for (const [agent, files] of logs) {
+      let stats;
+      try { stats = workerStats(files, agent, booked); } catch { /* Partial worker log. */ }
+      if (stats) Object.assign(agents.get(agent), stats);
+      else if (booked) Object.assign(agents.get(agent), { started: null, turns: null, tokens: null, agentMinutes: null });
+    }
+    if (agents.size) info.agents = [...agents.values()];
+    found.set(id, info);
   }
   if (full || (live && !live.agentId)) {
-    const chats = desktopChats(desktop);
+    const chats = desktopChats(desktop), roots = new Map();
     for (const [id, chat] of chats) {
       if (!wanted.has(id) && !wanted.has(id.slice(0, 8))) continue;
       const info = found.get(id) || {};
-      applyDesktop(info, chat);
+      applyDesktop(info, chat, roots);
       found.set(id, info);
     }
   }
@@ -184,7 +207,15 @@ function indexThreads(dir, projects, live, desktop = desktopRoot(projects)) {
   updateLedger(file, text => {
     const index = Object.create(null);
     try { if (text) Object.assign(index, JSON.parse(text)); } catch { /* Rebuild a damaged cache. */ }
-    for (const [id, info] of found) index[id] = merge(index[id], info);
+    for (const [id, info] of found) {
+      // The live counters start over on resume. Keep a verified breakdown from earlier turns.
+      if (id === current && live.workers?.length) {
+        const known = new Set(index[id]?.agents?.map(w => w.id));
+        const workers = live.workers.filter(w => !known.has(w.id) || w.id === live.agentId);
+        if (workers.length) info.agents = merge({ agents: workers }, info).agents;
+      }
+      index[id] = merge(index[id], info);
+    }
     const updated = JSON.stringify(index);
     return updated === text ? null : updated;
   }, 0o600);
