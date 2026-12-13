@@ -3,7 +3,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { startsTurn, human, fromSdk, projectOf, workerStats, workerReceipt, rowUsage } = require('../ponytail-band-import');
-const { ledgerRows, rowKey, updateLedger } = require('./ledger');
+const { ledgerRows, rowKey, updateLedger, importUsageRef } = require('./ledger');
 
 function entries(dir) {
   try { return fs.readdirSync(dir, { withFileTypes: true }); }
@@ -162,6 +162,37 @@ function savedRows(dir) {
   return rows;
 }
 
+const unknownUsage = { started: null, turns: null, tokens: null, agentMinutes: null };
+
+// A log can contain the next turn. Prefer counters from completed live saves over estimates.
+function liveWorkers(info, previous, row, live) {
+  if (!info.agents && !live?.workers?.length) return;
+  const workers = new Map((info.agents || []).map(w => [w.id, w]));
+  for (const w of previous?.agents || []) {
+    if (w.completed) workers.set(w.id, { ...workers.get(w.id), ...w });
+  }
+  for (const w of live?.workers || []) {
+    const known = workers.get(w.id);
+    if (!w.started) {
+      if (!known) workers.set(w.id, { id: w.id });
+    } else if (!known?.completed || w.id === live.agentId) {
+      workers.set(w.id, { ...known, ...w, completed: true });
+    }
+  }
+  info.agents = [...workers.values()];
+  const usage = rowUsage(row);
+  if (!usage) return;
+  let tokens = usage.tokens, minutes = usage.minutes + 0.05; // CSV time rounds to tenths.
+  for (const w of info.agents.slice().sort((a, b) => Number(!!b.completed) - Number(!!a.completed))) {
+    if (w.tokens > tokens || w.agentMinutes > minutes) {
+      Object.assign(w, unknownUsage, { completed: false });
+      continue;
+    }
+    tokens -= w.tokens || 0;
+    minutes -= w.agentMinutes || 0;
+  }
+}
+
 // Scan history only when opening the board or building the first index.
 function indexThreads(dir, projects, live, desktop = desktopRoot(projects)) {
   const file = path.join(dir, 'board-threads.json');
@@ -200,14 +231,17 @@ function indexThreads(dir, projects, live, desktop = desktopRoot(projects)) {
     const agents = new Map(), logs = new Map();
     const turn = id === current ? live : undefined;
     let info = {};
-    for (const folder of sources) info = merge(info, activity(folder, id, agents, logs, full ? undefined : turn));
+    const row = wanted.get(id) || wanted.get(id.slice(0, 8));
+    // Imported workers share one receipt. Recheck them together when it changes.
+    const scanAll = full || (turn?.agentId && importUsageRef(row));
+    for (const folder of sources) info = merge(info, activity(folder, id, agents, logs, scanAll ? undefined : turn));
     if (turn?.interactive && !info.kind) info.kind = 'chat';
-    const booked = logs.size && workerReceipt(wanted.get(id) || wanted.get(id.slice(0, 8)), dir, sources, id);
-    for (const [agent, files] of logs) {
+    const booked = logs.size && workerReceipt(row, dir, sources, id);
+    for (const [agent, files] of [...logs].sort(([a], [b]) => a.localeCompare(b))) {
       let stats;
       try { stats = workerStats(files, agent, booked); } catch { /* Partial worker log. */ }
       if (stats) Object.assign(agents.get(agent), stats);
-      else if (booked) Object.assign(agents.get(agent), { started: null, turns: null, tokens: null, agentMinutes: null });
+      else if (booked) Object.assign(agents.get(agent), unknownUsage);
     }
     if (agents.size) info.agents = [...agents.values()];
     found.set(id, info);
@@ -234,13 +268,11 @@ function indexThreads(dir, projects, live, desktop = desktopRoot(projects)) {
       }
     }
     for (const [id, info] of found) {
-      // The live counters start over on resume. Keep a verified breakdown from earlier turns.
-      if (id === current && live.workers?.length) {
-        const known = new Set(index[id]?.agents?.map(w => w.id));
-        const workers = live.workers.filter(w => !known.has(w.id) || w.id === live.agentId);
-        if (workers.length) info.agents = merge({ agents: workers }, info).agents;
-      }
-      index[id] = merge(index[id], info);
+      const row = wanted.get(id) || wanted.get(id.slice(0, 8));
+      const previous = index[id];
+      const merged = merge(previous, info);
+      if (!importUsageRef(row)) liveWorkers(merged, previous, row, id === current ? live : undefined);
+      index[id] = merged;
     }
     const updated = JSON.stringify(index);
     return updated === text ? null : updated;

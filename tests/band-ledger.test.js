@@ -427,6 +427,22 @@ test('the board indexes only recorded chats, their workers and benchmark series 
   assert.deepEqual(read(), {});
 });
 
+test('a worker log ahead of its live save cannot replace completed usage on refresh', async t => {
+  const dir = tempDir(t), projects = path.join(dir, 'projects'), folder = path.join(projects, 'shop');
+  const sub = path.join(folder, 'chat', 'subagents'), transcript = path.join(folder, 'chat.jsonl');
+  fs.mkdirSync(sub, { recursive: true });
+  fs.writeFileSync(transcript, '');
+  const worker = { id: 'one', started: '2026-10-01 10:00', turns: 1, tokens: 11, agentMinutes: 1 };
+  const row = 'chat-1,2026-10-01 10:00,shop,task,1,1,2.0,22,0,,,,,,full,test,';
+  await runWriter({ dir, file: path.join(dir, 'shop.csv'), header: require('../hooks/ponytail-band-import').CSV_HEADER,
+    key: 'chat-1', row, transcript, workers: [worker], projects });
+  const reply = { type: 'assistant', timestamp: '2026-10-01T10:01:00Z', message: { id: 'm', model: 'test', usage: { input_tokens: 511 } } };
+  for (const id of ['one', 'two']) fs.writeFileSync(path.join(sub, 'agent-' + id + '.jsonl'), JSON.stringify(reply));
+  await runWriter({ indexThreads: true, dir, projects });
+  const { chat } = JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8'));
+  assert.deepEqual(chat.agents.map(w => [w.id, w.tokens]), [['one', 11], ['two', null]]);
+});
+
 test('origin and desktop IDs identify real chats, side sessions and worker counters independently of folder names', t => {
   const { indexThreads } = require('../hooks/band/threads');
   const dir = tempDir(t), projects = path.join(dir, 'projects'), desktop = path.join(dir, 'desktop');

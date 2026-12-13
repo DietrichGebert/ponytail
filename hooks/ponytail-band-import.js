@@ -448,19 +448,24 @@ function workerStats(files, agent, booked) {
     } else if (booked) turn.intervals = turn.intervals.filter(([id]) => booked.tokens.has(id));
     turns.push({ ...turn, start: ms(prompt) });
   }
-  const { earned } = unpaidAgentTime(turns.slice(), booked?.main, booked?.traces);
-  let tokens = 0, agentMs = 0, model;
+  const { earned } = unpaidAgentTime(turns.slice(), booked?.claimed, booked?.traces);
+  let tokens = 0, agentMs = 0, model, firstReply = Infinity;
   const owned = new Set(earned.keys());
   for (const ranges of earned.values()) agentMs += rangeMs(ranges);
   for (const [id, message] of messages) {
-    if (booked && (!booked.tokens.has(id) || booked.main.has(id))) continue;
+    if (booked && (!booked.tokens.has(id) || booked.claimed.has(id))) continue;
     tokens += booked ? booked.tokens.get(id) : message.usage ? tokenCount(message.usage) : 0;
     owned.add(id);
+    firstReply = Math.min(firstReply, message.firstMs);
     model ??= message.model;
   }
   const active = turns.filter(turn => [...turn.anchors.keys()].some(id => owned.has(id)));
-  const start = active[0]?.start;
+  const start = active.find(turn => Number.isFinite(turn.start))?.start ?? firstReply;
   if (!Number.isFinite(start) || (booked && !tokens && !agentMs)) return;
+  if (booked) {
+    for (const id of owned) booked.claimed.set(id, (booked.claimed.get(id) || []).concat(earned.get(id) || []));
+    for (const turn of active) booked.traces.push(turn.trace);
+  }
   return { started: stamp(start), agentMinutes: agentMs / 60000, turns: active.length, tokens, model };
 }
 
@@ -481,7 +486,7 @@ function workerReceipt(row, dir, sources, session) {
     for (const [id, ranges] of info.agentWork) main.set(id, (main.get(id) || []).concat(ranges));
     for (const trace of info.agentTraces) traces.push(trace);
   }
-  return { tokens, main, traces, work: saved?.agentWork, timed: saved?.timeMatches };
+  return { tokens, claimed: main, traces, work: saved?.agentWork, timed: saved?.timeMatches };
 }
 
 function sessionStats(records, subagentRecords = [], sessionId = '') {

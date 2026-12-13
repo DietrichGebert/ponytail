@@ -391,7 +391,9 @@ const APP = `(function () {
     var keys = days(span()), active = new Set(inDays(D.tasks, keys))
     nav.textContent = ''
     function visible(item) {
-      return item === tree.home || item === state.node || (item.owner ? active.has(item.owner) || inDays(item.rows, keys).length : item.rows.some(function (t) { return active.has(t) }))
+      if (item === tree.home || item === state.node || (item.kind === 'all' && item.rows.length)) return true
+      if (item.owner ? active.has(item.owner) || inDays(item.rows, keys).length : item.rows.some(function (t) { return active.has(t) })) return true
+      return item.children.some(visible)
     }
     function entry(parent, item) {
       if (!visible(item)) return
