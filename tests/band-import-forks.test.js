@@ -38,11 +38,15 @@ function fixture(t) {
     return csv(project).trimEnd().split('\n').slice(1).map(row =>
       Object.fromEntries(row.split(',').map((v, i) => [header[i], v])));
   }
-  return { write, rows, csv, dir };
+  async function board() {
+    await require('../hooks/band/threads').indexThreads(dir, path.join(claude, 'projects'));
+    return JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8'));
+  }
+  return { write, rows, csv, dir, board };
 }
 
-test('subagent work adds 300 seconds to one main turn, including across transcript copies', t => {
-  const { write, rows } = fixture(t);
+test('subagent work adds 300 seconds to one main turn, including across transcript copies', async t => {
+  const { write, rows, board } = fixture(t);
   const main = [prompt('00:00', 'Delegate'), priced('00:05', 'main-1', 11), priced('00:10', 'main-2', 11)];
   const agent = [{ ...prompt('00:06', 'Investigate'), origin: undefined, isSidechain: true },
     priced('01:40', 'sub-1', 11), priced('05:06', 'sub-2', 11)];
@@ -57,6 +61,10 @@ test('subagent work adds 300 seconds to one main turn, including across transcri
   write('bbbb/subagents/agent-copy', agent);
   run();
   assert.deepEqual(rows().map(r => [r.agent_minutes, +r.tokens_total, +r.turns]), [['5.2', 44, 1], ['0.2', 11, 1]]);
+  const index = await board();
+  const [worker] = index.aaaa.agents;
+  assert.deepEqual([worker.tokens, worker.agentMinutes, worker.turns], [22, 5, 1]);
+  assert.equal(index.bbbb.agents[0].tokens, null);
 });
 
 test('the prompt and tool result measure work even when their reply has no timestamp', t => {
@@ -86,8 +94,8 @@ test('a worktree copy preserves out-of-order agent events across an idle gap', t
   assert.equal(rows()[0].agent_minutes, '1.2');
 });
 
-test('the owner gets a tool result only present in the fork and synthetic time counts once', t => {
-  const { write, rows } = fixture(t);
+test('the owner gets a tool result only present in the fork and synthetic time counts once', async t => {
+  const { write, rows, dir, board } = fixture(t);
   const sub = [prompt('00:06', 'Work'), priced('01:40', 'agent-model', 11)];
   const synthetic = priced('02:00', 'agent-synthetic', 0);
   synthetic.message.model = '<synthetic>';
@@ -98,6 +106,11 @@ test('the owner gets a tool result only present in the fork and synthetic time c
     { type: 'user', timestamp: at('05:06'), message: { content: [{ type: 'tool_result' }] } }]);
   run();
   assert.deepEqual(rows().map(r => [r.agent_minutes, +r.turns]), [['5.2', 1], ['0.2', 1]]);
+  const older = [rows()[1].key, rows()[1].started, 'old', 'old', 0, 0, 0, 0, 0, '', '', '', '', '', 'full', '', ''];
+  fs.writeFileSync(path.join(dir, 'z-old.csv'), CSV_HEADER + '\n' + older.join(',') + '\n');
+  const index = await board();
+  assert.equal(index.aaaa.agents[0].agentMinutes, 5);
+  assert.equal(index.bbbb.agents[0].tokens, null);
 });
 
 for (const incremental of [false, true]) {
@@ -262,6 +275,82 @@ for (const workerFirst of [true, false]) {
   });
 }
 
+test('a resumed import keeps the completed worker duration when its raw clock spans longer', async t => {
+  const { write, rows, dir, board } = fixture(t);
+  const transcript = write('aaaa', parent);
+  run();
+  const first = rows()[0];
+  const log = [];
+  for (const turns of [1, 2]) {
+    log.push(prompt('0' + turns + ':00', 'A'), priced('0' + (turns + 1) + ':00', 'extra' + turns, 11));
+    write('aaaa/subagents/agent-worker', log);
+    const row = [first.key, first.started, 'shop', 'Resume', first.cost_usd, 1, (2 + turns) / 10, +first.tokens_total + 11 * turns,
+      first.tokens_output, '', '', '', '', '', 'full', first.model, ''].join(',');
+    require('node:child_process').execFileSync(process.execPath, [require.resolve('../hooks/band/ledger')], { input: JSON.stringify({
+      file: path.join(dir, 'shop.csv'), header: CSV_HEADER, row, key: first.key, restoredKey: first.key, transcript,
+      projects: path.dirname(path.dirname(transcript)), agentId: 'worker', turnDurationMs: 6000,
+      workers: [{ id: 'worker', started: first.started, turns, tokens: 11 * turns, agentMinutes: turns / 10 }],
+    }) });
+    const [detail] = (await board()).aaaa.agents;
+    assert.deepEqual([detail.agentMinutes, detail.tokens], [turns / 10, 11 * turns]);
+  }
+});
+
+test('continuing an imported worker keeps its first turn and owns the reply ahead of an equal copy', async t => {
+  const { write, rows, dir, board } = fixture(t);
+  const transcript = write('aaaa', parent);
+  const log = [prompt('01:00', 'A'), priced('02:00', 'old', 11)];
+  write('aaaa/subagents/agent-worker', log);
+  run();
+  const first = rows()[0], before = (await board()).aaaa;
+  assert.equal(before.savedKey, first.key);
+  log.push(prompt('03:00', 'Continue'), priced('04:00', 'second', 22));
+  const original = write('aaaa/subagents/agent-worker', log);
+  const row = [first.key, first.started, 'shop', 'Resume', first.cost_usd, 1, '2.2', +first.tokens_total + 22,
+    first.tokens_output, '', '', '', '', '', 'full', first.model, ''].join(',');
+  require('node:child_process').execFileSync(process.execPath, [require.resolve('../hooks/band/ledger')], { input: JSON.stringify({
+    file: path.join(dir, 'shop.csv'), header: CSV_HEADER, row, key: first.key, restoredKey: first.key, transcript,
+    projects: path.dirname(path.dirname(transcript)), agentId: 'worker', turnDurationMs: 60000,
+    workers: [{ id: 'worker', started: first.started, turns: 1, tokens: 22, agentMinutes: 1 }],
+  }) });
+  write('aaaa/subagents/agent-copy', log);
+  const workers = (await board()).aaaa.agents;
+  const w = workers.find(w => w.id === 'worker');
+  assert.deepEqual([w.tokens, w.agentMinutes, w.turns, w.started], [33, 2, 2, before.agents[0].started]);
+  assert.equal(workers.find(w => w.id === 'copy').tokens, null);
+  write('aaaa', parent, 'tree');
+  const partial = write('aaaa/subagents/agent-worker', log.slice(0, 2), 'tree');
+  fs.unlinkSync(original);
+  assert.equal((await board()).aaaa.agents.find(w => w.id === 'copy').tokens, null);
+  fs.unlinkSync(partial);
+  assert.equal((await board()).aaaa.agents.find(w => w.id === 'copy').tokens, null);
+});
+
+test('a shorter copy cannot reclaim replies after both workers have completed live turns', async t => {
+  const { write, rows, dir, board } = fixture(t);
+  const transcript = write('aaaa', [prompt('00:00', 'Main'), priced('02:00', 'main', 100)]);
+  const old = [prompt('01:00', 'A'), priced('02:00', 'shared', 11)];
+  write('aaaa/subagents/agent-a', old);
+  run();
+  const first = rows()[0], a = (await board()).aaaa.agents[0];
+  const b = { id: 'b', started: first.started, turns: 1, tokens: 22, agentMinutes: 1 };
+  function finish(agentId, workers, minutes) {
+    const tokens = +first.tokens_total - a.tokens + workers.reduce((n, w) => n + w.tokens, 0);
+    const row = [first.key, first.started, 'shop', 'Resume', first.cost_usd, 1, minutes, tokens,
+      first.tokens_output, '', '', '', '', '', 'full', first.model, ''].join(',');
+    require('node:child_process').execFileSync(process.execPath, [require.resolve('../hooks/band/ledger')], { input: JSON.stringify({
+      file: path.join(dir, 'shop.csv'), header: CSV_HEADER, row, key: first.key, restoredKey: first.key, transcript,
+      projects: path.dirname(path.dirname(transcript)), agentId, turnDurationMs: 60000, workers,
+    }) });
+  }
+  write('aaaa/subagents/agent-b', [...old, prompt('03:00', 'B'), priced('04:00', 'b', 22)]);
+  finish('b', [a, b], '4.0');
+  write('aaaa/subagents/agent-a', [...old, prompt('05:00', 'Next'), priced('05:30', 'c', 5), priced('06:00', 'd', 6)]);
+  finish('a', [{ ...a, tokens: 22, turns: 2, agentMinutes: 2 }, b], '5.0');
+  const workers = (await board()).aaaa.agents;
+  assert.deepEqual(workers.map(w => [w.id, w.tokens, w.turns, w.agentMinutes]), [['a', 22, 2, 2], ['b', 22, 1, 1]]);
+});
+
 test('a completed zero-duration worker can later have a verified tool tail', t => {
   const { write, rows, dir } = fixture(t);
   const source = write('aaaa', parent);
@@ -283,8 +372,28 @@ test('a completed zero-duration worker can later have a verified tool tail', t =
   assert.deepEqual(rows().map(r => r.agent_minutes), ['0.2', '1.2']);
 });
 
-test('a worker turn ending in an error keeps its time and contributes no billed reply', t => {
-  const { write, rows } = fixture(t);
+test('a saved worker error retains its time without a prompt or a billed reply', async t => {
+  const { write, board } = fixture(t);
+  const failure = { type: 'assistant', uuid: 'local-error', timestamp: at('01:10'), message: { model: '<synthetic>' } };
+  const replies = [priced('00:10', 'agent', 11), failure];
+  write('aaaa', parent);
+  const first = [prompt('00:00', 'Work'), replies[0]];
+  write('aaaa/subagents/agent-worker', [...first, prompt('00:10', 'Continue'), failure]);
+  write('aaaa/subagents/agent-other', [prompt('00:10', 'Check'), { ...failure, uuid: 'second' }]);
+  run();
+  write('aaaa/subagents/agent-worker', first);
+  const other = write('aaaa/subagents/agent-worker', [failure], 'tree');
+  const split = (await board()).aaaa.agents.find(w => w.id === 'worker');
+  assert.deepEqual([split.tokens, split.agentMinutes * 60, split.turns], [11, 70, 1]);
+  fs.unlinkSync(other);
+  write('aaaa/subagents/agent-worker', replies);
+  write('aaaa/subagents/agent-other', [{ ...failure, uuid: 'second' }]);
+  const workers = (await board()).aaaa.agents;
+  assert.deepEqual(workers.map(w => [w.id, w.tokens, w.agentMinutes * 60, w.turns]), [['other', 0, 60, 0], ['worker', 11, 70, 0]]);
+});
+
+test('a worker turn ending in an error keeps its time and contributes no billed reply', async t => {
+  const { write, rows, board } = fixture(t);
   const scope = { uuid: 'worker-error-prompt', ...prompt('01:00', 'Try again') };
   const error = { type: 'assistant', timestamp: at('02:00'), message: { model: '<synthetic>', content: 'error' } };
   const worker = [prompt('00:00', 'Work'), priced('00:10', 'agent', 11), scope, error];
@@ -306,27 +415,96 @@ test('a worker turn ending in an error keeps its time and contributes no billed 
   write('cccc/subagents/agent-own', [{ ...scope, uuid: 'separate-failure' }, error]);
   run();
   assert.deepEqual(rows().slice(-1).map(r => [r.agent_minutes, +r.turns, +r.tokens_total]), [['1.0', 0, 0]]);
+  const [detail] = (await board()).cccc.agents;
+  assert.deepEqual([detail.turns, detail.agentMinutes, detail.tokens], [1, 1, 0]);
 });
 
-test('a worker copy keeps just the work after the measured main intervals', t => {
-  const { write, rows } = fixture(t);
-  const main = [prompt('00:00', 'Main'), priced('00:10', 'shared', 11)];
-  const error = { type: 'assistant', uuid: 'local-error', timestamp: at('01:10'), message: { model: '<synthetic>' } };
-  const failed = [...main, error];
-  const worker = [...failed, prompt('02:00', 'New work'), priced('02:10', 'worker', 11)];
-  const copied = sessionStats(failed, worker);
-  assert.deepEqual([copied.agentMs, copied.tokens, copied.turns], [80000, 22, 1]);
-  const extended = [...main, { type: 'user', timestamp: at('01:10'), message: { content: [{ type: 'tool_result' }] } }];
-  const tail = sessionStats(main, extended);
-  assert.deepEqual([tail.agentMs, tail.tokens, tail.turns], [70000, 11, 1]);
-  write('aaaa', failed);
-  write('aaaa/subagents/agent-copy', worker);
+for (const [uuid, promptId] of [['local-error'], [], [undefined, 'main-prompt']])
+  test(`a worker copy keeps just its own work after a main error (scope: ${uuid || promptId || 'reply'})`, async t => {
+    const { write, rows, board, csv, dir } = fixture(t);
+    const main = [{ ...prompt('00:00', 'Main'), uuid: promptId }, priced('00:10', 'shared', 11)];
+    const error = { type: 'assistant', uuid, timestamp: at('01:10'), message: { id: '<synthetic>', model: '<synthetic>' } };
+    const failed = [...main, error];
+    const worker = [...failed, prompt('02:00', 'New work'), priced('02:10', 'worker', 11)];
+    const copied = sessionStats(failed, worker);
+    assert.deepEqual([copied.agentMs, copied.tokens, copied.turns], [80000, 22, 1]);
+    const extended = [...main, { type: 'user', timestamp: at('01:10'), message: { content: [{ type: 'tool_result' }] } }];
+    const tail = sessionStats(main, extended);
+    assert.deepEqual([tail.agentMs, tail.tokens, tail.turns], [70000, 11, 1]);
+    write('aaaa', failed);
+    write('aaaa/subagents/agent-copy', worker);
+    run();
+    assert.deepEqual(rows().map(r => [r.agent_minutes, +r.tokens_total, +r.turns]), [['1.3', 22, 1]]);
+    const [detail] = (await board()).aaaa.agents;
+    assert.deepEqual([detail.turns, detail.agentMinutes * 60, detail.tokens], [1, 10, 11]);
+    write('aaaa', failed.slice(1));
+    const [partial] = (await board()).aaaa.agents;
+    assert.deepEqual([partial.turns, partial.agentMinutes * 60, partial.tokens], [1, 10, 11]);
+    // An older live SDK run has no import receipt or human prompt.
+    fs.writeFileSync(path.join(dir, 'shop.csv'), csv().replace(rows()[0].import_usage, '').replace(',import,', ',full,'));
+    write('aaaa', failed.map(r => ({ ...r, turnOrigin: 'sdk', origin: undefined })));
+    const automated = (await board()).aaaa;
+    const [copy] = automated.agents;
+    assert.deepEqual([automated.kind, copy.turns, copy.agentMinutes * 60, copy.tokens], ['automated', 1, 10, 11]);
+    write('aaaa', failed.slice(1));
+    const [older] = (await board()).aaaa.agents;
+    assert.deepEqual([older.turns, older.agentMinutes * 60, older.tokens], [1, 10, 11]);
+  });
+
+for (const failure of [false, true]) {
+  test(`a copied main ${failure ? 'error' : 'reply'} still belongs to the chat after a lost second prompt`, async t => {
+    const { write, board, csv, dir, rows } = fixture(t);
+    const first = [prompt('00:00', 'Main'), priced('00:10', 'first', 11)];
+    const last = failure ? { type: 'assistant', uuid: 'failure', timestamp: at('51:00'), message: { model: '<synthetic>' } }
+      : priced('51:00', 'later', 11);
+    const full = [...first, prompt('50:00', 'Continue'), last];
+    const tool = { type: 'user', timestamp: at('52:00'), message: { content: [{ type: 'tool_result' }] } };
+    write('aaaa', full);
+    write('aaaa/subagents/agent-copy', [...full, tool]);
+    run();
+    const usage = async () => (await board()).aaaa.agents.map(w => [w.turns, w.agentMinutes, w.tokens]);
+    const raw = csv(), file = path.join(dir, 'shop.csv');
+    const legacy = raw.replace(rows()[0].import_usage, '').replace(',import,', ',full,');
+    for (const data of [raw, legacy]) {
+      fs.writeFileSync(file, data);
+      write('aaaa', [...first, last]);
+      assert.deepEqual(await usage(), [[1, 1, 0]]);
+      write('aaaa', [...first, last, tool]);
+      assert.deepEqual(await usage(), [[null, null, null]]);
+    }
+  });
+}
+
+test('a missing main prompt leaves only later tool work for a worker copy', async t => {
+  const { write, board, csv, dir, rows } = fixture(t);
+  const main = [prompt('00:00', 'Main'), priced('01:00', 'shared', 11)];
+  const tool = { type: 'user', timestamp: at('02:00'), message: { content: [{ type: 'tool_result' }] } };
+  write('aaaa', main);
+  write('aaaa/subagents/agent-copy', main.slice(1));
+  const other = priced('01:00', 'other', 11);
+  write('bbbb', [main[0], other]);
+  write('bbbb/subagents/agent-copy', [main[0], other, tool]);
   run();
-  assert.deepEqual(rows().map(r => [r.agent_minutes, +r.tokens_total, +r.turns]), [['1.3', 22, 1]]);
+  write('aaaa', main.slice(1));
+  write('bbbb', [other]);
+  const { aaaa, bbbb } = await board();
+  assert.equal(aaaa.agents[0].agentMinutes, null);
+  assert.deepEqual(bbbb.agents.map(w => [w.agentMinutes, w.tokens]), [[1, 0]]);
+  const file = path.join(dir, 'shop.csv'), raw = csv();
+  const legacy = rows().reduce((text, r) => text.replace(r.import_usage, '').replace(',import,', ',full,'), raw);
+  fs.writeFileSync(file, legacy);
+  write('aaaa/subagents/agent-copy', main);
+  const older = await board();
+  assert.equal(older.aaaa.agents[0].agentMinutes, null);
+  assert.deepEqual(older.bbbb.agents.map(w => [w.agentMinutes, w.tokens]), [[1, 0]]);
+  write('bbbb', [other, tool]);
+  assert.equal((await board()).bbbb.agents[0].agentMinutes, null);
+  fs.writeFileSync(file, raw);
+  assert.equal((await board()).bbbb.agents[0].agentMinutes, null);
 });
 
-test('a later worker extends a main reply after the main transcript is removed', t => {
-  const { write, rows } = fixture(t);
+test('a later worker extends a main reply after the main transcript is removed', async t => {
+  const { write, rows, board } = fixture(t);
   const original = [prompt('00:00', 'Main'), priced('00:10', 'shared', 11)];
   const file = write('aaaa', original);
   run();
@@ -336,6 +514,8 @@ test('a later worker extends a main reply after the main transcript is removed',
     { type: 'user', timestamp: at('01:10'), message: { content: [{ type: 'tool_result' }] } }]);
   run();
   assert.deepEqual(rows().map(r => [r.agent_minutes, +r.tokens_total, +r.turns]), [['0.2', 11, 1], ['1.0', 0, 0]]);
+  const [detail] = (await board()).bbbb.agents;
+  assert.deepEqual([detail.turns, detail.agentMinutes, detail.tokens], [1, 1, 0]);
 });
 
 test('parent and fork keep three replies, two turns and their own work', t => {
@@ -399,8 +579,8 @@ test('a copied reply cannot make a fork cost stale, but new owned work does', t 
   ]);
 });
 
-test('a subagent-only fork uses its own model and only a cost covering its last work', t => {
-  const { write, rows } = fixture(t);
+test('a subagent-only fork uses its own model and only a cost covering its last work', async t => {
+  const { write, rows, board } = fixture(t);
   write('aaaa-parent', parent);
   for (const [id, costTime] of [['bbbb-final', '00:30'], ['cccc-stale', '00:20']]) {
     write(id, [...parent, { type: 'cost-state', timestamp: at(costTime), sessionId: id, totalCostUSD: 1.50 }]);
@@ -410,6 +590,80 @@ test('a subagent-only fork uses its own model and only a cost covering its last 
   assert.deepEqual(rows().slice(1).map(r => [r.cost_usd, r.model, +r.tokens_total, +r.turns]), [
     ['1.50', 'unpriced-model', 1110, 0], ['', 'unpriced-model', 1110, 0],
   ]);
+  const [detail] = (await board())['bbbb-final'].agents;
+  assert.deepEqual([detail.tokens, detail.agentMinutes, detail.turns], [1110, 0, 0]);
+});
+
+for (const [original, copy] of [['a', 'b'], ['z', 'a']]) {
+  test(`a parent keeps the shared turn when both workers continue (${original} to ${copy})`, async t => {
+    const { write, board } = fixture(t);
+    write('aaaa', parent);
+    const prefix = [prompt('01:00', 'First'), priced('02:00', 'shared', 31)];
+    write('aaaa/subagents/agent-' + original, [...prefix, prompt('03:00', 'Parent'), priced('04:00', 'p', 44)]);
+    const log = write('aaaa/subagents/agent-' + copy, [...prefix, prompt('05:00', 'Child'), priced('06:00', 'c', 25)]);
+    fs.writeFileSync(log.replace(/\.jsonl$/, '.meta.json'), JSON.stringify({ parentAgentId: original }));
+    run();
+    const workers = (await board()).aaaa.agents;
+    assert.deepEqual([original, copy].map(id => {
+      const w = workers.find(a => a.id === id);
+      return [w.tokens, w.turns, w.agentMinutes];
+    }), [[75, 2, 2], [25, 1, 1]]);
+  });
+
+  test(`a worker that copies another worker only shows its own later work (${original} to ${copy})`, async t => {
+    const { write, rows, board, csv, dir } = fixture(t);
+    write('aaaa', [prompt('00:00', 'Main'), priced('00:10', 'main', 11)]);
+    const first = [prompt('01:00', 'Worker'), priced('02:00', 'worker', 11)];
+    const source = write('aaaa/subagents/agent-' + original, first);
+    write('aaaa/subagents/agent-' + copy, [...first, prompt('03:00', 'More'), priced('04:00', 'more', 11)]);
+    run();
+    assert.equal(+rows()[0].tokens_total, 33);
+    assert.deepEqual((await board()).aaaa.agents.map(w => [w.tokens, w.agentMinutes, w.turns]), [[11, 1, 1], [11, 1, 1]]);
+    const file = path.join(dir, 'shop.csv');
+    const raw = csv();
+    fs.writeFileSync(file, raw.replace(rows()[0].import_usage, '').replace(',import,', ',full,'));
+    assert.deepEqual((await board()).aaaa.agents.map(w => w.tokens), [11, 11]);
+    fs.writeFileSync(file, raw);
+    fs.unlinkSync(source);
+    const workers = (await board()).aaaa.agents;
+    assert.equal(workers.find(w => w.id === original).tokens, null);
+    assert.equal(workers.find(w => w.id === copy).tokens, 22);
+  });
+}
+
+test('a reply without a prompt keeps its verified time and date without inventing a turn', async t => {
+  const { write, rows, board } = fixture(t);
+  const first = priced('02:00', 'first', 11);
+  write('aaaa', [prompt('01:00', 'Main'), priced('01:10', 'main', 11)]);
+  write('aaaa/subagents/agent-worker', [prompt('01:00', 'Worker'), first]);
+  run();
+  write('aaaa/subagents/agent-worker', [first]);
+  const [detail] = (await board()).aaaa.agents;
+  assert.deepEqual([detail.tokens, detail.agentMinutes, detail.turns, detail.started], [11, 1, 0, rows()[0].started]);
+});
+
+test('a worker starting with a reply keeps its first date across a later turn', async t => {
+  const { write, rows, board } = fixture(t);
+  const later = [prompt('01:00', 'More'), priced('02:00', 'second', 22)].map(r =>
+    ({ ...r, timestamp: r.timestamp.replace('10-01', '10-02') }));
+  write('aaaa', parent);
+  write('aaaa/subagents/agent-worker', [priced('00:00', 'first', 11), ...later]);
+  run();
+  const [detail] = (await board()).aaaa.agents;
+  assert.deepEqual([detail.tokens, detail.agentMinutes, detail.turns, detail.started], [33, 1, 1, rows()[0].started]);
+});
+
+test('verified worker time keeps the checkpoints that only survive in another fork', async t => {
+  const { write, rows, board } = fixture(t);
+  const worker = [prompt('01:00', 'Work'), priced('02:00', 'shared', 31)];
+  write('aaaa', parent);
+  write('aaaa/subagents/agent-original', worker);
+  write('bbbb', child);
+  write('bbbb/subagents/agent-copy', [...worker, ...['21:00', '41:00'].map(time =>
+    ({ type: 'user', timestamp: at(time), message: { content: [{ type: 'tool_result' }] } }))]);
+  run();
+  assert.equal(rows()[0].agent_minutes, '40.2');
+  assert.equal((await board()).aaaa.agents[0].agentMinutes, 40);
 });
 
 for (const [parentId, forkId] of [['aaaa', 'zzzz'], ['zzzz', 'aaaa']]) {

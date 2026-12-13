@@ -235,8 +235,8 @@ function withLedgerWriter(dir, operation) {
   });
 }
 
-function updateLedger(file, update) {
-  return withLedgerWriter(path.dirname(file), edit => edit(file, update));
+function updateLedger(file, update, createMode) {
+  return withLedgerWriter(path.dirname(file), edit => edit(file, update, createMode));
 }
 
 // Keep each raw record intact. Quoted task names can span physical lines.
@@ -273,7 +273,7 @@ function importUsageRef(row) {
 }
 
 function upsertLedger(file, header, key, row, legacyKey = key, restoredKey, refreshUsage) {
-  let prepared, expected;
+  let prepared, expected, updated;
   for (;;) {
     let capture;
     updateLedger(file, existing => {
@@ -288,10 +288,10 @@ function upsertLedger(file, header, key, row, legacyKey = key, restoredKey, refr
         capture = match;
         return null;
       }
-      const updated = ref ? row + (refreshUsage ? prepared : ref) : row;
+      updated = ref ? row + (refreshUsage ? prepared : ref) : row;
       return [header, ...rows.filter(r => rowKey(r) !== key), updated].join('\n') + '\n';
     });
-    if (!capture) return;
+    if (!capture) return updated;
     // Read the transcript outside the shared lock. Recheck the exact task row before publishing.
     expected = capture;
     prepared = refreshUsage(capture) || importUsageRef(capture);
@@ -408,10 +408,23 @@ function adoptTask({ file, key, legacyKey, project }) {
 
 module.exports = { atomicWrite, updateLedger, upsertLedger, ledgerRows, rowKey, csvField, importUsageRef };
 
-if (require.main === module) {
+if (require.main === module) main();
+
+async function main() {
   try {
     const input = JSON.parse(fs.readFileSync(0, 'utf8'));
-    if (input.read && input.claimLegacy && input.project !== undefined) process.stdout.write(JSON.stringify(adoptTask(input)));
+    if (input.indexThreads) await require('./threads').indexThreads(input.dir, input.projects);
+    else if (input.read && input.claimLegacy && input.project !== undefined) {
+      const restored = adoptTask(input);
+      if (restored.csv && input.projects) {
+        try {
+          const task = await require('./threads').indexThreads(path.dirname(input.file), input.projects, { key: input.key, restore: true });
+          restored.workers = task?.agents?.filter(w => typeof w?.started === 'string').map(({ id, started, turns, tokens, agentMinutes }) =>
+            ({ id, started, turns, tokens, agentMinutes }));
+        } catch (e) { process.stderr.write('Board metadata unavailable: ' + e.message + '\n'); }
+      }
+      process.stdout.write(JSON.stringify(restored));
+    }
     else if (input.read) process.stdout.write(readTask(input));
     else {
       const refresh = input.transcript && (prior => {
@@ -421,7 +434,11 @@ if (require.main === module) {
           process.stderr.write('Keeping prior import receipt: ' + e.message + '\n');
         }
       });
-      upsertLedger(input.file, input.header, input.key, input.row, input.legacyKey, input.restoredKey, refresh);
+      input.row = upsertLedger(input.file, input.header, input.key, input.row, input.legacyKey, input.restoredKey, refresh);
+      if (input.projects) {
+        try { await require('./threads').indexThreads(path.dirname(input.file), input.projects, input); }
+        catch (e) { process.stderr.write('Board metadata unavailable: ' + e.message + '\n'); }
+      }
     }
   } catch (e) {
     process.stderr.write(`${e.message}\n`);

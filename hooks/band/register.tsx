@@ -31,6 +31,7 @@ import {
   percent,
   resume,
   snapshot,
+  stamp,
   testCounts,
   sessionTitle,
   taskKey,
@@ -63,6 +64,8 @@ const EMPTY: Band = {
 }
 // The counters of one task: what a new session or /clear starts over.
 const TASK = {
+  workers: [],
+  interactive: false,
   ledgerReadFailed: false,
   restoredRow: undefined,
   ledgerKey: undefined,
@@ -185,7 +188,11 @@ async function record($: EngineInterface, b: Band, options: Options, send: (post
     // The engine's fs has no exclusive create. The shared Node writer takes the same
     // lock as the other band adapters and replaces the ledger atomically.
     const transcript = agentId && b.ledgerKey ? await sessionTranscript($, b.session, b.transcript) : b.transcript
-    const stdin = JSON.stringify({ file, header: CSV_HEADER, key: row.key, legacyKey: legacyTaskKey(row.key), restoredKey: current.ledgerKey ?? null, row: csvRow(row, agentId ? b.restoredRow : undefined), transcript, turnDurationMs, agentId })
+    const stdin = JSON.stringify({
+      file, header: CSV_HEADER, key: row.key, legacyKey: legacyTaskKey(row.key), restoredKey: current.ledgerKey ?? null,
+      row: csvRow(row, agentId ? b.restoredRow : undefined), transcript, turnDurationMs, agentId,
+      workers: b.workers, interactive: b.interactive, projects: `${await claudeDir($)}/projects`,
+    })
     const written = await $.process.run(['node', ledgerWriter], { stdin })
     if (written.exitCode !== 0) throw new Error(written.stderr || 'ledger writer failed')
     if (current.ledgerKey !== row.key || (transcript && !current.transcript)) {
@@ -223,15 +230,21 @@ async function writeBoard($: EngineInterface, dir: string) {
     if (await $.fs.exists(dir)) throw error
     return [] // Opening the board before the first recorded session.
   })
-  const texts = await Promise.all(entries.filter(f => f.kind === 'file' && f.name.endsWith('.csv')).map(f => $.fs.read(`${dir}/${f.name}`)))
+  const names = entries.filter(f => f.kind === 'file' && f.name.endsWith('.csv')).map(f => f.name).sort()
+  const texts = await Promise.all(names.map(name => $.fs.read(`${dir}/${name}`)))
   const file = `${dir}/board.html`
-  await $.fs.write(file, boardHtml(texts.flatMap(tasksFrom), await $.clock.now()))
+  const metadata = await $.fs.read(`${dir}/board-threads.json`).catch(() => '')
+  await $.fs.write(file, boardHtml(texts.flatMap(tasksFrom), await $.clock.now(), metadata))
   return file
 }
 
 // Builds the board fresh and opens it in the browser.
 async function openBoard($: EngineInterface) {
-  const file = await writeBoard($, await ledgerDir($))
+  const dir = await ledgerDir($)
+  const stdin = JSON.stringify({ indexThreads: true, dir, projects: `${await claudeDir($)}/projects` })
+  const indexed = await $.process.run(['node', ledgerWriter], { stdin }).catch(() => undefined)
+  if (indexed?.exitCode !== 0) await $.ui.status('ponytail band: could not refresh thread details')
+  const file = await writeBoard($, dir)
   const windows = (await $.env.get('OS')) === 'Windows_NT'
   const mac = !windows && (await $.process.run(['uname'])).stdout.trim() === 'Darwin'
   await $.process.run(windows ? ['cmd', '/c', 'start', '', file] : [mac ? 'open' : 'xdg-open', file])
@@ -246,17 +259,17 @@ async function taskToResume($: EngineInterface, dir: string, project: string, ke
     const local = csv === undefined ? await $.fs.exists(file) : [key, legacyKey].some(k => csv.includes(k.replace(/"/g, '""')))
     if (!local && !await $.fs.list(dir)
       .then(entries => entries.some(e => e.kind === 'file' && e.name.endsWith('.csv') && `${dir}/${e.name}` !== file))
-      .catch(() => $.fs.exists(dir))) return ''
-  } else if (csv !== undefined || !await $.fs.exists(file)) return csv ?? ''
-  const stdin = JSON.stringify({ read: true, file, key, legacyKey, claimLegacy, ...(claimLegacy ? { project } : {}) })
+      .catch(() => $.fs.exists(dir))) return { csv: '' }
+  } else if (csv !== undefined || !await $.fs.exists(file)) return { csv: csv ?? '' }
+  const stdin = JSON.stringify({ read: true, file, key, legacyKey, claimLegacy, ...(claimLegacy ? { project, projects: `${await claudeDir($)}/projects` } : {}) })
   const found = await $.process.run(['node', ledgerWriter], { stdin })
   if (found.exitCode !== 0) throw new Error(found.stderr || 'could not read the task ledger')
-  if (!claimLegacy) return found.stdout
-  const restored = JSON.parse(found.stdout) as { csv: string; changed: boolean }
+  if (!claimLegacy) return { csv: found.stdout }
+  const restored = JSON.parse(found.stdout) as { csv: string; changed: boolean; workers?: Band['workers'] }
   if (restored.changed) {
     await writeBoard($, dir).catch(() => $.ui.status('ponytail band: could not write the board'))
   }
-  return restored.csv
+  return restored
 }
 
 // Sets the band up for a session (level, project, task row, cost baseline); returns the definitions that exist now.
@@ -275,15 +288,23 @@ async function start($: EngineInterface, options: Options): Promise<Map<string, 
   const usage = await $.session.usage().catch(() => undefined)
   const key = usage ? taskKey(session, usage.startedAt) : ''
   let csv = '', ledgerReadFailed = false
+  let workers: Band['workers'] = []
   try {
     if (!usage) throw new Error('session start time unavailable')
-    csv = await taskToResume($, await ledgerDir($), project, key, options.ledger !== false)
+    const restored = await taskToResume($, await ledgerDir($), project, key, options.ledger !== false)
+    csv = restored.csv
+    if ('workers' in restored && Array.isArray(restored.workers)) {
+      workers = restored.workers.filter(w => typeof w?.id === 'string' && typeof w.started === 'string'
+        && [w.turns, w.tokens, w.agentMinutes].every(n => Number.isFinite(n) && n >= 0))
+    }
   } catch (error) {
     ledgerReadFailed = options.ledger !== false
     if (ledgerReadFailed) await $.ui.status(`ponytail band: could not restore the task ledger. Reopen the session to retry. ${String(error)}`)
   }
   await update($, band, b => resume({
     ...EMPTY, ...b, level, details, project, session, ledgerReadFailed, cost: usage?.cost?.usd ?? b.cost,
+    workers: b.session === session && b.workers?.length ? b.workers : workers,
+    interactive: b.session === session && b.interactive,
     restoredRow: b.ledgerKey === key ? b.restoredRow : undefined, ledgerKey: undefined,
   }, csv, key))
   return grep?.exitCode === 0 ? parseDefs(grep.stdout) : new Map()
@@ -335,7 +356,9 @@ export const register: Register = (on, options) => {
     const text = e.text.trim()
     if (e.origin.kind !== 'plugin' && text !== '' && !text.startsWith('/')) {
       const name = (text.split('\n')[0] ?? '').slice(0, 60)
-      await update($, band, b => (b.name === '' ? { ...EMPTY, ...b, name } : b))
+      await update($, band, b => ({
+        ...EMPTY, ...b, name: b.name || name, interactive: b.interactive || e.origin.kind === 'composer',
+      }))
     }
     return next(e)
   }).catch(($, e, next) => next(e))
@@ -382,13 +405,24 @@ export const register: Register = (on, options) => {
     const used = e.usage
     if (e.agentId !== undefined) {
       // Subagents add work even in parallel. Their cost is already in the session total.
-      const durationMs = e.durationMs || 0
+      const durationMs = e.durationMs || 0, agentId = e.agentId
       if (used || durationMs) {
-        const b = await update($, band, b => ({
-          ...EMPTY, ...b,
-          tokens: used ? addTokens(b.tokens ?? NO_TOKENS, used) : (b.tokens ?? NO_TOKENS),
-          busyMs: (b.busyMs ?? 0) + durationMs,
-        }))
+        const started = stamp(await $.clock.now() - durationMs)
+        const b = await update($, band, b => {
+          const workers = b.workers?.slice() ?? []
+          const i = workers.findIndex(w => w.id === agentId)
+          const prior = workers[i]
+          workers[i < 0 ? workers.length : i] = {
+            id: agentId, started: prior?.started ?? started, turns: (prior?.turns ?? 0) + 1,
+            tokens: (prior?.tokens ?? 0) + (used ? totalTokens(addTokens(NO_TOKENS, used)) : 0),
+            agentMinutes: (prior?.agentMinutes ?? 0) + durationMs / 60000,
+          }
+          return {
+            ...EMPTY, ...b, workers,
+            tokens: used ? addTokens(b.tokens ?? NO_TOKENS, used) : (b.tokens ?? NO_TOKENS),
+            busyMs: (b.busyMs ?? 0) + durationMs,
+          }
+        })
         if ((b.ledgerKey || b.turns > 0) && (options.ledger !== false || options.webhookUrl)) {
           await save(() => record($, b, options, send, e.durationMs, e.agentId))
             .catch(() => $.ui.status('ponytail band: could not write the task ledger. Reopen the session to retry.'))

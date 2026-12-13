@@ -95,7 +95,7 @@ function slim(r) {
   const text = typeof c === 'string' ? c.slice(0, 500)
     : Array.isArray(c) ? c.filter(b => b && b.type === 'text').slice(0, 1).map(b => ({ type: 'text', text: String(b.text).slice(0, 500) })) : undefined;
   return {
-    type: r.type, uuid: timingIdentity ? r.uuid : undefined, agentId: timingIdentity ? r.agentId : undefined,
+    type: r.type, uuid: timingIdentity ? r.uuid : undefined, agentId: r.agentId,
     timestamp: r.timestamp, turnOrigin: r.turnOrigin, origin: r.origin && { kind: r.origin.kind },
     isMeta: r.isMeta, isSidechain: r.isSidechain, entrypoint: r.entrypoint, toolResult: toolResult(r),
     sessionId: r.sessionId, customTitle: r.customTitle, totalCostUSD: r.totalCostUSD,
@@ -206,12 +206,11 @@ function finalCostRecord(records, sessionId, dropped) {
   return null;
 }
 
-function* transcriptTurns(records, starts) {
-  let prompt;
+function* transcriptTurns(records, starts, prompt) {
   let work = [];
   for (const r of records) {
     if (starts(r)) {
-      if (prompt && work.length) yield { prompt, work };
+      if (prompt && work.length) yield { prompt, work, next: r };
       prompt = r;
       work = [];
     } else if (prompt && (r.type === 'assistant' || (r.type === 'user' && toolResult(r)))) {
@@ -257,7 +256,7 @@ function sessionInfo(records, accepts = promptRule(records), dropped) {
   let agentMs = 0;
   let firstOwnedPrompt;
   const agentWork = new Map(), agentTraces = new Set();
-  for (const { prompt, work } of transcriptTurns(records, accepts === human ? startsTurn : legacyTurn)) {
+  for (const { prompt, work } of transcriptTurns(records, accepts === human || accepts === startsTurn ? startsTurn : legacyTurn)) {
     if (!work.some(r => r.type === 'assistant' && !dropped?.has(r.message?.id) && (!copiedMain || reply(r)))) continue;
     turns++;
     if (copiedMain && !firstOwnedPrompt && accepts(prompt)) {
@@ -306,14 +305,22 @@ function withUsage(info, messages, own) {
   return { ...info, tokens, output, own, estimate, cost: known.length ? Math.max(...known) : null };
 }
 
+const eventId = r => r.uuid || (r.message?.id && r.message.id !== 'synthetic' && r.message.id !== '<synthetic>' ? r.message.id : '');
+// A legacy main log can lose its prompt. Require the error's ID or a shared reply as well as the time.
+function partialError(r, firstReply) {
+  const scope = eventId(r) || firstReply;
+  return scope && r.timestamp && JSON.stringify(['partial-error', scope, r.timestamp]);
+}
+
 // A sidechain's own prompts start its clock. A local error also ends work, even when
 // Claude records no billable reply. Its event identity is used only for timing.
-function clockTurn(prompt, work, source, dropped) {
+function clockTurn(prompt, work, source, dropped, main) {
   const firstModel = work.find(r => reply(r) && r.message.id);
   const identify = r => {
     if (reply(r) && r.message.id) return r.message.id;
-    const event = r.uuid || (r.message?.id && r.message.id !== 'synthetic' && r.message.id !== '<synthetic>' ? r.message.id : '');
-    const scope = event || prompt.uuid || r.agentId || prompt.agentId || firstModel?.message.id || source;
+    const partial = main && partialError(r, firstModel?.message.id);
+    if (partial && main.has(partial)) return partial;
+    const scope = eventId(r) || prompt.uuid || r.agentId || prompt.agentId || firstModel?.message.id || source;
     return JSON.stringify(['agent-event', scope, prompt.timestamp, r.timestamp]);
   };
   const anchors = new Map();
@@ -351,7 +358,7 @@ function appendRange(ranges, id, start, end) {
 
 // Overlap counts for independent agents. Within copies of a turn, subtract the time
 // already seen for its replies, even if a partial copy attributes a whole gap to one ID.
-function unpaidAgentTime(turns, booked = new Map(), savedTraces = []) {
+function unpaidAgentTime(turns, booked = new Map(), savedTraces = [], idleMs = IDLE_MS) {
   const history = new Map(), earned = new Map();
   if (!turns.length) return { earned, history };
   const claimed = new Map();
@@ -409,21 +416,228 @@ function unpaidAgentTime(turns, booked = new Map(), savedTraces = []) {
     for (const [id, start, end] of intervals) {
       // A gap looks idle in a partial transcript until another copy supplies a checkpoint.
       let prev = start;
-      if (end - start > IDLE_MS) {
+      if (end - start > idleMs) {
         while (j < times.length && times[j] < end) {
           const t = times[j++];
           if (t <= prev) continue;
-          if (t - prev <= IDLE_MS) book(id, prev, t);
+          if (t - prev <= idleMs) book(id, prev, t);
           prev = t;
         }
       }
-      if (end - prev <= IDLE_MS) book(id, prev, end);
+      if (end - prev <= idleMs) book(id, prev, end);
     }
   }
   return { earned, history };
 }
 
 const rangeMs = ranges => ranges.reduce((sum, [from, to]) => sum + to - from, 0);
+
+// A worker's usage is a drill-down into its owner's counters. Its transcript has no separate bill.
+function workerLog(files, agent, booked) {
+  const messages = new Map();
+  const copies = files.map(file => {
+    let start;
+    const records = readRecords(file).filter(r => {
+      if (r.agentId && r.agentId !== agent) return false;
+      if (!Number.isFinite(booked.cutoffMs)) return true;
+      if (startsTurn(r)) start = ms(r);
+      return (Number.isFinite(start) ? start : ms(r)) < booked.cutoffMs;
+    });
+    collectUsage(messages, records);
+    return records;
+  });
+  const records = mergeAgentCopies(copies);
+  if (booked.timed) {
+    let firstModel;
+    for (const r of records) {
+      if (startsTurn(r)) firstModel = undefined;
+      else if (reply(r)) firstModel ??= r.message.id;
+      else if (r.type === 'assistant') {
+        const id = booked.savedError(r, firstModel, records, path.basename(files[0]));
+        if (id) messages.set(id, { lastMs: ms(r) });
+      }
+    }
+  }
+  const turns = [];
+  for (const { prompt, work } of transcriptTurns(records, startsTurn)) {
+    const turn = clockTurn(prompt, work, path.basename(files[0]), undefined, booked.claimed);
+    if (!turn) continue;
+    if (booked?.timed) {
+      // A receipt can contain a tool result that only survived in a fork.
+      turn.intervals = [];
+      for (const id of turn.anchors.keys()) {
+        for (const [from, to] of booked.work.get(id) || []) turn.intervals.push([id, from, to]);
+      }
+    } else if (booked.tokens) turn.intervals = turn.intervals.filter(([id]) => booked.tokens.has(id));
+    turns.push({ ...turn, start: ms(prompt) });
+  }
+  return { agent, turns, messages };
+}
+
+function workerStats({ agent, turns, messages }, booked) {
+  if (booked.tokens && !booked.work) return;
+  const timing = turns.slice();
+  if (booked.timed) {
+    // A surviving reply can prove time without proving a turn. Exclude work already claimed as usual.
+    const seen = new Set(turns.flatMap(t => [...t.anchors.keys()]));
+    for (const [id, message] of messages) {
+      const ranges = booked.work.get(id);
+      if (seen.has(id) || !ranges?.length) continue;
+      timing.push({ anchors: new Map([[id, message.lastMs]]), intervals: ranges.map(([from, to]) => [id, from, to]),
+        trace: { anchors: [], times: [] } });
+    }
+  }
+  // Receipt ranges already passed the idle check, sometimes with checkpoints from other copies.
+  const { earned } = unpaidAgentTime(timing, booked.claimed, booked.traces, booked.timed ? Infinity : IDLE_MS);
+  const billable = new Map();
+  for (const [id, message] of messages) {
+    if (!booked.claimed.has(id) && (!booked.tokens || booked.tokens.has(id))) billable.set(id, message);
+  }
+  const owned = new Set([...earned.keys(), ...billable.keys()]);
+  const active = turns.filter(turn => [...turn.anchors.keys()].some(id => owned.has(id)));
+  // A legacy save can end between two turns of the same worker. Keep each complete prefix.
+  const leading = new Set(owned), pending = new Set(owned);
+  for (const turn of active) for (const id of turn.anchors.keys()) leading.delete(id);
+  let tokens = 0, agentMs = 0, model, start = Infinity, end = -Infinity, count = 0;
+  const snapshot = () => ({ started: stamp(start), end, agentMinutes: agentMs / 60000, turns: count, tokens, model });
+  function add(ids) {
+    for (const id of ids) {
+      if (!pending.delete(id)) continue;
+      for (const [from, to] of earned.get(id) || []) {
+        agentMs += to - from;
+        start = Math.min(start, from);
+        end = Math.max(end, to);
+      }
+      const message = billable.get(id);
+      if (!message) continue;
+      tokens += booked.tokens ? booked.tokens.get(id) : message.usage ? tokenCount(message.usage) : 0;
+      start = Math.min(start, message.firstMs);
+      end = Math.max(end, message.lastMs);
+      model ??= message.model;
+    }
+    if (!booked.tokens && Number.isFinite(start) && (tokens || agentMs)) booked.timeline.push({ agent, stats: snapshot() });
+  }
+  if (leading.size) add(leading);
+  for (const turn of active) {
+    count++;
+    if (Number.isFinite(turn.start)) start = Math.min(start, turn.start);
+    add(turn.anchors.keys());
+  }
+  if (!Number.isFinite(start) || (!tokens && !agentMs)) return;
+  for (const id of owned) booked.claimed.set(id, (booked.claimed.get(id) || []).concat(earned.get(id) || []));
+  for (const turn of active) booked.traces.push(turn.trace);
+  return snapshot();
+}
+
+// The receipt covers the whole session. Reserve the main chat's work before attributing worker time.
+function workerReceipt({ raw: row, turns }, dir, sources, session) {
+  const imported = importUsageRef(row) || /,import,[^,]*,?$/.test(row || '');
+  let saved;
+  try { saved = readReceipt(row, dir); } catch { /* No verifiable breakdown. */ }
+  const tokens = imported ? new Map() : undefined, main = new Map(), traces = [];
+  const legacyCopies = [];
+  for (const item of saved?.items || []) if (Array.isArray(item)) tokens.set(item[0], item[1]);
+  // Match a local error only when its scope and timestamp identify one saved event.
+  const events = new Map();
+  function remember(scope, time, id) {
+    const key = JSON.stringify([scope, time]);
+    if (events.get(key) !== id) events.set(key, events.has(key) ? null : id);
+  }
+  if (saved?.timeMatches) for (const id of saved.agentWork.keys()) {
+    if (!id.startsWith('["agent-event",')) continue;
+    try {
+      const [, scope, , time] = JSON.parse(id);
+      remember(scope, Date.parse(time), id);
+    } catch { /* An opaque reply ID can share this prefix. */ }
+  }
+  function savedError(r, firstModel, records, source) {
+    if (!r.timestamp || !events.size) return;
+    const own = eventId(r), time = ms(r);
+    const key = JSON.stringify([own || r.agentId || firstModel || source, time]);
+    if (own || events.has(key)) return events.get(key);
+    // A missing prompt may have supplied the error's scope. Its saved turn still links the replies.
+    const replies = new Set(records.filter(reply).map(r => r.message.id));
+    let match;
+    for (const { anchors } of saved.agentTraces) {
+      if (!anchors.some(([id]) => replies.has(id))) continue;
+      for (const [id, at] of anchors) {
+        if (time !== at || !id.startsWith('["agent-event",') || !saved.agentWork.has(id)) continue;
+        if (match && match !== id) return;
+        match = id;
+      }
+    }
+    return match;
+  }
+  for (const folder of sources) {
+    const file = path.join(folder, session + '.jsonl');
+    if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue;
+    const records = readRecords(file);
+    if (!imported) legacyCopies.push(records);
+    // A recorded automated run owns its main intervals just like an interactive chat.
+    const info = sessionInfo(records, startsTurn);
+    // A partial main log still owns verified work through its last surviving reply or tool result.
+    let partial, firstModel, hasPrompt = false;
+    for (const r of records) {
+      if (r.type === 'assistant') {
+        let id;
+        if (reply(r)) {
+          id = r.message.id;
+          firstModel ??= id;
+        } else if (!imported) {
+          id = partialError(r, hasPrompt ? undefined : firstModel);
+        } else id = savedError(r, firstModel, records, 'main');
+        partial = undefined;
+        if (!id) continue;
+        if (!main.has(id)) main.set(id, []);
+        // A lost prompt can leave only an idle gap before this reply and tool work after it.
+        partial = info?.agentWork.get(id)?.some(([from]) => from < ms(r)) ? undefined : id;
+      } else if (startsTurn(r)) {
+        hasPrompt = true;
+        partial = firstModel = undefined;
+      } else if (r.type !== 'user' || !toolResult(r)) continue;
+      if (!partial) continue;
+      const end = ms(r);
+      if (!Number.isFinite(end)) continue;
+      if (!imported) {
+        // Without a receipt the reply still bounds its copied prefix. Later tool work can be new.
+        appendRange(main, partial, -Infinity, end);
+        continue;
+      }
+      if (!saved?.timeMatches) continue;
+      for (const [from, to] of saved.agentWork.get(partial) || []) {
+        if (from < end) appendRange(main, partial, from, Math.min(end, to));
+      }
+    }
+    if (!info) continue;
+    for (const [id, ranges] of info.agentWork) main.set(id, (main.get(id) || []).concat(ranges));
+    for (const trace of info.agentTraces) traces.push(trace);
+  }
+  let mainTokens = 0, mainMs = 0, cutoffMs;
+  if (legacyCopies.length && turns) {
+    // The saved turn count applies once to the whole session, even across worktrees.
+    const history = mergeAgentCopies(legacyCopies);
+    // If the opening prompt is lost, only the time from the first surviving event is known.
+    let answered = 0;
+    const ids = new Set();
+    for (const { prompt, work, next } of transcriptTurns(history, startsTurn, history[0])) {
+      const turn = clockTurn(prompt, work, 'main');
+      if (!turn) continue;
+      for (const id of turn.anchors.keys()) ids.add(id);
+      for (const [, from, to] of turn.intervals) if (to - from <= IDLE_MS) mainMs += to - from;
+      if (++answered === turns) {
+        if (next) cutoffMs = ms(next);
+        break;
+      }
+    }
+    const usage = new Map();
+    for (const copy of legacyCopies) collectUsage(usage, copy);
+    for (const id of ids) {
+      const message = usage.get(id);
+      if (message?.usage) mainTokens += tokenCount(message.usage);
+    }
+  }
+  return { tokens, mainTokens, mainMs, cutoffMs, timeline: [], savedError, claimed: main, traces, work: saved?.agentWork, timed: saved?.timeMatches };
+}
 
 function sessionStats(records, subagentRecords = [], sessionId = '') {
   const info = sessionInfo(records);
@@ -1249,9 +1463,13 @@ function run() {
   return { sessions: loaded.length, added };
 }
 
+module.exports = { projectOf, workerLog, workerStats, workerReceipt, startsTurn, human, fromSdk, CSV_HEADER, PRICES, replyCost, sessionStats, csvRow, mergeRows, readRecords, liveReceipt, run };
+
 if (require.main === module) {
   const { sessions, added } = run();
+  if (added) {
+    require('./band/threads').indexThreads(ledgerDir(), path.join(getClaudeDir(), 'projects'))
+      .catch(e => process.stderr.write('Board metadata unavailable: ' + e.message + '\n'));
+  }
   process.stdout.write(`ponytail band import: ${sessions} past sessions found, ${added} new rows in the board.\n`);
 }
-
-module.exports = { CSV_HEADER, PRICES, replyCost, sessionStats, csvRow, mergeRows, readRecords, liveReceipt, run };
