@@ -135,6 +135,8 @@ describe('board', () => {
       expect(updated.agents).toEqual([{ id: 'root' }, worker])
     }
     const tree = navigation(rows)
+    const earlier = navigation([{ ...main, agents: [{ ...main.agents[0], started: '2026-09-01 12:00' }] }])
+    expect(earlier.earliest).toBe('2026-09-01 12:00')
     const tokens = (n: { rows: { tokens: number }[] }) => n.rows.reduce((sum, t) => sum + t.tokens, 0)
     const root = tree.projects[0].children[0]
     expect([tokens(tree.home), tokens(root), tokens(root.children[0])]).toEqual([44, 44, 11])

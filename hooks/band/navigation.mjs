@@ -12,6 +12,7 @@ export function navigation(tasks) {
       var row = { name: label, project: t.project, model: a.model || '', level: 'import', cost: null,
         started: a.started || t.started, turns: a.turns, tokens: a.tokens, agentMinutes: a.agentMinutes }
       var measured = typeof a.started === 'string' && [a.turns, a.tokens, a.agentMinutes].every(function (n) { return Number.isFinite(n) && n >= 0 })
+      if (measured && a.started && a.started < earliest) earliest = a.started
       var worker = node('agent', label, measured ? [row] : [])
       worker.owner = t
       workers.set(a.id, worker)
@@ -25,6 +26,7 @@ export function navigation(tasks) {
   }
 
   var ordered = tasks.slice().sort(function (a, b) { return b.started.localeCompare(a.started) })
+  var earliest = ordered.length ? ordered[ordered.length - 1].started : ''
   var owners = new Map(), projects = new Map()
   var home = node('home', 'All projects', []), benchmarks = node('benchmarks', 'Benchmarks', [])
   var automated = node('automated', 'Automated runs', []), other = node('other', 'Unassigned', [])
@@ -77,5 +79,5 @@ export function navigation(tasks) {
     t.group = group; group.rows.push(t); group.children.push(t.node)
     addWorkers(t.node, t)
   })
-  return { home: home, projects: Array.from(projects.values()), more: [benchmarks, automated, other, node('all', 'All activity', ordered)] }
+  return { home: home, projects: Array.from(projects.values()), more: [benchmarks, automated, other, node('all', 'All activity', ordered)], earliest: earliest }
 }

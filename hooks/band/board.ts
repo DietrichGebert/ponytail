@@ -256,10 +256,10 @@ const APP = `(function () {
   }
   function colorOf(name) { return PALETTE[colors.indexOf(name) % PALETTE.length] }
   function first(list) { return list.reduce(function (m, t) { return !m || t.started < m ? t.started : m }, '') }
-  // Days the chosen period covers; "All" reaches back to the first session on screen.
+  // A worker in a different worktree may predate the selected session snapshot.
   function span() {
     if (state.period) return state.period
-    var f = first(D.tasks)
+    var f = tree.earliest
     return f ? Math.max(7, Math.round((Date.parse(dayKey(now)) - Date.parse(f.slice(0, 10))) / DAY) + 1) : 30
   }
   function days(n) {

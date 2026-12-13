@@ -399,10 +399,10 @@ test('a worker turn ending in an error keeps its time and contributes no billed 
   assert.deepEqual([detail.turns, detail.agentMinutes, detail.tokens], [1, 1, 0]);
 });
 
-test('a worker copy keeps just the work after the measured main intervals', async t => {
+for (const uuid of ['local-error', undefined]) test(`a worker copy keeps just its own work after a main error (ID: ${uuid})`, async t => {
   const { write, rows, board, csv, dir } = fixture(t);
   const main = [prompt('00:00', 'Main'), priced('00:10', 'shared', 11)];
-  const error = { type: 'assistant', uuid: 'local-error', timestamp: at('01:10'), message: { model: '<synthetic>' } };
+  const error = { type: 'assistant', uuid, timestamp: at('01:10'), message: { id: '<synthetic>', model: '<synthetic>' } };
   const failed = [...main, error];
   const worker = [...failed, prompt('02:00', 'New work'), priced('02:10', 'worker', 11)];
   const copied = sessionStats(failed, worker);

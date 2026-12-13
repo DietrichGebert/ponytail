@@ -494,13 +494,14 @@ function workerReceipt(row, dir, sources, session) {
   try { saved = readReceipt(row, dir); } catch { /* No verifiable breakdown. */ }
   const tokens = imported ? new Map() : undefined, main = new Map(), traces = [];
   for (const item of saved?.items || []) if (Array.isArray(item)) tokens.set(item[0], item[1]);
-  // Without a prompt, match a local error by its own event ID and time.
+  // Match a local error only when its scope and timestamp identify one saved event.
   const events = new Map();
   if (saved?.timeMatches) for (const id of saved.agentWork.keys()) {
     if (!id.startsWith('["agent-event",')) continue;
     try {
       const [, scope, , time] = JSON.parse(id);
-      events.set(JSON.stringify([scope, time]), id);
+      const key = JSON.stringify([scope, time]);
+      events.set(key, events.has(key) ? null : id);
     } catch { /* An opaque reply ID can share this prefix. */ }
   }
   for (const folder of sources) {
@@ -510,15 +511,17 @@ function workerReceipt(row, dir, sources, session) {
     // A recorded automated run owns its main intervals just like an interactive chat.
     const info = sessionInfo(records, startsTurn);
     // A partial main log still owns verified work through its last surviving reply or tool result.
-    let partial;
+    let partial, firstModel;
     for (const r of records) {
       if (r.type === 'assistant') {
-        const id = reply(r) ? r.message.id : r.timestamp && events.get(JSON.stringify([eventId(r), r.timestamp]));
+        if (reply(r) && r.message.id) firstModel ??= r.message.id;
+        const scope = eventId(r) || r.agentId || firstModel || 'main';
+        const id = reply(r) ? r.message.id : r.timestamp && events.get(JSON.stringify([scope, r.timestamp]));
         partial = undefined;
         if (!id) continue;
         if (!main.has(id)) main.set(id, []);
         partial = saved?.timeMatches && !info?.agentWork.has(id) ? id : undefined;
-      } else if (startsTurn(r)) partial = undefined;
+      } else if (startsTurn(r)) partial = firstModel = undefined;
       else if (r.type !== 'user' || !toolResult(r)) continue;
       if (!partial) continue;
       const end = ms(r);
