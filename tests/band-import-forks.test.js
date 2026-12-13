@@ -424,6 +424,25 @@ test('a worker copy keeps just the work after the measured main intervals', asyn
   assert.deepEqual([automated.kind, copy.turns, copy.agentMinutes * 60, copy.tokens], ['automated', 1, 10, 11]);
 });
 
+test('a missing main prompt leaves only later tool work for a worker copy', async t => {
+  const { write, board } = fixture(t);
+  const main = [prompt('00:00', 'Main'), priced('01:00', 'shared', 11)];
+  const tool = { type: 'user', timestamp: at('02:00'), message: { content: [{ type: 'tool_result' }] } };
+  write('aaaa', main);
+  write('aaaa/subagents/agent-copy', main.slice(1));
+  const other = priced('01:00', 'other', 11);
+  write('bbbb', [main[0], other]);
+  write('bbbb/subagents/agent-copy', [main[0], other, tool]);
+  run();
+  write('aaaa', main.slice(1));
+  write('bbbb', [other]);
+  const { aaaa, bbbb } = await board();
+  assert.equal(aaaa.agents[0].agentMinutes, null);
+  assert.deepEqual(bbbb.agents.map(w => [w.agentMinutes, w.tokens]), [[1, 0]]);
+  write('bbbb', [other, tool]);
+  assert.equal((await board()).bbbb.agents[0].agentMinutes, null);
+});
+
 test('a later worker extends a main reply after the main transcript is removed', async t => {
   const { write, rows, board } = fixture(t);
   const original = [prompt('00:00', 'Main'), priced('00:10', 'shared', 11)];

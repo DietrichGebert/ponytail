@@ -499,7 +499,21 @@ function workerReceipt(row, dir, sources, session) {
     const records = readRecords(file);
     // A recorded automated run owns its main intervals just like an interactive chat.
     const info = sessionInfo(records, startsTurn);
-    for (const r of records) if (reply(r) && r.message.id && !main.has(r.message.id)) main.set(r.message.id, []);
+    // A partial main log still owns verified work through its last surviving reply or tool result.
+    let partial;
+    for (const r of records) {
+      if (reply(r) && r.message.id) {
+        const id = r.message.id;
+        if (!main.has(id)) main.set(id, []);
+        partial = saved?.timeMatches && !info?.agentWork.has(id) ? id : undefined;
+      } else if (startsTurn(r) || r.type === 'assistant') partial = undefined;
+      else if (r.type !== 'user' || !toolResult(r)) continue;
+      if (!partial) continue;
+      const end = ms(r);
+      for (const [from, to] of saved.agentWork.get(partial) || []) {
+        if (from < end) appendRange(main, partial, from, Math.min(end, to));
+      }
+    }
     if (!info) continue;
     for (const [id, ranges] of info.agentWork) main.set(id, (main.get(id) || []).concat(ranges));
     for (const trace of info.agentTraces) traces.push(trace);
