@@ -143,15 +143,15 @@ function merge(a, b) {
 }
 
 // Match the board's snapshot order, including file order for equal counters.
-function savedRows(dir) {
+function savedRows(dir, known) {
   const rows = new Map();
   if (!fs.statSync(dir, { throwIfNoEntry: false })) return rows;
   const files = fs.readdirSync(dir, { withFileTypes: true })
     .filter(e => e.isFile() && e.name.endsWith('.csv')).map(e => e.name).sort();
   const all = files.flatMap(file => ledgerRows(fs.readFileSync(path.join(dir, file), 'utf8')));
   const keys = new Set(all.map(rowKey)), aliases = new Map();
-  for (const key of keys) {
-    const id = key.slice(0, key.lastIndexOf('-'));
+  const sessions = new Set([...known, ...all.map(row => rowKey(row).replace(/-\d+$/, ''))]);
+  for (const id of sessions) {
     if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(id)) continue;
     const prefix = id.slice(0, 8);
     if (!aliases.has(prefix)) aliases.set(prefix, id);
@@ -160,7 +160,7 @@ function savedRows(dir) {
   for (const row of all) {
     const key = rowKey(row), id = key.slice(0, key.lastIndexOf('-'));
     const full = aliases.get(id);
-    const owner = full && keys.has(full + key.slice(8)) ? full : id;
+    const owner = full && known.has(full) && keys.has(full + key.slice(8)) ? full : id;
     if (owner !== id) rows.set(id, row); // Still check for a second transcript with the same prefix.
     const existing = rows.get(owner);
     if (existing) {
@@ -177,27 +177,37 @@ const unknownUsage = { started: null, turns: null, tokens: null, agentMinutes: n
 // A log can contain the next turn. Prefer counters from completed live saves over estimates.
 function liveWorkers(info, previous, row, live) {
   const key = rowKey(row || '');
+  const imported = importUsageRef(row);
+  if (imported) info.receiptKey = key;
+  else delete info.receiptKey;
   if (Array.isArray(live?.workers) && live.key === key) info.liveKey = key;
   if (!info.agents && !live?.workers?.length) return;
   const workers = new Map((info.agents || []).map(w => [w.id, w]));
-  for (const w of previous?.agents || []) {
-    if (w.completed && previous.liveKey === key) {
-      const { started, turns, tokens, agentMinutes } = w;
-      workers.set(w.id, { ...workers.get(w.id), started, turns, tokens, agentMinutes, completed: true });
+  function complete(w) {
+    const measured = workers.get(w.id);
+    // First resume after import can report just the new turn while the receipt spans both.
+    if (imported && measured?.turns > w.turns && measured.tokens > w.tokens) {
+      measured.completed = true;
+      return;
     }
+    const { started, turns, tokens, agentMinutes } = w;
+    workers.set(w.id, { ...measured, id: w.id, started, turns, tokens, agentMinutes, completed: true });
+  }
+  for (const w of previous?.agents || []) {
+    if (w.completed && previous.liveKey === key) complete(w);
   }
   for (const w of live?.key === key ? live.workers || [] : []) {
     const known = workers.get(w.id);
     if (!w.started) {
       if (!known) workers.set(w.id, { id: w.id });
     } else if (!known?.completed || w.turns > known.turns || (w.turns === known.turns && w.tokens > known.tokens)) {
-      workers.set(w.id, { ...known, ...w, completed: true });
+      complete(w);
     }
   }
   info.agents = [...workers.values()];
   const usage = rowUsage(row);
   if (!usage) return;
-  const completedOnly = !importUsageRef(row) && info.liveKey === key;
+  const completedOnly = !imported && info.liveKey === key;
   let tokens = usage.tokens, minutes = usage.minutes + 0.05; // CSV time rounds to tenths.
   for (const w of info.agents.slice().sort((a, b) => Number(!!b.completed) - Number(!!a.completed))) {
     if ((completedOnly && !w.completed) || w.tokens > tokens || w.agentMinutes > minutes) {
@@ -218,13 +228,10 @@ function indexThreads(dir, projects, live, desktop = desktopRoot(projects)) {
     if (!folders.has(id)) folders.set(id, new Set());
     folders.get(id).add(folder);
   }
-  const full = !live || !fs.existsSync(file);
-  const wanted = savedRows(dir);
+  let cached;
+  try { cached = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* Rebuild from ledgers. */ }
+  const full = !live || !cached;
   const current = live?.key.replace(/-\d+$/, '');
-  if (live?.row && wanted.get(current) !== live.row) {
-    if (!full) return;
-    live = undefined;
-  }
   if (full) {
     for (const project of entries(projects)) {
       if (!project.isDirectory()) continue;
@@ -232,9 +239,17 @@ function indexThreads(dir, projects, live, desktop = desktopRoot(projects)) {
       for (const log of entries(folder)) {
         if (!log.isFile() || !log.name.endsWith('.jsonl')) continue;
         const id = log.name.slice(0, -6);
-        if (wanted.has(id) || wanted.has(id.slice(0, 8))) visit(folder, id);
+        visit(folder, id);
       }
     }
+  }
+  const chats = full || !live?.agentId ? desktopChats(desktop) : new Map();
+  const known = new Set([...Object.keys(cached || {}), ...folders.keys(), ...chats.keys()]);
+  if (current) known.add(current);
+  const wanted = savedRows(dir, known);
+  if (live?.row && wanted.get(current) !== live.row) {
+    if (!full) return;
+    live = undefined;
   }
   if (live) {
     if (live.transcript && path.basename(live.transcript) === current + '.jsonl') visit(path.dirname(live.transcript), current);
@@ -247,22 +262,29 @@ function indexThreads(dir, projects, live, desktop = desktopRoot(projects)) {
     }
   }
   for (const [id, sources] of folders) {
+    const row = wanted.get(id) || wanted.get(id.slice(0, 8));
+    if (!row) continue;
     const agents = new Map(), logs = new Map();
     const turn = id === current ? live : undefined;
     let info = {};
-    const row = wanted.get(id) || wanted.get(id.slice(0, 8));
+    const key = rowKey(row);
+    const prior = cached?.[id]?.liveKey === key ? cached[id].agents : undefined;
     // Imported workers share one receipt. Recheck them together when it changes.
     const scanAll = full || (turn?.agentId && importUsageRef(row));
     for (const folder of sources) info = merge(info, activity(folder, id, agents, logs, scanAll ? undefined : turn));
     if (turn?.interactive && !info.kind) info.kind = 'chat';
+    const completed = new Set((prior || []).filter(w => w.completed).map(w => w.id));
+    for (const w of turn?.workers || []) if (w.started) completed.add(w.id);
+    if (!importUsageRef(row) && rowUsage(row) && (cached?.[id]?.liveKey === key || Array.isArray(turn?.workers))) logs.clear();
     const booked = logs.size && workerReceipt(row, dir, sources, id);
     const workers = [];
     for (const [agent, files] of logs) {
       try { workers.push(workerLog(files, agent, booked)); }
       catch { /* A missing worker file still has a label. */ }
     }
-    // Let the original claim a shared prefix before its longer continuation.
-    workers.sort((a, b) => a.messages.size - b.messages.size || a.turns.length - b.turns.length || a.agent.localeCompare(b.agent));
+    // A confirmed owner comes first, then the shorter history before its continuation.
+    workers.sort((a, b) => Number(completed.has(b.agent)) - Number(completed.has(a.agent))
+      || a.messages.size - b.messages.size || a.turns.length - b.turns.length || a.agent.localeCompare(b.agent));
     for (const worker of workers) {
       const stats = workerStats(worker, booked);
       if (stats || booked.tokens) Object.assign(agents.get(worker.agent), stats || unknownUsage);
@@ -271,7 +293,7 @@ function indexThreads(dir, projects, live, desktop = desktopRoot(projects)) {
     found.set(id, info);
   }
   if (full || (live && !live.agentId)) {
-    const chats = desktopChats(desktop), roots = new Map();
+    const roots = new Map();
     for (const [id, chat] of chats) {
       if (!full && id !== current) continue;
       if (!wanted.has(id) && !wanted.has(id.slice(0, 8))) continue;
@@ -285,7 +307,7 @@ function indexThreads(dir, projects, live, desktop = desktopRoot(projects)) {
     try { if (text) Object.assign(index, JSON.parse(text)); } catch { /* Rebuild a damaged cache. */ }
     if (full) {
       // A save may have landed during the transcript scan. Recheck under the writer lock.
-      const currentRows = savedRows(dir);
+      const currentRows = savedRows(dir, new Set([...known, ...Object.keys(index)]));
       for (const id of new Set([...Object.keys(index), ...found.keys()])) {
         const row = currentRows.get(id) || currentRows.get(id.slice(0, 8));
         if (!row) delete index[id];
@@ -295,6 +317,10 @@ function indexThreads(dir, projects, live, desktop = desktopRoot(projects)) {
     for (const [id, info] of found) {
       const row = wanted.get(id) || wanted.get(id.slice(0, 8));
       const previous = index[id];
+      if (previous?.liveKey && previous.liveKey !== rowKey(row)) {
+        delete previous.liveKey;
+        for (const w of previous.agents || []) Object.assign(w, unknownUsage, { completed: false });
+      }
       // Reassign all estimates together. Only completed hook counters survive a missing log.
       if (full || (live?.agentId && importUsageRef(row))) {
         for (const w of previous?.agents || []) {

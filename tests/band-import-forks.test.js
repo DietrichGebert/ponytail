@@ -292,6 +292,30 @@ test('a resumed import keeps the completed worker duration when its raw clock sp
   assert.deepEqual([detail.agentMinutes, detail.tokens], [0.1, 11]);
 });
 
+test('continuing an imported worker keeps its first turn and owns the reply ahead of an equal copy', t => {
+  const { write, rows, dir, board } = fixture(t);
+  const transcript = write('aaaa', parent);
+  const log = [prompt('01:00', 'A'), priced('02:00', 'old', 11)];
+  write('aaaa/subagents/agent-worker', log);
+  run();
+  const first = rows()[0], before = board().aaaa;
+  assert.equal(before.receiptKey, first.key);
+  log.push(prompt('03:00', 'Continue'), priced('04:00', 'second', 22));
+  write('aaaa/subagents/agent-worker', log);
+  const row = [first.key, first.started, 'shop', 'Resume', first.cost_usd, 1, '2.2', +first.tokens_total + 22,
+    first.tokens_output, '', '', '', '', '', 'full', first.model, ''].join(',');
+  require('node:child_process').execFileSync(process.execPath, [require.resolve('../hooks/band/ledger')], { input: JSON.stringify({
+    file: path.join(dir, 'shop.csv'), header: CSV_HEADER, row, key: first.key, restoredKey: first.key, transcript,
+    projects: path.dirname(path.dirname(transcript)), agentId: 'worker', turnDurationMs: 60000,
+    workers: [{ id: 'worker', started: first.started, turns: 1, tokens: 22, agentMinutes: 1 }],
+  }) });
+  write('aaaa/subagents/agent-copy', log);
+  const workers = board().aaaa.agents;
+  const w = workers.find(w => w.id === 'worker');
+  assert.deepEqual([w.tokens, w.agentMinutes, w.turns, w.started], [33, 2, 2, before.agents[0].started]);
+  assert.equal(workers.find(w => w.id === 'copy').tokens, null);
+});
+
 test('a completed zero-duration worker can later have a verified tool tail', t => {
   const { write, rows, dir } = fixture(t);
   const source = write('aaaa', parent);
