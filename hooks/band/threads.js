@@ -286,9 +286,16 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     // Without a completed owner's log, another log may be a copy of the same replies.
     const present = new Set(workers.map(w => w.agent));
     let missingOwner = [...completed.keys()].some(agent => !present.has(agent));
-    // A confirmed owner comes first, then the shorter history before its continuation.
+    // Recorded parents own the shared prefix, even when their logs are longer than their children's.
+    const parents = new Map((cached?.[id]?.agents || []).map(w => [w.id, w.parentAgentId]));
+    for (const w of agents.values()) if (w.parentAgentId) parents.set(w.id, w.parentAgentId);
+    for (const w of workers) {
+      const seen = new Set();
+      for (let p = parents.get(w.agent); p && !seen.has(p); p = parents.get(p)) seen.add(p);
+      w.depth = seen.size;
+    }
     workers.sort((a, b) => Number(completed.has(b.agent)) - Number(completed.has(a.agent))
-      || a.messages.size - b.messages.size || a.turns.length - b.turns.length || a.agent.localeCompare(b.agent));
+      || a.depth - b.depth || a.messages.size - b.messages.size || a.turns.length - b.turns.length || a.agent.localeCompare(b.agent));
     for (const worker of workers) {
       const stats = missingOwner && !completed.has(worker.agent) ? undefined : workerStats(worker, booked);
       const saved = completed.get(worker.agent);

@@ -416,6 +416,9 @@ test('a worker copy keeps just the work after the measured main intervals', asyn
   assert.deepEqual(rows().map(r => [r.agent_minutes, +r.tokens_total, +r.turns]), [['1.3', 22, 1]]);
   const [detail] = (await board()).aaaa.agents;
   assert.deepEqual([detail.turns, detail.agentMinutes * 60, detail.tokens], [1, 10, 11]);
+  write('aaaa', failed.slice(1));
+  const [partial] = (await board()).aaaa.agents;
+  assert.deepEqual([partial.turns, partial.agentMinutes * 60, partial.tokens], [1, 10, 11]);
   // An older live SDK run has no import receipt or human prompt.
   fs.writeFileSync(path.join(dir, 'shop.csv'), csv().replace(rows()[0].import_usage, '').replace(',import,', ',full,'));
   write('aaaa', failed.map(r => ({ ...r, turnOrigin: 'sdk', origin: undefined })));
@@ -535,6 +538,21 @@ test('a subagent-only fork uses its own model and only a cost covering its last 
 });
 
 for (const [original, copy] of [['a', 'b'], ['z', 'a']]) {
+  test(`a parent keeps the shared turn when both workers continue (${original} to ${copy})`, async t => {
+    const { write, board } = fixture(t);
+    write('aaaa', parent);
+    const prefix = [prompt('01:00', 'First'), priced('02:00', 'shared', 31)];
+    write('aaaa/subagents/agent-' + original, [...prefix, prompt('03:00', 'Parent'), priced('04:00', 'p', 44)]);
+    const log = write('aaaa/subagents/agent-' + copy, [...prefix, prompt('05:00', 'Child'), priced('06:00', 'c', 25)]);
+    fs.writeFileSync(log.replace(/\.jsonl$/, '.meta.json'), JSON.stringify({ parentAgentId: original }));
+    run();
+    const workers = (await board()).aaaa.agents;
+    assert.deepEqual([original, copy].map(id => {
+      const w = workers.find(a => a.id === id);
+      return [w.tokens, w.turns, w.agentMinutes];
+    }), [[75, 2, 2], [25, 1, 1]]);
+  });
+
   test(`a worker that copies another worker only shows its own later work (${original} to ${copy})`, async t => {
     const { write, rows, board, csv, dir } = fixture(t);
     write('aaaa', [prompt('00:00', 'Main'), priced('00:10', 'main', 11)]);

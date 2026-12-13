@@ -306,14 +306,15 @@ function withUsage(info, messages, own) {
   return { ...info, tokens, output, own, estimate, cost: known.length ? Math.max(...known) : null };
 }
 
+const eventId = r => r.uuid || (r.message?.id && r.message.id !== 'synthetic' && r.message.id !== '<synthetic>' ? r.message.id : '');
+
 // A sidechain's own prompts start its clock. A local error also ends work, even when
 // Claude records no billable reply. Its event identity is used only for timing.
 function clockTurn(prompt, work, source, dropped) {
   const firstModel = work.find(r => reply(r) && r.message.id);
   const identify = r => {
     if (reply(r) && r.message.id) return r.message.id;
-    const event = r.uuid || (r.message?.id && r.message.id !== 'synthetic' && r.message.id !== '<synthetic>' ? r.message.id : '');
-    const scope = event || prompt.uuid || r.agentId || prompt.agentId || firstModel?.message.id || source;
+    const scope = eventId(r) || prompt.uuid || r.agentId || prompt.agentId || firstModel?.message.id || source;
     return JSON.stringify(['agent-event', scope, prompt.timestamp, r.timestamp]);
   };
   const anchors = new Map();
@@ -493,6 +494,15 @@ function workerReceipt(row, dir, sources, session) {
   try { saved = readReceipt(row, dir); } catch { /* No verifiable breakdown. */ }
   const tokens = imported ? new Map() : undefined, main = new Map(), traces = [];
   for (const item of saved?.items || []) if (Array.isArray(item)) tokens.set(item[0], item[1]);
+  // Without a prompt, match a local error by its own event ID and time.
+  const events = new Map();
+  if (saved?.timeMatches) for (const id of saved.agentWork.keys()) {
+    if (!id.startsWith('["agent-event",')) continue;
+    try {
+      const [, scope, , time] = JSON.parse(id);
+      events.set(JSON.stringify([scope, time]), id);
+    } catch { /* An opaque reply ID can share this prefix. */ }
+  }
   for (const folder of sources) {
     const file = path.join(folder, session + '.jsonl');
     if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue;
@@ -502,11 +512,13 @@ function workerReceipt(row, dir, sources, session) {
     // A partial main log still owns verified work through its last surviving reply or tool result.
     let partial;
     for (const r of records) {
-      if (reply(r) && r.message.id) {
-        const id = r.message.id;
+      if (r.type === 'assistant') {
+        const id = reply(r) ? r.message.id : r.timestamp && events.get(JSON.stringify([eventId(r), r.timestamp]));
+        partial = undefined;
+        if (!id) continue;
         if (!main.has(id)) main.set(id, []);
         partial = saved?.timeMatches && !info?.agentWork.has(id) ? id : undefined;
-      } else if (startsTurn(r) || r.type === 'assistant') partial = undefined;
+      } else if (startsTurn(r)) partial = undefined;
       else if (r.type !== 'user' || !toolResult(r)) continue;
       if (!partial) continue;
       const end = ms(r);
