@@ -326,6 +326,31 @@ test('continuing an imported worker keeps its first turn and owns the reply ahea
   assert.equal((await board()).aaaa.agents.find(w => w.id === 'copy').tokens, null);
 });
 
+test('a shorter copy cannot reclaim replies after both workers have completed live turns', async t => {
+  const { write, rows, dir, board } = fixture(t);
+  const transcript = write('aaaa', [prompt('00:00', 'Main'), priced('02:00', 'main', 100)]);
+  const old = [prompt('01:00', 'A'), priced('02:00', 'shared', 11)];
+  write('aaaa/subagents/agent-a', old);
+  run();
+  const first = rows()[0], a = (await board()).aaaa.agents[0];
+  const b = { id: 'b', started: first.started, turns: 1, tokens: 22, agentMinutes: 1 };
+  function finish(agentId, workers, minutes) {
+    const tokens = +first.tokens_total - a.tokens + workers.reduce((n, w) => n + w.tokens, 0);
+    const row = [first.key, first.started, 'shop', 'Resume', first.cost_usd, 1, minutes, tokens,
+      first.tokens_output, '', '', '', '', '', 'full', first.model, ''].join(',');
+    require('node:child_process').execFileSync(process.execPath, [require.resolve('../hooks/band/ledger')], { input: JSON.stringify({
+      file: path.join(dir, 'shop.csv'), header: CSV_HEADER, row, key: first.key, restoredKey: first.key, transcript,
+      projects: path.dirname(path.dirname(transcript)), agentId, turnDurationMs: 60000, workers,
+    }) });
+  }
+  write('aaaa/subagents/agent-b', [...old, prompt('03:00', 'B'), priced('04:00', 'b', 22)]);
+  finish('b', [a, b], '4.0');
+  write('aaaa/subagents/agent-a', [...old, prompt('05:00', 'Next'), priced('05:30', 'c', 5), priced('06:00', 'd', 6)]);
+  finish('a', [{ ...a, tokens: 22, turns: 2, agentMinutes: 2 }, b], '5.0');
+  const workers = (await board()).aaaa.agents;
+  assert.deepEqual(workers.map(w => [w.id, w.tokens, w.turns, w.agentMinutes]), [['a', 22, 2, 2], ['b', 22, 1, 1]]);
+});
+
 test('a completed zero-duration worker can later have a verified tool tail', t => {
   const { write, rows, dir } = fixture(t);
   const source = write('aaaa', parent);

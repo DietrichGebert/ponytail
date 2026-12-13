@@ -166,13 +166,18 @@ function savedRows(dir, known, { parseCsv, taskReader, snapshots }) {
 }
 
 const unknownUsage = { started: null, turns: null, tokens: null, agentMinutes: null };
+const totals = task => [task.turns, task.tokens, task.agentMinutes].join('/');
+const matchesLive = (entry, task) => entry?.liveKey === task.key && entry.liveTotals === totals(task);
 
 // A log can contain the next turn. Prefer counters from completed live saves over estimates.
 function liveWorkers(info, previous, task, live) {
   const { key } = task;
   const imported = importUsageRef(task.raw);
   if (info.agents || live?.workers?.length) info.savedKey = key;
-  if (Array.isArray(live?.workers) && live.key === key) info.liveKey = key;
+  if (Array.isArray(live?.workers) && live.key === key) {
+    info.liveKey = key;
+    info.liveTotals = totals(task);
+  }
   if (!info.agents && !live?.workers?.length) return;
   const workers = new Map((info.agents || []).map(w => [w.id, w]));
   const completed = new Map();
@@ -190,8 +195,10 @@ function liveWorkers(info, previous, task, live) {
   }
   for (const w of completed.values()) {
     const measured = workers.get(w.id);
-    // A cold resume can supply just the latest turn while the receipt spans both.
-    const { started, turns, tokens, agentMinutes } = imported && measured?.turns > w.turns && measured.tokens > w.tokens ? measured : w;
+    // Recover only this worker's pre-resume history. A longer log can include another worker's replies.
+    const old = imported && live?.agentId === w.id && previous?.agents?.find(a => a.id === w.id && a.started && !a.completed);
+    const recover = old && measured?.turns === old.turns + w.turns && measured.tokens === old.tokens + w.tokens;
+    const { started, turns, tokens, agentMinutes } = recover ? measured : w;
     workers.set(w.id, { ...measured, id: w.id, started, turns, tokens, agentMinutes, completed: true });
   }
   info.agents = [...workers.values()];
@@ -222,7 +229,6 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
   try { cached = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* Rebuild from ledgers. */ }
   const full = !live || !cached;
   const current = live?.key.replace(/-\d+$/, '');
-  if (live?.restore && cached?.[current]?.liveKey === live.key && cached[current].savedKey === live.key) return cached[current];
   if (full || ((live.agentId || live.restore) && /^[\w-]+$/.test(current))) {
     const workers = [];
     for (const project of entries(projects)) {
@@ -245,6 +251,8 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
   const known = new Set([...Object.keys(cached || {}), ...folders.keys(), ...chats.keys()]);
   if (current) known.add(current);
   const wanted = savedRows(dir, known, reader);
+  const saved = wanted.get(current);
+  if (live?.restore && saved?.key === live.key && matchesLive(cached?.[current], saved)) return cached[current];
   if (live?.row && wanted.get(current)?.raw !== live.row) {
     if (!full) return;
     live = undefined;
@@ -260,14 +268,15 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     const turn = id === current ? live : undefined;
     let info = {};
     const { key, raw: row } = task;
-    const prior = cached?.[id]?.liveKey === key ? cached[id].agents : undefined;
+    const currentLive = matchesLive(cached?.[id], task);
+    const prior = currentLive || (turn?.workers && cached?.[id]?.liveKey === key) ? cached[id].agents : undefined;
     // Imported workers share one receipt. Recheck them together when it changes.
     const scanAll = full || turn?.restore || (turn?.agentId && importUsageRef(row));
     for (const folder of sources) info = merge(info, activity(folder, id, agents, logs, scanAll ? undefined : turn));
     if (turn?.interactive && !info.kind) info.kind = 'chat';
     const completed = new Map((prior || []).filter(w => w.completed).map(w => [w.id, w]));
     for (const w of turn?.workers || []) if (w.started) completed.set(w.id, w);
-    if (!importUsageRef(row) && (cached?.[id]?.liveKey === key || Array.isArray(turn?.workers))) logs.clear();
+    if (!importUsageRef(row) && (currentLive || Array.isArray(turn?.workers))) logs.clear();
     const booked = logs.size && workerReceipt(row, dir, sources, id);
     const workers = [];
     for (const [agent, files] of logs) {
@@ -314,8 +323,11 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     for (const [id, info] of found) {
       const task = wanted.get(id) || wanted.get(id.slice(0, 8));
       const previous = index[id];
-      if (previous?.savedKey && previous.savedKey !== task.key) {
+      // Older writers can change the totals under the same key without updating this index.
+      const stale = previous?.liveKey && !(id === current && live?.workers) && !matchesLive(previous, task);
+      if (stale || (previous?.savedKey && previous.savedKey !== task.key)) {
         delete previous.liveKey;
+        delete previous.liveTotals;
         for (const w of previous.agents || []) Object.assign(w, unknownUsage, { completed: false });
       }
       // Reassign all estimates together. Only completed hook counters survive a missing log.

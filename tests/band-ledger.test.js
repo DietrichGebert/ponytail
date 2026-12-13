@@ -520,6 +520,7 @@ test('resume indexes old worker logs before the first live save, with or without
     if (short) await runWriter({ indexThreads: true, dir, projects });
     const result = JSON.parse(await runWriter({ read: true, claimLegacy: true, file, project: 'shop', key, legacyKey, projects }));
     assert.equal(result.workers[0].tokens, 11);
+    if (short) await runWriter({ file, header: CSV_HEADER, key, projects, row: boardRow(key), workers: result.workers });
     const next = { ...reply, message: { ...reply.message, id: 'm2', usage: { input_tokens: 22 } } };
     fs.appendFileSync(worker, '\n' + JSON.stringify(next));
     fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('100,0', '122,0')].join('\n'));

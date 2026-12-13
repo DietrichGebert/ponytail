@@ -221,8 +221,8 @@ export function resume(b: Band, csv: string, key: string): Band {
   const total = Number(at('tokens_total')) || 0
   const output = Number(at('tokens_output')) || 0
   const pickedUp = b.turns === 0 || turns > b.turns
-  const workerMs = (b.workers ?? []).reduce((ms, w) => ms + w.agentMinutes * 60000, 0)
-  const savedMs = (Number(at('agent_minutes')) || 0) * 60000
+  const workerMs = (b.workers ?? []).reduce((ms, w) => ms + Math.round(w.agentMinutes * 60000), 0)
+  const savedMs = Math.round((Number(at('agent_minutes')) || 0) * 60000)
   const metadata = pickedUp ? csvColumns.filter(field => head.includes(field) && !snapshotFields.has(field)) : []
   return {
     ...b,
