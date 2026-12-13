@@ -474,7 +474,7 @@ function workerLog(files, agent, booked) {
   return { agent, turns, messages };
 }
 
-function workerStats({ turns, messages }, booked) {
+function workerStats({ agent, turns, messages }, booked) {
   if (booked.tokens && !booked.work) return;
   const timing = turns.slice();
   if (booked.timed) {
@@ -489,29 +489,44 @@ function workerStats({ turns, messages }, booked) {
   }
   // Receipt ranges already passed the idle check, sometimes with checkpoints from other copies.
   const { earned } = unpaidAgentTime(timing, booked.claimed, booked.traces, booked.timed ? Infinity : IDLE_MS);
-  let tokens = 0, agentMs = 0, model, start = Infinity, end = -Infinity;
-  const owned = new Set(earned.keys());
-  for (const ranges of earned.values()) {
-    agentMs += rangeMs(ranges);
-    for (const [from, to] of ranges) {
-      start = Math.min(start, from);
-      end = Math.max(end, to);
-    }
-  }
+  const billable = new Map();
   for (const [id, message] of messages) {
-    if (booked.claimed.has(id) || (booked.tokens && !booked.tokens.has(id))) continue;
-    tokens += booked.tokens ? booked.tokens.get(id) : message.usage ? tokenCount(message.usage) : 0;
-    owned.add(id);
-    start = Math.min(start, message.firstMs);
-    end = Math.max(end, message.lastMs);
-    model ??= message.model;
+    if (!booked.claimed.has(id) && (!booked.tokens || booked.tokens.has(id))) billable.set(id, message);
   }
+  const owned = new Set([...earned.keys(), ...billable.keys()]);
   const active = turns.filter(turn => [...turn.anchors.keys()].some(id => owned.has(id)));
-  for (const turn of active) if (Number.isFinite(turn.start)) start = Math.min(start, turn.start);
+  // A legacy save can end between two turns of the same worker. Keep each complete prefix.
+  const leading = new Set(owned), pending = new Set(owned);
+  for (const turn of active) for (const id of turn.anchors.keys()) leading.delete(id);
+  let tokens = 0, agentMs = 0, model, start = Infinity, end = -Infinity, count = 0;
+  const snapshot = () => ({ started: stamp(start), end, agentMinutes: agentMs / 60000, turns: count, tokens, model });
+  function add(ids) {
+    for (const id of ids) {
+      if (!pending.delete(id)) continue;
+      for (const [from, to] of earned.get(id) || []) {
+        agentMs += to - from;
+        start = Math.min(start, from);
+        end = Math.max(end, to);
+      }
+      const message = billable.get(id);
+      if (!message) continue;
+      tokens += booked.tokens ? booked.tokens.get(id) : message.usage ? tokenCount(message.usage) : 0;
+      start = Math.min(start, message.firstMs);
+      end = Math.max(end, message.lastMs);
+      model ??= message.model;
+    }
+    if (!booked.tokens && Number.isFinite(start) && (tokens || agentMs)) booked.timeline.push({ agent, stats: snapshot() });
+  }
+  if (leading.size) add(leading);
+  for (const turn of active) {
+    count++;
+    if (Number.isFinite(turn.start)) start = Math.min(start, turn.start);
+    add(turn.anchors.keys());
+  }
   if (!Number.isFinite(start) || (!tokens && !agentMs)) return;
   for (const id of owned) booked.claimed.set(id, (booked.claimed.get(id) || []).concat(earned.get(id) || []));
   for (const turn of active) booked.traces.push(turn.trace);
-  return { started: stamp(start), end, agentMinutes: agentMs / 60000, turns: active.length, tokens, model };
+  return snapshot();
 }
 
 // The receipt covers the whole session. Reserve the main chat's work before attributing worker time.
@@ -621,7 +636,7 @@ function workerReceipt({ raw: row, turns }, dir, sources, session) {
       if (message?.usage) mainTokens += tokenCount(message.usage);
     }
   }
-  return { tokens, mainTokens, mainMs, cutoffMs, savedError, claimed: main, traces, work: saved?.agentWork, timed: saved?.timeMatches };
+  return { tokens, mainTokens, mainMs, cutoffMs, timeline: [], savedError, claimed: main, traces, work: saved?.agentWork, timed: saved?.timeMatches };
 }
 
 function sessionStats(records, subagentRecords = [], sessionId = '') {

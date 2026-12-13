@@ -535,7 +535,21 @@ test('resume matches the remaining tokens and time before a late worker in eithe
     fs.writeFileSync(path.join(sub, 'agent-' + late + '.jsonl'), log('late', '02:30', '03:30', 31));
     assert.deepEqual((await restore()).map(w => w.id), [saved]);
   }
-  await runWriter({ file, key, projects, header: CSV_HEADER, row: boardRow(key).replace(',1,5.0,100,', ',2,5.0,231,'), workers: await restore() });
+  const first = path.join(sub, 'agent-z.jsonl'), second = path.join(sub, 'agent-y.jsonl');
+  fs.unlinkSync(path.join(sub, 'agent-a.jsonl'));
+  fs.writeFileSync(second, log('failed', '02:00', '02:02', 0).replace('"test"', '"<synthetic>"'));
+  assert.deepEqual((await restore()).map(w => w.id).sort(), ['y', 'z']);
+  fs.writeFileSync(path.join(sub, 'agent-a.jsonl'), log('late', '02:30', '03:30', 31));
+  fs.writeFileSync(first, log('first', '01:00', '01:30', 11));
+  fs.writeFileSync(second, log('second', '01:30', '02:00', 20));
+  const pair = (await restore()).map(w => [w.id, w.tokens]).sort();
+  fs.unlinkSync(second);
+  fs.unlinkSync(path.join(sub, 'agent-a.jsonl'));
+  fs.writeFileSync(first, [log('work', '01:00', '02:00', 31), log('late', '02:30', '03:30', 11)].join('\n'));
+  const workers = await restore();
+  assert.deepEqual({ pair, continued: workers.map(w => [w.id, w.turns, w.tokens, w.agentMinutes]) },
+    { pair: [['y', 20], ['z', 11]], continued: [['z', 1, 31, 1]] });
+  await runWriter({ file, key, projects, header: CSV_HEADER, row: boardRow(key).replace(',1,5.0,100,', ',2,5.0,231,'), workers });
   await runWriter({ indexThreads: true, dir, projects });
   assert.deepEqual((await restore()).map(w => [w.id, w.tokens]), [['z', 31]]);
 });
