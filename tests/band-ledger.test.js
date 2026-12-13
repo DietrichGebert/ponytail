@@ -515,6 +515,31 @@ test('resume counts each main reply once before estimating older worker usage', 
   assert.equal(JSON.parse(await runWriter(request)).workers[0].tokens, 31);
 });
 
+test('resume matches the remaining tokens and time before a late worker in either file order', async t => {
+  const dir = tempDir(t), projects = path.join(dir, 'projects'), folder = path.join(projects, 'shop');
+  const sub = path.join(folder, 'chat', 'subagents'), file = path.join(dir, 'shop.csv'), key = 'chat-1';
+  fs.mkdirSync(sub, { recursive: true });
+  const log = (id, start, end, tokens) => [
+    { type: 'user', timestamp: '2026-10-01T10:' + start + 'Z' },
+    { type: 'assistant', timestamp: '2026-10-01T10:' + end + 'Z', message: { id, model: 'test', usage: { input_tokens: tokens } } },
+  ].map(r => JSON.stringify(r)).join('\n');
+  fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '4.0,131')].join('\n'));
+  fs.writeFileSync(path.join(folder, 'chat.jsonl'), log('main', '00:00', '03:00', 100));
+  const restore = async () => JSON.parse(await runWriter({ file, key, legacyKey: key, projects, read: true, claimLegacy: true, project: 'shop' })).workers;
+  for (const [saved, late] of [['a', 'z'], ['z', 'a']]) {
+    fs.writeFileSync(path.join(sub, 'agent-' + saved + '.jsonl'), log('work', '01:00', '02:00', 31));
+    fs.writeFileSync(path.join(sub, 'agent-' + late + '.jsonl'), log('late', '02:30', '03:30', 11));
+    assert.deepEqual((await restore()).map(w => [w.id, w.tokens]), [[saved, 31]]);
+    fs.writeFileSync(path.join(sub, 'agent-' + late + '.jsonl'), log('late', '02:50', '03:10', 31));
+    assert.deepEqual((await restore()).map(w => [w.id, w.agentMinutes]), [[saved, 1]]);
+    fs.writeFileSync(path.join(sub, 'agent-' + late + '.jsonl'), log('late', '02:30', '03:30', 31));
+    assert.deepEqual((await restore()).map(w => w.id), [saved]);
+  }
+  await runWriter({ file, key, projects, header: CSV_HEADER, row: boardRow(key).replace(',1,5.0,100,', ',2,5.0,231,'), workers: await restore() });
+  await runWriter({ indexThreads: true, dir, projects });
+  assert.deepEqual((await restore()).map(w => [w.id, w.tokens]), [['z', 31]]);
+});
+
 test('a rounded ledger keeps both completed workers and a delayed save cannot erase the second', async t => {
   const { indexThreads } = require('../hooks/band/threads');
   const dir = tempDir(t), projects = path.join(dir, 'projects'), file = path.join(dir, 'shop.csv');

@@ -489,17 +489,21 @@ function workerStats({ turns, messages }, booked) {
   }
   // Receipt ranges already passed the idle check, sometimes with checkpoints from other copies.
   const { earned } = unpaidAgentTime(timing, booked.claimed, booked.traces, booked.timed ? Infinity : IDLE_MS);
-  let tokens = 0, agentMs = 0, model, start = Infinity;
+  let tokens = 0, agentMs = 0, model, start = Infinity, end = -Infinity;
   const owned = new Set(earned.keys());
   for (const ranges of earned.values()) {
     agentMs += rangeMs(ranges);
-    for (const [from] of ranges) start = Math.min(start, from);
+    for (const [from, to] of ranges) {
+      start = Math.min(start, from);
+      end = Math.max(end, to);
+    }
   }
   for (const [id, message] of messages) {
     if (booked.claimed.has(id) || (booked.tokens && !booked.tokens.has(id))) continue;
     tokens += booked.tokens ? booked.tokens.get(id) : message.usage ? tokenCount(message.usage) : 0;
     owned.add(id);
     start = Math.min(start, message.firstMs);
+    end = Math.max(end, message.lastMs);
     model ??= message.model;
   }
   const active = turns.filter(turn => [...turn.anchors.keys()].some(id => owned.has(id)));
@@ -507,7 +511,7 @@ function workerStats({ turns, messages }, booked) {
   if (!Number.isFinite(start) || (!tokens && !agentMs)) return;
   for (const id of owned) booked.claimed.set(id, (booked.claimed.get(id) || []).concat(earned.get(id) || []));
   for (const turn of active) booked.traces.push(turn.trace);
-  return { started: stamp(start), agentMinutes: agentMs / 60000, turns: active.length, tokens, model };
+  return { started: stamp(start), end, agentMinutes: agentMs / 60000, turns: active.length, tokens, model };
 }
 
 // The receipt covers the whole session. Reserve the main chat's work before attributing worker time.

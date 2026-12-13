@@ -204,10 +204,15 @@ function liveWorkers(info, previous, task, live) {
   info.agents = [...workers.values()];
   const completedOnly = !imported && info.liveKey === key;
   let tokens = task.tokens - (task.mainTokens || 0);
-  let remainingMs = Math.round(task.agentMinutes * 60000) + 3000 - (task.mainMs || 0); // CSV rounds to tenths of a minute.
-  for (const w of info.agents.slice().sort((a, b) => Number(!!b.completed) - Number(!!a.completed))) {
-    const workerMs = Math.round((w.agentMinutes || 0) * 60000);
-    if ((completedOnly && !w.completed) || w.tokens > tokens || workerMs > remainingMs) {
+  let remainingMs = Math.round(task.agentMinutes * 60000) - (task.mainMs || 0);
+  const duration = w => Math.round((w.agentMinutes || 0) * 60000);
+  // Older saves lack worker IDs. Prefer a match to both counters, then the earliest finish.
+  const priority = w => w.completed ? 2 : Number(!imported && w.tokens === tokens && Math.abs(duration(w) - remainingMs) <= 3000);
+  const order = info.agents.slice().sort((a, b) => priority(b) - priority(a) || (imported ? 0 : (a.end ?? Infinity) - (b.end ?? Infinity)));
+  for (const w of order) {
+    delete w.end;
+    const workerMs = duration(w);
+    if ((completedOnly && !w.completed) || w.tokens > tokens || workerMs > remainingMs + 3000) { // CSV rounds to tenths of a minute.
       Object.assign(w, unknownUsage, { completed: false });
       continue;
     }
