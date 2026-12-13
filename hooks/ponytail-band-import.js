@@ -474,7 +474,7 @@ function mergeRows(existing, rows, have = new Set()) {
 
 const TEMP = [os.tmpdir(), '/tmp', '/private/tmp', '/var/folders', '/private/var/folders']
   .map(t => t.replace(/[\\/]+$/, ''));
-const temporary = cwd => typeof cwd === 'string' && TEMP.some(t => cwd === t || cwd.startsWith(t + path.sep));
+const temporary = cwd => typeof cwd === 'string' && TEMP.some(t => cwd === t || cwd.startsWith(t + '/') || cwd.startsWith(t + '\\'));
 // A worktree counts for its main repo: the desktop app's <repo>/.claude/worktrees/<name> even
 // after it is gone, and any git worktree through its common .git dir.
 function projectOf(cwd, cache) {

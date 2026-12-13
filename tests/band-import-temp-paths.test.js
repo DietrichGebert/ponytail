@@ -17,6 +17,11 @@ test('history import keeps projects beside the temporary directory and skips its
     ['persistent', path.join(temporary + '-projects', 'shop')],
     ['child', path.join(temporary, 'scratch')],
     ['root', temporary],
+    // Imported histories may contain POSIX cwd values on a Windows host.
+    ['posix-tmp', '/tmp/ponytail-import-fixture'],
+    ['posix-private-tmp', '/private/tmp/ponytail-import-fixture'],
+    ['posix-var-folders', '/var/folders/ponytail-import-fixture'],
+    ['posix-private-var-folders', '/private/var/folders/ponytail-import-fixture'],
   ]) {
     const project = path.join(claude, 'projects', id);
     fs.mkdirSync(project, { recursive: true });
