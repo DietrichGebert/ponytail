@@ -351,7 +351,7 @@ function appendRange(ranges, id, start, end) {
 
 // Overlap counts for independent agents. Within copies of a turn, subtract the time
 // already seen for its replies, even if a partial copy attributes a whole gap to one ID.
-function unpaidAgentTime(turns, booked = new Map(), savedTraces = []) {
+function unpaidAgentTime(turns, booked = new Map(), savedTraces = [], idleMs = IDLE_MS) {
   const history = new Map(), earned = new Map();
   if (!turns.length) return { earned, history };
   const claimed = new Map();
@@ -409,15 +409,15 @@ function unpaidAgentTime(turns, booked = new Map(), savedTraces = []) {
     for (const [id, start, end] of intervals) {
       // A gap looks idle in a partial transcript until another copy supplies a checkpoint.
       let prev = start;
-      if (end - start > IDLE_MS) {
+      if (end - start > idleMs) {
         while (j < times.length && times[j] < end) {
           const t = times[j++];
           if (t <= prev) continue;
-          if (t - prev <= IDLE_MS) book(id, prev, t);
+          if (t - prev <= idleMs) book(id, prev, t);
           prev = t;
         }
       }
-      if (end - prev <= IDLE_MS) book(id, prev, end);
+      if (end - prev <= idleMs) book(id, prev, end);
     }
   }
   return { earned, history };
@@ -426,8 +426,7 @@ function unpaidAgentTime(turns, booked = new Map(), savedTraces = []) {
 const rangeMs = ranges => ranges.reduce((sum, [from, to]) => sum + to - from, 0);
 
 // A worker's usage is a drill-down into its owner's counters. Its transcript has no separate bill.
-function workerStats(files, agent, booked) {
-  if (booked && !booked.work) return;
+function workerLog(files, agent, booked) {
   const messages = new Map();
   const copies = files.map(file => {
     const records = readRecords(file).filter(r => !r.agentId || r.agentId === agent);
@@ -448,7 +447,13 @@ function workerStats(files, agent, booked) {
     } else if (booked) turn.intervals = turn.intervals.filter(([id]) => booked.tokens.has(id));
     turns.push({ ...turn, start: ms(prompt) });
   }
-  const { earned } = unpaidAgentTime(turns.slice(), booked?.claimed, booked?.traces);
+  return { agent, turns, messages };
+}
+
+function workerStats({ turns, messages }, booked) {
+  if (booked && !booked.work) return;
+  // Receipt ranges already passed the idle check, sometimes with checkpoints from other copies.
+  const { earned } = unpaidAgentTime(turns.slice(), booked?.claimed, booked?.traces, booked?.timed ? Infinity : IDLE_MS);
   let tokens = 0, agentMs = 0, model, firstReply = Infinity;
   const owned = new Set(earned.keys());
   for (const ranges of earned.values()) agentMs += rangeMs(ranges);
@@ -1313,7 +1318,7 @@ function run() {
   return { sessions: loaded.length, added };
 }
 
-module.exports = { projectOf, workerStats, workerReceipt, rowUsage, startsTurn, human, fromSdk, CSV_HEADER, PRICES, replyCost, sessionStats, csvRow, mergeRows, readRecords, liveReceipt, run };
+module.exports = { projectOf, workerLog, workerStats, workerReceipt, rowUsage, startsTurn, human, fromSdk, CSV_HEADER, PRICES, replyCost, sessionStats, csvRow, mergeRows, readRecords, liveReceipt, run };
 
 if (require.main === module) {
   const { sessions, added } = run();

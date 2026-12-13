@@ -288,16 +288,32 @@ async function start($: EngineInterface, options: Options): Promise<Map<string, 
   const usage = await $.session.usage().catch(() => undefined)
   const key = usage ? taskKey(session, usage.startedAt) : ''
   let csv = '', ledgerReadFailed = false
+  let workers: Band['workers'] = []
   try {
     if (!usage) throw new Error('session start time unavailable')
-    csv = await taskToResume($, await ledgerDir($), project, key, options.ledger !== false)
+    const dir = await ledgerDir($)
+    csv = await taskToResume($, dir, project, key, options.ledger !== false)
+    if (csv && options.ledger !== false) {
+      try {
+        const saved = JSON.parse(await $.fs.read(`${dir}/board-threads.json`))[session]
+        if (saved?.liveKey === key && Array.isArray(saved.agents)) {
+          for (const w of saved.agents) {
+            if (w?.completed !== true || typeof w.id !== 'string' || typeof w.started !== 'string') continue
+            const { id, started, turns, tokens, agentMinutes } = w
+            if ([turns, tokens, agentMinutes].every(n => Number.isFinite(n) && n >= 0)) {
+              workers.push({ id, started, turns, tokens, agentMinutes })
+            }
+          }
+        }
+      } catch { /* Older ledgers have no worker index. */ }
+    }
   } catch (error) {
     ledgerReadFailed = options.ledger !== false
     if (ledgerReadFailed) await $.ui.status(`ponytail band: could not restore the task ledger. Reopen the session to retry. ${String(error)}`)
   }
   await update($, band, b => resume({
     ...EMPTY, ...b, level, details, project, session, ledgerReadFailed, cost: usage?.cost?.usd ?? b.cost,
-    workers: b.session === session ? b.workers : [],
+    workers: b.session === session && b.workers?.length ? b.workers : workers,
     interactive: b.session === session && b.interactive,
     restoredRow: b.ledgerKey === key ? b.restoredRow : undefined, ledgerKey: undefined,
   }, csv, key))

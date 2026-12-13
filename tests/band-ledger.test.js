@@ -437,10 +437,26 @@ test('a worker log ahead of its live save cannot replace completed usage on refr
   await runWriter({ dir, file: path.join(dir, 'shop.csv'), header: require('../hooks/ponytail-band-import').CSV_HEADER,
     key: 'chat-1', row, transcript, workers: [worker], projects });
   const reply = { type: 'assistant', timestamp: '2026-10-01T10:01:00Z', message: { id: 'm', model: 'test', usage: { input_tokens: 511 } } };
-  for (const id of ['one', 'two']) fs.writeFileSync(path.join(sub, 'agent-' + id + '.jsonl'), JSON.stringify(reply));
+  fs.writeFileSync(path.join(sub, 'agent-one.jsonl'), JSON.stringify(reply));
+  reply.message.usage.input_tokens = 3;
+  fs.writeFileSync(path.join(sub, 'agent-two.jsonl'), JSON.stringify(reply));
   await runWriter({ indexThreads: true, dir, projects });
   const { chat } = JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8'));
   assert.deepEqual(chat.agents.map(w => [w.id, w.tokens]), [['one', 11], ['two', null]]);
+});
+
+test('a higher-turn short row limits worker usage even when a full ledger key exists', async t => {
+  const dir = tempDir(t), projects = path.join(dir, 'projects'), folder = path.join(projects, 'shop');
+  const id = '12345678-1000-4000-8000-000000000001', sub = path.join(folder, id, 'subagents');
+  fs.mkdirSync(sub, { recursive: true });
+  fs.writeFileSync(path.join(folder, id + '.jsonl'), '');
+  const row = (key, turns, tokens) => key + '-1,2026-10-01 10:00,shop,task,1,' + turns + ',2.0,' + tokens + ',0,,,,,,full,test,';
+  fs.writeFileSync(path.join(dir, 'shop.csv'), [require('../hooks/ponytail-band-import').CSV_HEADER,
+    row(id, 1, 42), row(id.slice(0, 8), 2, 22)].join('\n'));
+  fs.writeFileSync(path.join(sub, 'agent-one.jsonl'), JSON.stringify({ type: 'assistant', timestamp: '2026-10-01T10:01:00Z',
+    message: { id: 'm', model: 'test', usage: { input_tokens: 31 } } }));
+  await runWriter({ indexThreads: true, dir, projects });
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8'))[id].agents[0].tokens, null);
 });
 
 test('origin and desktop IDs identify real chats, side sessions and worker counters independently of folder names', t => {

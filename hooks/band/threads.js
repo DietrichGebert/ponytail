@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const { startsTurn, human, fromSdk, projectOf, workerStats, workerReceipt, rowUsage } = require('../ponytail-band-import');
+const { startsTurn, human, fromSdk, projectOf, workerLog, workerStats, workerReceipt, rowUsage } = require('../ponytail-band-import');
 const { ledgerRows, rowKey, updateLedger, importUsageRef } = require('./ledger');
 
 function entries(dir) {
@@ -148,16 +148,26 @@ function savedRows(dir) {
   if (!fs.statSync(dir, { throwIfNoEntry: false })) return rows;
   const files = fs.readdirSync(dir, { withFileTypes: true })
     .filter(e => e.isFile() && e.name.endsWith('.csv')).map(e => e.name).sort();
-  for (const file of files) {
-    for (const row of ledgerRows(fs.readFileSync(path.join(dir, file), 'utf8'))) {
-      const key = rowKey(row), id = key.slice(0, key.lastIndexOf('-'));
-      const existing = rows.get(id);
-      if (existing) {
-        const a = rowUsage(existing), b = rowUsage(row);
-        if (!b || (a && (a.turns > b.turns || (a.turns === b.turns && a.tokens >= b.tokens)))) continue;
-      }
-      rows.set(id, row);
+  const all = files.flatMap(file => ledgerRows(fs.readFileSync(path.join(dir, file), 'utf8')));
+  const keys = new Set(all.map(rowKey)), aliases = new Map();
+  for (const key of keys) {
+    const id = key.slice(0, key.lastIndexOf('-'));
+    if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(id)) continue;
+    const prefix = id.slice(0, 8);
+    if (!aliases.has(prefix)) aliases.set(prefix, id);
+    else if (aliases.get(prefix) !== id) aliases.set(prefix, null);
+  }
+  for (const row of all) {
+    const key = rowKey(row), id = key.slice(0, key.lastIndexOf('-'));
+    const full = aliases.get(id);
+    const owner = full && keys.has(full + key.slice(8)) ? full : id;
+    if (owner !== id) rows.set(id, row); // Still check for a second transcript with the same prefix.
+    const existing = rows.get(owner);
+    if (existing) {
+      const a = rowUsage(existing), b = rowUsage(row);
+      if (!b || (a && (a.turns > b.turns || (a.turns === b.turns && a.tokens >= b.tokens)))) continue;
     }
+    rows.set(owner, row);
   }
   return rows;
 }
@@ -166,12 +176,17 @@ const unknownUsage = { started: null, turns: null, tokens: null, agentMinutes: n
 
 // A log can contain the next turn. Prefer counters from completed live saves over estimates.
 function liveWorkers(info, previous, row, live) {
+  const key = rowKey(row || '');
+  if (Array.isArray(live?.workers) && live.key === key) info.liveKey = key;
   if (!info.agents && !live?.workers?.length) return;
   const workers = new Map((info.agents || []).map(w => [w.id, w]));
   for (const w of previous?.agents || []) {
-    if (w.completed) workers.set(w.id, { ...workers.get(w.id), ...w });
+    if (w.completed && previous.liveKey === key) {
+      const { started, turns, tokens, agentMinutes } = w;
+      workers.set(w.id, { ...workers.get(w.id), started, turns, tokens, agentMinutes, completed: true });
+    }
   }
-  for (const w of live?.workers || []) {
+  for (const w of live?.key === key ? live.workers || [] : []) {
     const known = workers.get(w.id);
     if (!w.started) {
       if (!known) workers.set(w.id, { id: w.id });
@@ -184,7 +199,7 @@ function liveWorkers(info, previous, row, live) {
   if (!usage) return;
   let tokens = usage.tokens, minutes = usage.minutes + 0.05; // CSV time rounds to tenths.
   for (const w of info.agents.slice().sort((a, b) => Number(!!b.completed) - Number(!!a.completed))) {
-    if (w.tokens > tokens || w.agentMinutes > minutes) {
+    if ((info.liveKey === key && !w.completed) || w.tokens > tokens || w.agentMinutes > minutes) {
       Object.assign(w, unknownUsage, { completed: false });
       continue;
     }
@@ -237,11 +252,16 @@ function indexThreads(dir, projects, live, desktop = desktopRoot(projects)) {
     for (const folder of sources) info = merge(info, activity(folder, id, agents, logs, scanAll ? undefined : turn));
     if (turn?.interactive && !info.kind) info.kind = 'chat';
     const booked = logs.size && workerReceipt(row, dir, sources, id);
-    for (const [agent, files] of [...logs].sort(([a], [b]) => a.localeCompare(b))) {
-      let stats;
-      try { stats = workerStats(files, agent, booked); } catch { /* Partial worker log. */ }
-      if (stats) Object.assign(agents.get(agent), stats);
-      else if (booked) Object.assign(agents.get(agent), unknownUsage);
+    const workers = [];
+    for (const [agent, files] of logs) {
+      try { workers.push(workerLog(files, agent, booked)); }
+      catch { /* A missing worker file still has a label. */ }
+    }
+    // Let the original claim a shared prefix before its longer continuation.
+    workers.sort((a, b) => a.messages.size - b.messages.size || a.turns.length - b.turns.length || a.agent.localeCompare(b.agent));
+    for (const worker of workers) {
+      const stats = workerStats(worker, booked);
+      if (stats || booked) Object.assign(agents.get(worker.agent), stats || unknownUsage);
     }
     if (agents.size) info.agents = [...agents.values()];
     found.set(id, info);

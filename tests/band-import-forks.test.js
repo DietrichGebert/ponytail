@@ -433,15 +433,30 @@ test('a subagent-only fork uses its own model and only a cost covering its last 
   assert.deepEqual([detail.tokens, detail.agentMinutes, detail.turns], [1110, 0, 0]);
 });
 
-test('a worker that copies another worker only shows its own later work', t => {
+for (const [original, copy] of [['a', 'b'], ['z', 'a']]) {
+  test(`a worker that copies another worker only shows its own later work (${original} to ${copy})`, t => {
+    const { write, rows, board } = fixture(t);
+    write('aaaa', [prompt('00:00', 'Main'), priced('00:10', 'main', 11)]);
+    const first = [prompt('01:00', 'Worker'), priced('02:00', 'worker', 11)];
+    write('aaaa/subagents/agent-' + original, first);
+    write('aaaa/subagents/agent-' + copy, [...first, prompt('03:00', 'More'), priced('04:00', 'more', 11)]);
+    run();
+    assert.equal(+rows()[0].tokens_total, 33);
+    assert.deepEqual(board().aaaa.agents.map(w => [w.tokens, w.agentMinutes, w.turns]), [[11, 1, 1], [11, 1, 1]]);
+  });
+}
+
+test('verified worker time keeps the checkpoints that only survive in another fork', t => {
   const { write, rows, board } = fixture(t);
-  write('aaaa', [prompt('00:00', 'Main'), priced('00:10', 'main', 11)]);
-  const first = [prompt('01:00', 'Worker'), priced('02:00', 'worker', 11)];
-  write('aaaa/subagents/agent-a', first);
-  write('aaaa/subagents/agent-b', [...first, prompt('03:00', 'More'), priced('04:00', 'more', 11)]);
+  const worker = [prompt('01:00', 'Work'), priced('02:00', 'shared', 31)];
+  write('aaaa', parent);
+  write('aaaa/subagents/agent-original', worker);
+  write('bbbb', child);
+  write('bbbb/subagents/agent-copy', [...worker, ...['21:00', '41:00'].map(time =>
+    ({ type: 'user', timestamp: at(time), message: { content: [{ type: 'tool_result' }] } }))]);
   run();
-  assert.equal(+rows()[0].tokens_total, 33);
-  assert.deepEqual(board().aaaa.agents.map(w => [w.tokens, w.agentMinutes, w.turns]), [[11, 1, 1], [11, 1, 1]]);
+  assert.equal(rows()[0].agent_minutes, '40.2');
+  assert.equal(board().aaaa.agents[0].agentMinutes, 40);
 });
 
 for (const [parentId, forkId] of [['aaaa', 'zzzz'], ['zzzz', 'aaaa']]) {

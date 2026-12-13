@@ -454,7 +454,7 @@ test('a resumed Windows session sends its old totals and both keys to the locked
   on('session.id', () => ({ value: session }))
   on('session.turns', () => ({ value: 2 }))
   on('session.usage', () => ({ value: { startedAt: 0, cost: { usd: 0.5 } } }) as never)
-  let ledger: { file: string; key: string; legacyKey: string; restoredKey: string; row: string; transcript: string } | undefined
+  let ledger: { file: string; key: string; legacyKey: string; restoredKey: string; row: string; transcript: string; workers: Band['workers'] } | undefined
   const old = CSV_HEADER + '\nabcd1234-0,1970-01-01 00:00,shop,Previous\rtask,0.40,1,1.5,120,20,50,2,2,1,7 passed,full,model\n'
   on('process.run', ($, e) => {
     if (e.argv[0] === 'mkdir') return { deny: 'mkdir: not found' }
@@ -473,7 +473,10 @@ test('a resumed Windows session sends its old totals and both keys to the locked
   })
   on('fs.exists', ($, e) => ({ value: e.path.replace(/\\/g, '/').endsWith('/shop.csv') || e.path.endsWith(session + '.jsonl') }))
   on('session.root', () => ({ value: 'C:/repo/shop' }))
-  on('fs.read', () => ({ deny: 'file too large' }) as never)
+  const saved = { id: 'worker-a', started: '1970-01-01 00:00', completed: true, tokens: 31, turns: 1, agentMinutes: 0.5 }
+  on('fs.read', ($, e) => e.path.endsWith('board-threads.json')
+    ? { value: JSON.stringify({ [session]: { liveKey: session + '-0', agents: [saved] } }) }
+    : { deny: 'file too large' } as never)
   on('fs.list', () => ({ value: [] }))
   const written: string[] = []
   on('fs.write', ($, e) => {
@@ -506,6 +509,7 @@ test('a resumed Windows session sends its old totals and both keys to the locked
   await $.turn.complete({ answer: '', agentId: 'worker-a', durationMs: 60000,
     usage: { input_tokens: 10, output_tokens: 2, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } as never)
   expect(ledger?.transcript.endsWith(session + '.jsonl')).toBe(true)
+  expect(ledger?.workers).toEqual([{ id: saved.id, started: saved.started, turns: 2, tokens: 43, agentMinutes: 1.5 }])
   expect(parseCsv(ledger!.row)[0].slice(4, 16)).toEqual(['0.40', '1', '2.5', '132', '22', '50', '2', '2', '1', '1 failed', 'full', 'model'])
   await $.turn.complete({ answer: '', durationMs: 6000, usage: { input_tokens: 10, output_tokens: 2, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 } } as never)
   expect(JSON.stringify(status)).not.toContain('could not write the task ledger')
