@@ -472,8 +472,9 @@ function mergeRows(existing, rows, have = new Set()) {
   return { text: [CSV_HEADER, ...kept, ...added].join('\n') + '\n', added: added.length };
 }
 
-const TEMP = [os.tmpdir(), '/tmp/', '/private/tmp/', '/var/folders/', '/private/var/folders/'];
-const temporary = cwd => typeof cwd === 'string' && (TEMP.some(t => cwd.startsWith(t)) || cwd === '/tmp');
+const TEMP = [os.tmpdir(), '/tmp', '/private/tmp', '/var/folders', '/private/var/folders']
+  .map(t => t.replace(/[\\/]+$/, ''));
+const temporary = cwd => typeof cwd === 'string' && TEMP.some(t => cwd === t || cwd.startsWith(t + path.sep));
 // A worktree counts for its main repo: the desktop app's <repo>/.claude/worktrees/<name> even
 // after it is gone, and any git worktree through its common .git dir.
 function projectOf(cwd, cache) {
