@@ -377,9 +377,15 @@ test('a saved worker error retains its time without a prompt or a billed reply',
   const failure = { type: 'assistant', uuid: 'local-error', timestamp: at('01:10'), message: { model: '<synthetic>' } };
   const replies = [priced('00:10', 'agent', 11), failure];
   write('aaaa', parent);
-  write('aaaa/subagents/agent-worker', [prompt('00:00', 'Work'), ...replies]);
+  const first = [prompt('00:00', 'Work'), replies[0]];
+  write('aaaa/subagents/agent-worker', [...first, prompt('00:10', 'Continue'), failure]);
   write('aaaa/subagents/agent-other', [prompt('00:10', 'Check'), { ...failure, uuid: 'second' }]);
   run();
+  write('aaaa/subagents/agent-worker', first);
+  const other = write('aaaa/subagents/agent-worker', [failure], 'tree');
+  const split = (await board()).aaaa.agents.find(w => w.id === 'worker');
+  assert.deepEqual([split.tokens, split.agentMinutes * 60, split.turns], [11, 70, 1]);
+  fs.unlinkSync(other);
   write('aaaa/subagents/agent-worker', replies);
   write('aaaa/subagents/agent-other', [{ ...failure, uuid: 'second' }]);
   const workers = (await board()).aaaa.agents;

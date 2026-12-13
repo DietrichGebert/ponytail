@@ -450,8 +450,8 @@ function workerLog(files, agent, booked) {
   if (booked.timed) {
     let firstModel;
     for (const r of records) {
-      if (startsTurn(r)) break;
-      if (reply(r)) firstModel ??= r.message.id;
+      if (startsTurn(r)) firstModel = undefined;
+      else if (reply(r)) firstModel ??= r.message.id;
       else if (r.type === 'assistant') {
         const id = booked.savedError(r, firstModel, records, path.basename(files[0]));
         if (id) messages.set(id, { lastMs: ms(r) });
