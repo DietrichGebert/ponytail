@@ -505,7 +505,8 @@ const APP = `(function () {
     var body = byId('rows'), q = state.q.trim().toLowerCase(), keys = days(span())
     body.textContent = ''; body.closest('.table-wrap').scrollTop = 0
     var item = state.node, rows = inDays(scope(), keys), list
-    if (isOverview() || item.kind === 'all' || item.kind === 'benchmarks') {
+    var grouped = isOverview() || item.kind === 'all' || item.kind === 'benchmarks'
+    if (grouped) {
       var groups = new Set(rows.map(function (t) { return t.group || (t.root || t).node }))
       list = Array.from(groups, function (n) { return summary(n, keys) })
     } else list = rows
@@ -519,7 +520,10 @@ const APP = `(function () {
       return [t.name, t.project, t.workspace, t.model, modelName(t.model || '')].join(' ').toLowerCase().includes(q)
     }
     if (q) list = list.filter(function (t) {
-      return rowMatches(t) || (t.node && matches(t.node))
+      if (rowMatches(t)) return true
+      if (!t.node) return false
+      if (grouped) return matches(t.node)
+      return t.node.label.toLowerCase().includes(q) || t.node.children.some(function (n) { return n.kind === 'agent' && matches(n) })
     })
     list.sort(function (a, b) { return b.started.localeCompare(a.started) })
     byId('count').textContent = String(list.length)

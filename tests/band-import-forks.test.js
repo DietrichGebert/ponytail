@@ -372,6 +372,20 @@ test('a completed zero-duration worker can later have a verified tool tail', t =
   assert.deepEqual(rows().map(r => r.agent_minutes), ['0.2', '1.2']);
 });
 
+test('a saved worker error retains its time without a prompt or a billed reply', async t => {
+  const { write, board } = fixture(t);
+  const failure = { type: 'assistant', uuid: 'local-error', timestamp: at('01:10'), message: { model: '<synthetic>' } };
+  const replies = [priced('00:10', 'agent', 11), failure];
+  write('aaaa', parent);
+  write('aaaa/subagents/agent-worker', [prompt('00:00', 'Work'), ...replies]);
+  write('aaaa/subagents/agent-other', [prompt('00:10', 'Check'), { ...failure, uuid: 'second' }]);
+  run();
+  write('aaaa/subagents/agent-worker', replies);
+  write('aaaa/subagents/agent-other', [{ ...failure, uuid: 'second' }]);
+  const workers = (await board()).aaaa.agents;
+  assert.deepEqual(workers.map(w => [w.id, w.tokens, w.agentMinutes * 60, w.turns]), [['other', 0, 60, 0], ['worker', 11, 70, 0]]);
+});
+
 test('a worker turn ending in an error keeps its time and contributes no billed reply', async t => {
   const { write, rows, board } = fixture(t);
   const scope = { uuid: 'worker-error-prompt', ...prompt('01:00', 'Try again') };

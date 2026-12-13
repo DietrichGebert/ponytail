@@ -447,6 +447,17 @@ function workerLog(files, agent, booked) {
     return records;
   });
   const records = mergeAgentCopies(copies);
+  if (booked.timed) {
+    let firstModel;
+    for (const r of records) {
+      if (startsTurn(r)) break;
+      if (reply(r)) firstModel ??= r.message.id;
+      else if (r.type === 'assistant') {
+        const id = booked.savedError(r, firstModel, records, path.basename(files[0]));
+        if (id) messages.set(id, { lastMs: ms(r) });
+      }
+    }
+  }
   const turns = [];
   for (const { prompt, work } of transcriptTurns(records, startsTurn)) {
     const turn = clockTurn(prompt, work, path.basename(files[0]), undefined, booked.claimed);
@@ -520,6 +531,24 @@ function workerReceipt({ raw: row, turns }, dir, sources, session) {
       remember(scope, Date.parse(time), id);
     } catch { /* An opaque reply ID can share this prefix. */ }
   }
+  function savedError(r, firstModel, records, source) {
+    if (!r.timestamp || !events.size) return;
+    const own = eventId(r), time = ms(r);
+    const key = JSON.stringify([own || r.agentId || firstModel || source, time]);
+    if (own || events.has(key)) return events.get(key);
+    // A missing prompt may have supplied the error's scope. Its saved turn still links the replies.
+    const replies = new Set(records.filter(reply).map(r => r.message.id));
+    let match;
+    for (const { anchors } of saved.agentTraces) {
+      if (!anchors.some(([id]) => replies.has(id))) continue;
+      for (const [id, at] of anchors) {
+        if (time !== at || !id.startsWith('["agent-event",') || !saved.agentWork.has(id)) continue;
+        if (match && match !== id) return;
+        match = id;
+      }
+    }
+    return match;
+  }
   for (const folder of sources) {
     const file = path.join(folder, session + '.jsonl');
     if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue;
@@ -527,16 +556,6 @@ function workerReceipt({ raw: row, turns }, dir, sources, session) {
     if (!imported) legacyCopies.push(records);
     // A recorded automated run owns its main intervals just like an interactive chat.
     const info = sessionInfo(records, startsTurn);
-    // A missing prompt may have supplied the error's scope. Its saved turn still links the replies.
-    if (events.size) {
-      const replies = new Set(records.filter(reply).map(r => r.message.id));
-      for (const { anchors } of saved.agentTraces) {
-        if (!anchors.some(([id]) => replies.has(id))) continue;
-        for (const [id, time] of anchors) {
-          if (id.startsWith('["agent-event",') && saved.agentWork.has(id)) remember(null, time, id);
-        }
-      }
-    }
     // A partial main log still owns verified work through its last surviving reply or tool result.
     let partial, firstModel, hasPrompt = false;
     for (const r of records) {
@@ -547,12 +566,7 @@ function workerReceipt({ raw: row, turns }, dir, sources, session) {
           firstModel ??= id;
         } else if (!imported && !hasPrompt) {
           id = partialError(r, firstModel);
-        } else if (r.timestamp && events.size) {
-          const own = eventId(r);
-          const key = JSON.stringify([own || r.agentId || firstModel || 'main', ms(r)]);
-          id = events.get(key);
-          if (!own && !events.has(key)) id = events.get(JSON.stringify([null, ms(r)]));
-        }
+        } else id = savedError(r, firstModel, records, 'main');
         partial = undefined;
         if (!id) continue;
         if (!main.has(id)) main.set(id, []);
@@ -602,7 +616,7 @@ function workerReceipt({ raw: row, turns }, dir, sources, session) {
       if (message?.usage) mainTokens += tokenCount(message.usage);
     }
   }
-  return { tokens, mainTokens, mainMs, cutoffMs, claimed: main, traces, work: saved?.agentWork, timed: saved?.timeMatches };
+  return { tokens, mainTokens, mainMs, cutoffMs, savedError, claimed: main, traces, work: saved?.agentWork, timed: saved?.timeMatches };
 }
 
 function sessionStats(records, subagentRecords = [], sessionId = '') {
