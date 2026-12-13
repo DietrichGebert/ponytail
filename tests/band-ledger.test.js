@@ -458,6 +458,29 @@ test('a worker log ahead of its live save cannot replace completed usage on refr
   assert.ok(next.agents.every(w => !w.completed && w.tokens === null));
 });
 
+test('a rounded ledger keeps both completed workers and a delayed save cannot erase the second', async t => {
+  const { indexThreads } = require('../hooks/band/threads');
+  const dir = tempDir(t), projects = path.join(dir, 'projects'), file = path.join(dir, 'shop.csv');
+  const key = 'chat-1', row = boardRow(key).replace('5.0,100', '0.3,41');
+  const first = { id: 'a', started: '2026-10-01 10:00', turns: 1, tokens: 11, agentMinutes: 0.1 };
+  const second = { ...first, id: 'b', tokens: 20, agentMinutes: 0.25 };
+  fs.writeFileSync(file, [CSV_HEADER, row].join('\n'));
+  await indexThreads(dir, projects, { key, row, workers: [first, second] });
+  const restore = async () => (await indexThreads(dir, projects, { key, restore: true })).agents.map(w => w.tokens);
+  assert.deepEqual(await restore(), [11, 20]);
+
+  // The other writer published its newer row and index between the scan and the lock.
+  const older = row.replace('0.3,41', '0.1,21'), read = fs.readFileSync;
+  let stale = true;
+  t.mock.method(fs, 'readFileSync', (source, ...args) => {
+    if (source !== file || !stale) return read(source, ...args);
+    stale = false;
+    return [CSV_HEADER, older].join('\n');
+  });
+  await indexThreads(dir, projects, { key, row: older, workers: [first] });
+  assert.deepEqual(await restore(), [11, 20]);
+});
+
 test('a higher-turn short row limits worker usage even when a full ledger key exists', async t => {
   const dir = tempDir(t), projects = path.join(dir, 'projects'), folder = path.join(projects, 'shop');
   const id = '12345678-1000-4000-8000-000000000001', sub = path.join(folder, id, 'subagents');
@@ -607,13 +630,20 @@ test('worktree copies keep the first origin, repository and each distinct worker
     fs.writeFileSync(path.join(root, 'unknown.jsonl'), JSON.stringify(prompt(30 - n, n === 10 ? 'sdk' : undefined)));
     fs.writeFileSync(path.join(sub, 'agent-a.jsonl'), [...pair(2), ...pair(n)].map(r => JSON.stringify(r)).join('\n'));
   }
+  // A worktree may have only the main log or only a worker with copied main replies.
+  const main = path.join(projects, 'main'), sub = path.join(projects, 'worker', 'chat', 'subagents');
+  fs.mkdirSync(main);
+  fs.mkdirSync(sub, { recursive: true });
+  fs.writeFileSync(path.join(main, 'chat.jsonl'), pair(4).map(r => JSON.stringify(r)).join('\n'));
+  fs.writeFileSync(path.join(sub, 'agent-b.jsonl'), [...pair(4), ...pair(7)].map(r => JSON.stringify(r)).join('\n'));
   const transcript = path.join(projects, '20', 'chat.jsonl');
   const resumed = { key: 'chat-1', row, transcript, workers: [{ id: 'a', turns: 1, tokens: 20 }] };
-  for (const live of [undefined, resumed, { ...resumed, agentId: 'a' }, resumed]) {
+  for (const live of [undefined, { key: 'chat-1', restore: true }, resumed, { ...resumed, agentId: 'a' }, resumed]) {
     await indexThreads(dir, projects, live, desktop);
     const { chat, job, unknown } = JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8'));
     assert.equal(unknown.kind, undefined);
     assert.deepEqual([chat.kind, chat.project, job.kind], ['chat', 'shop', 'automated']);
     assert.deepEqual([chat.agents[0].tokens, chat.agents[0].turns], [32, 3]);
+    assert.deepEqual([chat.agents[1].tokens, chat.agents[1].turns], [7, 1]);
   }
 });

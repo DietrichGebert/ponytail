@@ -196,14 +196,15 @@ function liveWorkers(info, previous, task, live) {
   }
   info.agents = [...workers.values()];
   const completedOnly = !imported && info.liveKey === key;
-  let tokens = task.tokens, minutes = task.agentMinutes + 0.05; // CSV time rounds to tenths.
+  let tokens = task.tokens, remainingMs = Math.round(task.agentMinutes * 60000) + 3000; // CSV rounds to tenths of a minute.
   for (const w of info.agents.slice().sort((a, b) => Number(!!b.completed) - Number(!!a.completed))) {
-    if ((completedOnly && !w.completed) || w.tokens > tokens || w.agentMinutes > minutes) {
+    const workerMs = Math.round((w.agentMinutes || 0) * 60000);
+    if ((completedOnly && !w.completed) || w.tokens > tokens || workerMs > remainingMs) {
       Object.assign(w, unknownUsage, { completed: false });
       continue;
     }
     tokens -= w.tokens || 0;
-    minutes -= w.agentMinutes || 0;
+    remainingMs -= workerMs;
   }
 }
 
@@ -222,16 +223,23 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
   const full = !live || !cached;
   const current = live?.key.replace(/-\d+$/, '');
   if (live?.restore && cached?.[current]?.liveKey === live.key && cached[current].savedKey === live.key) return cached[current];
-  if (full) {
+  if (full || ((live.agentId || live.restore) && /^[\w-]+$/.test(current))) {
+    const workers = [];
     for (const project of entries(projects)) {
       if (!project.isDirectory()) continue;
       const folder = path.join(projects, project.name);
+      if (!full) {
+        if (fs.lstatSync(path.join(folder, current + '.jsonl'), { throwIfNoEntry: false })?.isFile()) visit(folder, current);
+        if (fs.lstatSync(path.join(folder, current), { throwIfNoEntry: false })?.isDirectory()) workers.push([folder, current]);
+        continue;
+      }
       for (const log of entries(folder)) {
-        if (!log.isFile() || !log.name.endsWith('.jsonl')) continue;
-        const id = log.name.slice(0, -6);
-        visit(folder, id);
+        if (log.isFile() && log.name.endsWith('.jsonl')) visit(folder, log.name.slice(0, -6));
+        else if (log.isDirectory()) workers.push([folder, log.name]);
       }
     }
+    // A worker can live in another worktree. Without a main log we cannot exclude copied replies.
+    for (const [folder, id] of workers) folders.get(id)?.add(folder);
   }
   const chats = full || !live?.agentId ? desktopChats(desktop) : new Map();
   const known = new Set([...Object.keys(cached || {}), ...folders.keys(), ...chats.keys()]);
@@ -244,12 +252,6 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
   if (live) {
     if (live.transcript && path.basename(live.transcript) === current + '.jsonl') visit(path.dirname(live.transcript), current);
     if (!folders.has(current)) folders.set(current, new Set());
-    if (!full && (live.agentId || live.restore) && /^[\w-]+$/.test(current)) {
-      for (const project of entries(projects)) {
-        const folder = path.join(projects, project.name);
-        if (project.isDirectory() && fs.lstatSync(path.join(folder, current), { throwIfNoEntry: false })?.isDirectory()) visit(folder, current);
-      }
-    }
   }
   for (const [id, sources] of folders) {
     const task = wanted.get(id) || wanted.get(id.slice(0, 8));
@@ -301,15 +303,13 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
   updateLedger(file, text => {
     const index = Object.create(null);
     try { if (text) Object.assign(index, JSON.parse(text)); } catch { /* Rebuild a damaged cache. */ }
-    if (full) {
-      // A save may have landed during the transcript scan. Recheck under the writer lock.
-      const currentRows = savedRows(dir, new Set([...known, ...Object.keys(index)]), reader);
-      for (const id of new Set([...Object.keys(index), ...found.keys()])) {
-        const row = currentRows.get(id) || currentRows.get(id.slice(0, 8));
-        if (!row) delete index[id];
-        if (!row || row.raw !== (wanted.get(id) || wanted.get(id.slice(0, 8)))?.raw) found.delete(id);
-        else if (!found.has(id)) found.set(id, {});
-      }
+    // A save may have landed during the transcript scan. Recheck under the writer lock.
+    const currentRows = savedRows(dir, new Set([...known, ...Object.keys(index)]), reader);
+    for (const id of full ? new Set([...Object.keys(index), ...found.keys()]) : found.keys()) {
+      const row = currentRows.get(id) || currentRows.get(id.slice(0, 8));
+      if (!row) delete index[id];
+      if (!row || row.raw !== (wanted.get(id) || wanted.get(id.slice(0, 8)))?.raw) found.delete(id);
+      else if (!found.has(id)) found.set(id, {});
     }
     for (const [id, info] of found) {
       const task = wanted.get(id) || wanted.get(id.slice(0, 8));
