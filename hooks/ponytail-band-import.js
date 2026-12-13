@@ -95,7 +95,7 @@ function slim(r) {
   const text = typeof c === 'string' ? c.slice(0, 500)
     : Array.isArray(c) ? c.filter(b => b && b.type === 'text').slice(0, 1).map(b => ({ type: 'text', text: String(b.text).slice(0, 500) })) : undefined;
   return {
-    type: r.type, uuid: timingIdentity ? r.uuid : undefined, agentId: timingIdentity ? r.agentId : undefined,
+    type: r.type, uuid: timingIdentity ? r.uuid : undefined, agentId: r.agentId,
     timestamp: r.timestamp, turnOrigin: r.turnOrigin, origin: r.origin && { kind: r.origin.kind },
     isMeta: r.isMeta, isSidechain: r.isSidechain, entrypoint: r.entrypoint, toolResult: toolResult(r),
     sessionId: r.sessionId, customTitle: r.customTitle, totalCostUSD: r.totalCostUSD,
@@ -257,7 +257,7 @@ function sessionInfo(records, accepts = promptRule(records), dropped) {
   let agentMs = 0;
   let firstOwnedPrompt;
   const agentWork = new Map(), agentTraces = new Set();
-  for (const { prompt, work } of transcriptTurns(records, accepts === human ? startsTurn : legacyTurn)) {
+  for (const { prompt, work } of transcriptTurns(records, accepts === human || accepts === startsTurn ? startsTurn : legacyTurn)) {
     if (!work.some(r => r.type === 'assistant' && !dropped?.has(r.message?.id) && (!copiedMain || reply(r)))) continue;
     turns++;
     if (copiedMain && !firstOwnedPrompt && accepts(prompt)) {
@@ -424,6 +424,17 @@ function unpaidAgentTime(turns, booked = new Map(), savedTraces = []) {
 }
 
 const rangeMs = ranges => ranges.reduce((sum, [from, to]) => sum + to - from, 0);
+
+// A worker's usage is a drill-down into its owner's counters. Its transcript has no separate bill.
+function workerStats(records) {
+  const info = sessionInfo(records, startsTurn);
+  if (!info || !Number.isFinite(info.startedMs)) return;
+  const messages = new Map();
+  collectUsage(messages, records);
+  let tokens = 0;
+  for (const { usage } of messages.values()) if (usage) tokens += tokenCount(usage);
+  return { started: stamp(info.startedMs), agentMinutes: info.agentMs / 60000, turns: info.turns, tokens, model: info.model };
+}
 
 function sessionStats(records, subagentRecords = [], sessionId = '') {
   const info = sessionInfo(records);
@@ -1249,9 +1260,13 @@ function run() {
   return { sessions: loaded.length, added };
 }
 
+module.exports = { workerStats, startsTurn, human, fromSdk, CSV_HEADER, PRICES, replyCost, sessionStats, csvRow, mergeRows, readRecords, liveReceipt, run };
+
 if (require.main === module) {
   const { sessions, added } = run();
+  if (added) {
+    try { require('./band/threads').indexThreads(ledgerDir(), path.join(getClaudeDir(), 'projects')); }
+    catch (e) { process.stderr.write('Board metadata unavailable: ' + e.message + '\n'); }
+  }
   process.stdout.write(`ponytail band import: ${sessions} past sessions found, ${added} new rows in the board.\n`);
 }
-
-module.exports = { CSV_HEADER, PRICES, replyCost, sessionStats, csvRow, mergeRows, readRecords, liveReceipt, run };

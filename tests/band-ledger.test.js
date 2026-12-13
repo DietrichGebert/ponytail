@@ -416,10 +416,50 @@ test('the board indexes only recorded chats, their workers and benchmark series 
     { id: 'one' }, { id: 'two', description: 'Check the chart', parentAgentId: 'one' },
   ]);
   if (process.platform !== 'win32') assert.equal(fs.statSync(index).mode & 0o077, 0);
-  const live = { file, header: HEADER, projects, key: chat + '-1', row: chat + '-1,updated', agentIds: ['one', 'three'] };
+  const live = { file, header: HEADER, projects, key: chat + '-1', row: chat + '-1,updated', workers: [{ id: 'one' }, { id: 'three' }] };
   await runWriter({ ...live, transcript });
   await runWriter(live);
   assert.deepEqual(read()[chat].agents.map(a => a.id).sort(), ['one', 'three', 'two']);
   assert.equal(read()[chat].agents.find(a => a.id === 'two').parentAgentId, 'one');
   assert.equal(read()[run].parent, chat);
+});
+
+test('origin and desktop IDs identify real chats, side sessions and worker counters independently of folder names', t => {
+  const { indexThreads } = require('../hooks/band/threads');
+  const dir = tempDir(t), projects = path.join(dir, 'projects'), desktop = path.join(dir, 'desktop');
+  const logs = path.join(projects, 'same-folder'), app = path.join(desktop, 'account', 'workspace');
+  fs.mkdirSync(logs, { recursive: true });
+  fs.mkdirSync(app, { recursive: true });
+  const ids = ['main', 'side', 'job', 'unknown', 'linked', 'archived'];
+  fs.writeFileSync(path.join(dir, 'shop.csv'), [HEADER, ...ids.map(id => id + '-1,same-title')].join('\n'));
+  const save = (file, ...records) => fs.writeFileSync(file, records.map(r => JSON.stringify(r)).join('\n'));
+  for (const [id, turnOrigin] of [['main', 'human'], ['side', 'host_synthetic'], ['job', 'sdk'], ['unknown'], ['linked', 'sdk']]) {
+    save(path.join(logs, id + '.jsonl'), { type: 'user', isMeta: true, turnOrigin: 'human' },
+      { type: 'user', turnOrigin, entrypoint: 'claude-desktop', sessionId: id,
+        parentSessionId: id === 'linked' ? 'main' : undefined, message: { content: 'same prompt' } });
+  }
+  for (const id of ['main', 'side', 'archived']) {
+    const sessionId = 'desk-' + id;
+    save(path.join(app, sessionId + '.json'), { recordKind: 'ccd', sessionId, cliSessionId: id, title: 'Same title',
+      cwd: path.join(dir, 'real-project'), spawnedFrom: id === 'side' ? { sessionId: 'desk-main' } : undefined });
+  }
+  const sub = path.join(logs, 'main', 'subagents');
+  fs.mkdirSync(sub, { recursive: true });
+  const worker = { isSidechain: true, agentId: 'a', sessionId: 'main' };
+  const reply = { ...worker, type: 'assistant', timestamp: '2026-12-10T00:01:00Z',
+    message: { id: 'm', model: 'test', usage: { input_tokens: 4, output_tokens: 6 } } };
+  save(path.join(sub, 'agent-a.jsonl'), { ...worker, type: 'user', timestamp: '2026-12-10T00:00:00Z' }, reply, reply);
+  indexThreads(dir, projects, undefined, desktop);
+  const data = JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8'));
+  assert.equal(data.main.kind, 'chat');
+  assert.equal(data.archived.kind, 'chat');
+  assert.equal(data.main.project, 'real-project');
+  assert.equal(data.side.kind, 'child');
+  assert.equal(data.side.parent, 'main');
+  assert.equal(data.linked.parent, 'main');
+  assert.equal(data.job.kind, 'automated');
+  assert.equal(data.unknown.kind, undefined);
+  const [a] = data.main.agents;
+  assert.deepEqual([a.id, a.tokens, a.agentMinutes, a.turns], ['a', 10, 1, 1]);
+  assert.ok(!JSON.stringify(data).includes('same prompt'));
 });

@@ -137,6 +137,19 @@ describe('board', () => {
     }
   })
 
+  test('keeps chat identity separate from titles and puts the large chart above the activity list', () => {
+    const rows = tasksFrom(CSV)
+    const page = boardHtml(rows, 0, JSON.stringify({
+      a: { kind: 'chat', title: 'Same title', project: 'shop' },
+      b: { kind: 'child', title: 'Same title', parent: 'a' },
+    }))
+    expect(dataOf(page).tasks.map((t: { id: string, name: string, kind: string, parent?: string }) =>
+      [t.id, t.name, t.kind, t.parent])).toEqual([['a', 'Same title', 'chat', undefined], ['b', 'Same title', 'child', 'a']])
+    expect(page.indexOf('id="kpis"') < page.indexOf('id="stream"')).toBe(true)
+    expect(page.indexOf('id="stream"') < page.indexOf('class="grid2"')).toBe(true)
+    expect(page.indexOf('class="grid2"') < page.indexOf('id="rows"')).toBe(true)
+  })
+
   test('the board carries every task as data no name can break out of', () => {
     const html = boardHtml(tasksFrom(CSV), Date.UTC(2026, 9, 15, 12, 0))
     const data = dataOf(html)
@@ -503,7 +516,7 @@ async function ledgerTurn(engine: Engine, on: On, opts: { usd: number; tokens?: 
   mock.store(on)
   const basename = (file: string) => file.split(/[\\/]/).pop() ?? ''
   const written: string[] = []
-  const snapshots: { row: string; agentId?: string; agentIds?: string[] }[] = []
+  const snapshots: { row: string; agentId?: string; workers?: Band['workers'] }[] = []
   on('env.get', ($, e) => ({ value: e.name === 'XDG_CONFIG_HOME' ? '/cfg' : undefined }))
   on('session.repo', () => ({ value: { root: '/repo/shop' } }) as never)
   on('session.id', () => ({ value: 's1' }))
@@ -584,9 +597,11 @@ test('overlapping completions save each worker with its own counters', async ($,
   } as never)))
   let tenths = 1, tokens = 22
   expect(ledger.snapshots.length).toBe(3)
-  expect(ledger.snapshots[2].agentIds?.slice().sort()).toEqual(['first', 'second'])
+  expect(ledger.snapshots[2].workers?.map(w => w.id).sort()).toEqual(['first', 'second'])
   for (const saved of ledger.snapshots.slice(1)) {
     const worker = workers.find(w => w.agentId === saved.agentId)!
+    const breakdown = saved.workers?.find(w => w.id === saved.agentId)
+    expect([breakdown?.tokens, breakdown?.agentMinutes, breakdown?.turns]).toEqual([worker.tokens, worker.durationMs / 60000, 1])
     tenths += worker.durationMs / 6000
     tokens += worker.tokens
     const [task] = tasksFrom(CSV_HEADER + '\n' + saved.row)

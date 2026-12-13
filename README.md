@@ -141,9 +141,9 @@ In Claude Code, ponytail now shows a band above the prompt: what the current tas
   <img src="assets/band/board.png" width="880" alt="The ponytail board, a local page: 61 sessions, 20h 13m agent time, $285.30 and 492.5M tokens in the last 30 days; agent time per project over time; the latest sessions with their tests; active days and streak.">
 </p>
 
-**Board** opens a local page with one row per chat. Expand a thread to see its subagents. Their usage is already included in the thread. When a project move left several snapshots of one chat, the board counts the one with the most turns, then the most tokens. You can still inspect the others.
+**Board** opens a local dashboard. Expand a project in the sidebar, then expand a chat to see its side chats, subagents and linked benchmark series. Select a name to show its numbers and chart. The thread total includes subagent usage once. Subagents have no separate bill. When a project move left several snapshots, the board counts the one with the most turns, then the most tokens.
 
-**Benchmarks** groups recorded Ponytail runs by series. When the runner receives a Claude session ID, the series also appears under that chat. **All activity** includes benchmark usage in the totals. The board reads local transcript filenames and subagent metadata, and keeps its index alongside the CSVs in `~/.config/ponytail/band/`. `/ponytail band import` adds past Claude Code sessions.
+Ponytail uses the first turn's origin and Claude Desktop's session links to identify chats. Recorded benchmark series and standalone automated runs have their own sections. Sessions without enough information stay under **Unassigned**. **All activity** includes every recorded session. The board keeps a local index alongside the CSVs in `~/.config/ponytail/band/`. `/ponytail band import` adds past Claude Code sessions.
 
 The local board uses full session IDs for new entries. When local recording is on, resuming an older entry matches its eight-character prefix and start time and claims it under the full ID before restoring its totals. During history import, an old prefix can still hide another session with the same prefix. Older plugin versions can display full-ID entries but need the old key to resume them.
 

@@ -31,6 +31,7 @@ import {
   percent,
   resume,
   snapshot,
+  stamp,
   testCounts,
   sessionTitle,
   taskKey,
@@ -63,7 +64,8 @@ const EMPTY: Band = {
 }
 // The counters of one task: what a new session or /clear starts over.
 const TASK = {
-  agentIds: [],
+  workers: [],
+  interactive: false,
   ledgerReadFailed: false,
   restoredRow: undefined,
   ledgerKey: undefined,
@@ -189,7 +191,7 @@ async function record($: EngineInterface, b: Band, options: Options, send: (post
     const stdin = JSON.stringify({
       file, header: CSV_HEADER, key: row.key, legacyKey: legacyTaskKey(row.key), restoredKey: current.ledgerKey ?? null,
       row: csvRow(row, agentId ? b.restoredRow : undefined), transcript, turnDurationMs, agentId,
-      agentIds: b.agentIds, projects: `${await claudeDir($)}/projects`,
+      workers: b.workers, interactive: b.interactive, projects: `${await claudeDir($)}/projects`,
     })
     const written = await $.process.run(['node', ledgerWriter], { stdin })
     if (written.exitCode !== 0) throw new Error(written.stderr || 'ledger writer failed')
@@ -294,7 +296,8 @@ async function start($: EngineInterface, options: Options): Promise<Map<string, 
   }
   await update($, band, b => resume({
     ...EMPTY, ...b, level, details, project, session, ledgerReadFailed, cost: usage?.cost?.usd ?? b.cost,
-    agentIds: b.session === session ? b.agentIds : [],
+    workers: b.session === session ? b.workers : [],
+    interactive: b.session === session && b.interactive,
     restoredRow: b.ledgerKey === key ? b.restoredRow : undefined, ledgerKey: undefined,
   }, csv, key))
   return grep?.exitCode === 0 ? parseDefs(grep.stdout) : new Map()
@@ -346,7 +349,9 @@ export const register: Register = (on, options) => {
     const text = e.text.trim()
     if (e.origin.kind !== 'plugin' && text !== '' && !text.startsWith('/')) {
       const name = (text.split('\n')[0] ?? '').slice(0, 60)
-      await update($, band, b => (b.name === '' ? { ...EMPTY, ...b, name } : b))
+      await update($, band, b => ({
+        ...EMPTY, ...b, name: b.name || name, interactive: b.interactive || e.origin.kind === 'composer',
+      }))
     }
     return next(e)
   }).catch(($, e, next) => next(e))
@@ -395,12 +400,22 @@ export const register: Register = (on, options) => {
       // Subagents add work even in parallel. Their cost is already in the session total.
       const durationMs = e.durationMs || 0, agentId = e.agentId
       if (used || durationMs) {
-        const b = await update($, band, b => ({
-          ...EMPTY, ...b,
-          agentIds: union(b.agentIds ?? [], [agentId]),
-          tokens: used ? addTokens(b.tokens ?? NO_TOKENS, used) : (b.tokens ?? NO_TOKENS),
-          busyMs: (b.busyMs ?? 0) + durationMs,
-        }))
+        const started = stamp(await $.clock.now() - durationMs)
+        const b = await update($, band, b => {
+          const workers = b.workers?.slice() ?? []
+          const i = workers.findIndex(w => w.id === agentId)
+          const prior = workers[i]
+          workers[i < 0 ? workers.length : i] = {
+            id: agentId, started: prior?.started ?? started, turns: (prior?.turns ?? 0) + 1,
+            tokens: (prior?.tokens ?? 0) + (used ? totalTokens(addTokens(NO_TOKENS, used)) : 0),
+            agentMinutes: (prior?.agentMinutes ?? 0) + durationMs / 60000,
+          }
+          return {
+            ...EMPTY, ...b, workers,
+            tokens: used ? addTokens(b.tokens ?? NO_TOKENS, used) : (b.tokens ?? NO_TOKENS),
+            busyMs: (b.busyMs ?? 0) + durationMs,
+          }
+        })
         if ((b.ledgerKey || b.turns > 0) && (options.ledger !== false || options.webhookUrl)) {
           await save(() => record($, b, options, send, e.durationMs, e.agentId))
             .catch(() => $.ui.status('ponytail band: could not write the task ledger. Reopen the session to retry.'))
