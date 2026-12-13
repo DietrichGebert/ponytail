@@ -45,7 +45,6 @@ export function navigation(tasks) {
     if (!root) {
       var section = !t.parent && t.kind === 'automated' ? automated : other
       section.rows.push(t); section.children.push(t.node)
-      t.workspace = t.project; t.project = section.label
       t.node.kind = 'session'
       t.node.label = t.name || 'Session · ' + t.started + ' · ' + t.key.slice(0, 8)
     } else {

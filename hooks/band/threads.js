@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const { startsTurn, human, fromSdk, projectOf, workerStats, workerReceipt } = require('../ponytail-band-import');
+const { startsTurn, human, fromSdk, projectOf, workerStats, workerReceipt, rowUsage } = require('../ponytail-band-import');
 const { ledgerRows, rowKey, updateLedger } = require('./ledger');
 
 function entries(dir) {
@@ -68,7 +68,10 @@ function origin(file, id) {
         if (typeof r.parentSessionId === 'string' && r.parentSessionId !== id) info.parent = r.parentSessionId;
         if (!startsTurn(r)) continue;
         const time = Date.parse(r.timestamp);
-        if (Number.isFinite(time)) info.firstTurn = time;
+        if (Number.isFinite(time)) {
+          info.firstTurn = time;
+          info.kind = undefined;
+        }
         if (human(r)) info.kind = 'chat';
         else if (r.turnOrigin || r.origin?.kind || fromSdk(r)) info.kind = 'automated';
         return info;
@@ -137,6 +140,26 @@ function merge(a, b) {
   return { ...a, ...b, agents: [...agents.values()] };
 }
 
+// Match the board's snapshot order, including file order for equal counters.
+function savedRows(dir) {
+  const rows = new Map();
+  if (!fs.statSync(dir, { throwIfNoEntry: false })) return rows;
+  const files = fs.readdirSync(dir, { withFileTypes: true })
+    .filter(e => e.isFile() && e.name.endsWith('.csv')).map(e => e.name).sort();
+  for (const file of files) {
+    for (const row of ledgerRows(fs.readFileSync(path.join(dir, file), 'utf8'))) {
+      const key = rowKey(row), id = key.slice(0, key.lastIndexOf('-'));
+      const existing = rows.get(id);
+      if (existing) {
+        const a = rowUsage(existing), b = rowUsage(row);
+        if (!b || (a && (a.turns > b.turns || (a.turns === b.turns && a.tokens >= b.tokens)))) continue;
+      }
+      rows.set(id, row);
+    }
+  }
+  return rows;
+}
+
 // Scan history only when opening the board or building the first index.
 function indexThreads(dir, projects, live, desktop = desktopRoot(projects)) {
   const file = path.join(dir, 'board-threads.json');
@@ -147,16 +170,9 @@ function indexThreads(dir, projects, live, desktop = desktopRoot(projects)) {
     folders.get(id).add(folder);
   }
   const full = !live || !fs.existsSync(file);
-  const wanted = new Map();
+  const wanted = full ? savedRows(dir) : new Map();
   const current = live?.key.replace(/-\d+$/, '');
   if (full) {
-    for (const entry of entries(dir)) {
-      if (!entry.isFile() || !entry.name.endsWith('.csv')) continue;
-      for (const row of ledgerRows(fs.readFileSync(path.join(dir, entry.name), 'utf8'))) {
-        const key = rowKey(row);
-        wanted.set(key.slice(0, key.lastIndexOf('-')), row);
-      }
-    }
     for (const project of entries(projects)) {
       if (!project.isDirectory()) continue;
       const folder = path.join(projects, project.name);
@@ -168,7 +184,7 @@ function indexThreads(dir, projects, live, desktop = desktopRoot(projects)) {
     }
   }
   if (live) {
-    wanted.set(current, live.row);
+    if (!full) wanted.set(current, live.row);
     if (live.transcript && path.basename(live.transcript) === current + '.jsonl') visit(path.dirname(live.transcript), current);
     if (!folders.has(current)) folders.set(current, new Set());
     if (!full && live.agentId && /^[\w-]+$/.test(current)) {
@@ -203,10 +219,18 @@ function indexThreads(dir, projects, live, desktop = desktopRoot(projects)) {
       found.set(id, info);
     }
   }
-  if (!found.size && fs.existsSync(file)) return;
   updateLedger(file, text => {
     const index = Object.create(null);
     try { if (text) Object.assign(index, JSON.parse(text)); } catch { /* Rebuild a damaged cache. */ }
+    if (full) {
+      // A save may have landed during the transcript scan. Recheck under the writer lock.
+      const currentRows = savedRows(dir);
+      for (const id of new Set([...Object.keys(index), ...found.keys()])) {
+        const row = currentRows.get(id) || currentRows.get(id.slice(0, 8));
+        if (!row) delete index[id];
+        if (!row || row !== (wanted.get(id) || wanted.get(id.slice(0, 8)))) found.delete(id);
+      }
+    }
     for (const [id, info] of found) {
       // The live counters start over on resume. Keep a verified breakdown from earlier turns.
       if (id === current && live.workers?.length) {

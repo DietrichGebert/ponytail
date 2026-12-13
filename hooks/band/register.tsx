@@ -230,7 +230,8 @@ async function writeBoard($: EngineInterface, dir: string) {
     if (await $.fs.exists(dir)) throw error
     return [] // Opening the board before the first recorded session.
   })
-  const texts = await Promise.all(entries.filter(f => f.kind === 'file' && f.name.endsWith('.csv')).map(f => $.fs.read(`${dir}/${f.name}`)))
+  const names = entries.filter(f => f.kind === 'file' && f.name.endsWith('.csv')).map(f => f.name).sort()
+  const texts = await Promise.all(names.map(name => $.fs.read(`${dir}/${name}`)))
   const file = `${dir}/board.html`
   const metadata = await $.fs.read(`${dir}/board-threads.json`).catch(() => '')
   await $.fs.write(file, boardHtml(texts.flatMap(tasksFrom), await $.clock.now(), metadata))

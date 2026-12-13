@@ -103,6 +103,11 @@ function threads(tasks: Task[], metadata: string): Thread[] {
   const uuid = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i
   const keys = new Set(tasks.map(t => t.key))
   const sessions = new Set(tasks.map(t => session(t.key)))
+  const starts = new Map<string, string>()
+  for (const key of keys) {
+    const prefix = session(key)
+    if (prefix.length === 8) starts.set(prefix, starts.has(prefix) ? '' : key)
+  }
   for (const id of new Set([...Object.keys(index), ...sessions])) {
     if (!uuid.test(id)) continue
     const prefix = id.slice(0, 8)
@@ -112,20 +117,25 @@ function threads(tasks: Task[], metadata: string): Thread[] {
   const result: Thread[] = []
   for (const task of tasks) {
     const key = session(task.key)
-    let id = key.length === 8 ? short.get(key) : key
-    // A matching prefix alone cannot join two ledger entries with different start times.
-    if (id && id !== key && sessions.has(id) && !keys.has(id + task.key.slice(8))) id = undefined
+    const id = key.length === 8 ? short.get(key) : key
     if (!id || (!uuid.test(key) && !Object.hasOwn(index, id))) {
       result.push(task)
       continue
     }
-    const group = groups.get(id)
+    // Keep conflicting short keys separate even when only one transcript survives.
+    const unmatched = id !== key && !keys.has(id + task.key.slice(8)) && (sessions.has(id) || !starts.get(key))
+    const identity = unmatched ? task.key : id
+    const group = groups.get(identity)
     if (group) group.push(task)
-    else groups.set(id, [task])
+    else groups.set(identity, [task])
   }
   for (const [id, group] of groups) {
     // Project moves can leave overlapping snapshots. Keep a single set of counters.
     const [main, ...others] = group.sort((a, b) => b.turns - a.turns || b.tokens - a.tokens)
+    if (id === main.key && id !== session(main.key)) {
+      result.push(others.length ? { ...main, snapshots: others } : main)
+      continue
+    }
     const { kind, project, title, batch, parent, agents } = index[id] ?? {}
     const thread: Thread = { ...main, id }
     if (kind === 'chat' || kind === 'child' || kind === 'automated') thread.kind = kind

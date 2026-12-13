@@ -438,12 +438,17 @@ function workerStats(files, agent, booked) {
   for (const [id, { usage }] of messages) {
     if (!booked) tokens += usage ? tokenCount(usage) : 0;
     else if (!booked.tokens.has(id)) dropped.add(id);
-    else {
-      tokens += booked.tokens.get(id);
-      agentMs += rangeMs(booked.work.get(id) || []);
-    }
+    else tokens += booked.tokens.get(id);
   }
   const records = copies.length === 1 ? copies[0] : mergeAgentCopies(copies);
+  if (booked?.timed) {
+    // Local failures can own time without owning a billable model reply.
+    const turns = [];
+    collectAgentTurns(turns, records, path.basename(files[0]));
+    const anchors = new Set();
+    for (const turn of turns) for (const id of turn.anchors.keys()) anchors.add(id);
+    for (const id of anchors) agentMs += rangeMs(booked.work.get(id) || []);
+  }
   const info = sessionInfo(records, startsTurn, dropped);
   if (!info || !Number.isFinite(info.startedMs) || (booked && !tokens && !agentMs)) return;
   return { started: stamp(info.startedMs), agentMinutes: (booked?.timed ? agentMs : info.agentMs) / 60000, turns: info.turns, tokens, model: info.model };
@@ -1283,7 +1288,7 @@ function run() {
   return { sessions: loaded.length, added };
 }
 
-module.exports = { projectOf, workerStats, workerReceipt, startsTurn, human, fromSdk, CSV_HEADER, PRICES, replyCost, sessionStats, csvRow, mergeRows, readRecords, liveReceipt, run };
+module.exports = { projectOf, workerStats, workerReceipt, rowUsage, startsTurn, human, fromSdk, CSV_HEADER, PRICES, replyCost, sessionStats, csvRow, mergeRows, readRecords, liveReceipt, run };
 
 if (require.main === module) {
   const { sessions, added } = run();
