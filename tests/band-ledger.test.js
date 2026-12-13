@@ -440,9 +440,12 @@ test('origin and desktop IDs identify real chats, side sessions and worker count
   }
   for (const id of ['main', 'side', 'archived']) {
     const sessionId = 'desk-' + id;
-    save(path.join(app, sessionId + '.json'), { recordKind: 'ccd', sessionId, cliSessionId: id, title: 'Same title',
+    save(path.join(app, sessionId + '.json'), { recordKind: id === 'main' ? undefined : 'ccd', sessionId, cliSessionId: id, title: 'Same title',
       cwd: path.join(dir, 'real-project'), spawnedFrom: id === 'side' ? { sessionId: 'desk-main' } : undefined });
   }
+  const unrelated = { sessionId: 'desk-unknown', cliSessionId: 'unknown', cwd: path.join(dir, 'wrong-project') };
+  save(path.join(app, 'desk-unknown.json'), { ...unrelated, recordKind: 'other' });
+  save(path.join(app, 'mismatched.json'), unrelated);
   const sub = path.join(logs, 'main', 'subagents');
   fs.mkdirSync(sub, { recursive: true });
   const worker = { isSidechain: true, agentId: 'a', sessionId: 'main' };

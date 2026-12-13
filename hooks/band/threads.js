@@ -29,7 +29,10 @@ function desktopChats(root) {
         const name = path.join(dir, file.name);
         if (fs.statSync(name).size > 1024 * 1024) continue;
         const d = JSON.parse(fs.readFileSync(name, 'utf8'));
-        if (d?.recordKind !== 'ccd' || file.name !== d.sessionId + '.json' || typeof d.cliSessionId !== 'string') continue;
+        // Older Claude Desktop sessions omitted recordKind.
+        if (typeof d?.sessionId !== 'string' || !d.sessionId || file.name !== d.sessionId + '.json') continue;
+        if (typeof d.cliSessionId !== 'string' || !d.cliSessionId) continue;
+        if (d.recordKind !== undefined && d.recordKind !== 'ccd') continue;
         ids.set(d.sessionId, d.cliSessionId);
         chats.set(d.cliSessionId, { cwd: d.cwd, title: d.title, from: d.spawnedFrom?.sessionId });
       } catch { /* A desktop session may still be saving. */ }
