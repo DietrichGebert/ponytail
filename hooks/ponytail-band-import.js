@@ -559,9 +559,14 @@ function workerReceipt({ raw: row, turns }, dir, sources, session) {
   if (legacyCopies.length) {
     // The saved turn count applies once to the whole session, even across worktrees.
     const history = legacyCopies.length === 1 ? legacyCopies[0] : mergeAgentCopies(legacyCopies);
-    let n = 0;
-    const next = history.findIndex(r => startsTurn(r) && ++n > turns);
-    const prefix = next < 0 ? history : history.slice(0, next);
+    let prefix = history, answered = 0;
+    for (const { prompt, work } of transcriptTurns(history, startsTurn)) {
+      if (!work.some(r => r.type === 'assistant')) continue;
+      if (++answered > turns) {
+        prefix = history.slice(0, history.indexOf(prompt));
+        break;
+      }
+    }
     mainMs = sessionInfo(prefix, startsTurn)?.agentMs || 0;
     const usage = new Map();
     for (const copy of legacyCopies) collectUsage(usage, copy);

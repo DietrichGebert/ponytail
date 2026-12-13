@@ -465,10 +465,11 @@ test('resume counts each main reply once before estimating older worker usage', 
     { type: 'user', timestamp: '2026-10-01T10:00:00Z' },
     { type: 'assistant', timestamp: '2026-10-01T10:01:00Z', message: { id, model: 'test', usage: { input_tokens: tokens } } },
   ].map(r => JSON.stringify(r)).join('\n');
+  const command = JSON.stringify({ type: 'user', timestamp: '2026-10-01T09:59:00Z', message: { content: '<command-name>/ponytail</command-name>' } });
   for (const project of ['shop', 'tree']) {
     const root = path.join(projects, project);
     fs.mkdirSync(root, { recursive: true });
-    fs.writeFileSync(path.join(root, 'chat.jsonl'), log('main', 100));
+    fs.writeFileSync(path.join(root, 'chat.jsonl'), command + '\n' + log('main', 100));
   }
   const sub = path.join(projects, 'shop', 'chat', 'subagents');
   fs.mkdirSync(sub, { recursive: true });
