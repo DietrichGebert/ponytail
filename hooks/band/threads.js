@@ -169,20 +169,21 @@ function savedRows(dir, known, { parseCsv, taskReader, snapshots, workerTotals }
 const unknownUsage = { started: null, turns: null, tokens: null, agentMinutes: null };
 const matchesLive = (entry, task) => entry?.liveKey === task.key && entry.savedTotals === task.totals;
 const duration = w => Math.round((w?.agentMinutes || 0) * 60000);
-const ROUNDING_MS = 3000; // CSV rounds to tenths of a minute.
+const csvMinutes = ms => Number((ms / 60000).toFixed(1));
 
 // An older CSV only gives the total. Keep the finished turns up to that total.
-function matchSavedTurns(agents, timeline, tokens, ms) {
+function matchSavedTurns(agents, timeline, task) {
   const saved = new Map();
+  let tokens = task.mainTokens, ms = task.mainMs;
   for (const { agent, stats } of timeline.sort((a, b) => a.stats.end - b.stats.end)) {
     const prior = saved.get(agent);
     const added = stats.tokens - (prior?.tokens || 0), elapsed = duration(stats) - duration(prior);
-    if (added > tokens || elapsed > ms + ROUNDING_MS) break;
-    tokens -= added;
-    ms -= elapsed;
+    if (tokens + added > task.tokens || csvMinutes(ms + elapsed) > task.agentMinutes) break;
+    tokens += added;
+    ms += elapsed;
     saved.set(agent, stats);
   }
-  if (!saved.size || tokens || ms > ROUNDING_MS) return;
+  if (!saved.size || tokens !== task.tokens || csvMinutes(ms) !== task.agentMinutes) return;
   for (const w of agents.values()) Object.assign(w, saved.get(w.id) || unknownUsage);
 }
 
@@ -221,19 +222,19 @@ function liveWorkers(info, previous, task, live) {
   info.agents = [...workers.values()];
   const completedOnly = !imported && info.liveKey === key;
   let tokens = task.tokens - (task.mainTokens || 0);
-  let remainingMs = duration(task) - (task.mainMs || 0);
+  let usedMs = task.mainMs || 0;
   // If the history has gaps, prefer a match to both counters, then the earliest finish.
-  const priority = w => w.completed ? 2 : Number(!imported && w.tokens === tokens && Math.abs(duration(w) - remainingMs) <= ROUNDING_MS);
+  const priority = w => w.completed ? 2 : Number(!imported && w.tokens === tokens && csvMinutes(usedMs + duration(w)) === task.agentMinutes);
   const order = info.agents.slice().sort((a, b) => priority(b) - priority(a) || (imported ? 0 : (a.end ?? Infinity) - (b.end ?? Infinity)));
   for (const w of order) {
     delete w.end;
     const workerMs = duration(w);
-    if ((completedOnly && !w.completed) || w.tokens > tokens || workerMs > remainingMs + ROUNDING_MS) {
+    if ((completedOnly && !w.completed) || w.tokens > tokens || csvMinutes(usedMs + workerMs) > task.agentMinutes) {
       Object.assign(w, unknownUsage, { completed: false });
       continue;
     }
     tokens -= w.tokens || 0;
-    remainingMs -= workerMs;
+    usedMs += workerMs;
   }
 }
 
@@ -328,8 +329,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       if (saved && (!stats || stats.tokens < saved.tokens || stats.turns < saved.turns)) missingOwner = true;
       if (stats || booked.tokens) Object.assign(agents.get(worker.agent), stats || unknownUsage);
     }
-    if (booked.timeline?.length) matchSavedTurns(agents, booked.timeline,
-      task.tokens - task.mainTokens, duration(task) - task.mainMs);
+    if (booked.timeline?.length) matchSavedTurns(agents, booked.timeline, task);
     if (agents.size) info.agents = [...agents.values()];
     found.set(id, info);
   }
