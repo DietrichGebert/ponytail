@@ -33,10 +33,12 @@ function finish() {
     const prompt = (data.prompt || '').trim().toLowerCase();
 
     // Cursor with the always-on rule in the workspace: no hook can change or
-    // switch off a rule, so answer the command with the notice instead of
-    // writing a mode the rule would contradict (#817). Ordinary prompts
-    // stay silent as usual.
-    if (isCursor && (/^[/@$]ponytail/.test(prompt) || isDeactivationCommand(prompt))) {
+    // switch off a rule, so answer mode commands with the notice instead of
+    // writing a mode the rule would contradict (#817). One-shot skill commands
+    // (/ponytail-review, etc.) and ordinary prompts stay silent as usual.
+    const head = /^[/@$]ponytail/.test(prompt) ? prompt.split(/\s+/, 1)[0].replace(/^[@$]/, '/') : '';
+    const isModeCommand = head === '/ponytail' || head === '/ponytail:ponytail';
+    if (isCursor && (isModeCommand || isDeactivationCommand(prompt))) {
       const rule = cursorRulePath();
       if (rule) {
         writeHookOutput('UserPromptSubmit', readMode() || 'off', cursorRuleNotice(rule));
