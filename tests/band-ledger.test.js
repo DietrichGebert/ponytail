@@ -502,6 +502,8 @@ test('resume counts each main reply once before estimating older worker usage', 
   fs.writeFileSync(path.join(sub, 'agent-a.jsonl'), later);
   fs.unlinkSync(path.join(dir, 'board-threads.json'));
   assert.deepEqual(JSON.parse(await runWriter(request)).workers.map(w => [w.id, w.tokens]), [['one', 31]]);
+  fs.writeFileSync(path.join(projects, 'tree', 'chat.jsonl'), later.split('\n')[0]);
+  assert.deepEqual(JSON.parse(await runWriter(request)).workers.map(w => [w.id, w.tokens]), [['one', 31]]);
   fs.unlinkSync(path.join(sub, 'agent-a.jsonl'));
   fs.appendFileSync(path.join(sub, 'agent-one.jsonl'), '\n' + later);
   fs.writeFileSync(path.join(projects, 'shop', 'chat.jsonl'), log('main', 100).split('\n')[1]);
@@ -686,7 +688,8 @@ test('worktree copies keep the first origin, repository and each distinct worker
   for (const n of [10, 20]) {
     const root = path.join(projects, String(n)), sub = path.join(root, 'chat', 'subagents');
     fs.mkdirSync(sub, { recursive: true });
-    fs.writeFileSync(path.join(root, 'chat.jsonl'), JSON.stringify(prompt(n, n === 10 ? 'human' : 'sdk')));
+    // Both unanswered prompts follow the saved worker replies.
+    fs.writeFileSync(path.join(root, 'chat.jsonl'), JSON.stringify(prompt(n + 20, n === 10 ? 'human' : 'sdk')));
     fs.writeFileSync(path.join(root, 'job.jsonl'), JSON.stringify(prompt(n, n === 10 ? 'sdk' : 'human')));
     fs.writeFileSync(path.join(root, 'unknown.jsonl'), JSON.stringify(prompt(30 - n, n === 10 ? 'sdk' : undefined)));
     fs.writeFileSync(path.join(sub, 'agent-a.jsonl'), [...pair(2), ...pair(n)].map(r => JSON.stringify(r)).join('\n'));

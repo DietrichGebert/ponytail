@@ -210,7 +210,7 @@ function* transcriptTurns(records, starts, prompt) {
   let work = [];
   for (const r of records) {
     if (starts(r)) {
-      if (prompt && work.length) yield { prompt, work };
+      if (prompt && work.length) yield { prompt, work, next: r };
       prompt = r;
       work = [];
     } else if (prompt && (r.type === 'assistant' || (r.type === 'user' && toolResult(r)))) {
@@ -564,13 +564,14 @@ function workerReceipt({ raw: row, turns }, dir, sources, session) {
         if (reply(r)) {
           id = r.message.id;
           firstModel ??= id;
-        } else if (!imported && !hasPrompt) {
-          id = partialError(r, firstModel);
+        } else if (!imported) {
+          id = partialError(r, hasPrompt ? undefined : firstModel);
         } else id = savedError(r, firstModel, records, 'main');
         partial = undefined;
         if (!id) continue;
         if (!main.has(id)) main.set(id, []);
-        partial = !info?.agentWork.has(id) ? id : undefined;
+        // A lost prompt can leave only an idle gap before this reply and tool work after it.
+        partial = info?.agentWork.get(id)?.some(([from]) => from < ms(r)) ? undefined : id;
       } else if (startsTurn(r)) {
         hasPrompt = true;
         partial = firstModel = undefined;
@@ -599,15 +600,15 @@ function workerReceipt({ raw: row, turns }, dir, sources, session) {
     // If the opening prompt is lost, only the time from the first surviving event is known.
     let answered = 0;
     const ids = new Set();
-    for (const { prompt, work } of transcriptTurns(history, startsTurn, history[0])) {
+    for (const { prompt, work, next } of transcriptTurns(history, startsTurn, history[0])) {
       const turn = clockTurn(prompt, work, 'main');
       if (!turn) continue;
-      if (++answered > turns) {
-        cutoffMs = ms(prompt);
-        break;
-      }
       for (const id of turn.anchors.keys()) ids.add(id);
       for (const [, from, to] of turn.intervals) if (to - from <= IDLE_MS) mainMs += to - from;
+      if (++answered === turns) {
+        if (next) cutoffMs = ms(next);
+        break;
+      }
     }
     const usage = new Map();
     for (const copy of legacyCopies) collectUsage(usage, copy);

@@ -451,6 +451,30 @@ for (const [uuid, promptId] of [['local-error'], [], [undefined, 'main-prompt']]
     assert.deepEqual([older.turns, older.agentMinutes * 60, older.tokens], [1, 10, 11]);
   });
 
+for (const failure of [false, true]) {
+  test(`a copied main ${failure ? 'error' : 'reply'} still belongs to the chat after a lost second prompt`, async t => {
+    const { write, board, csv, dir, rows } = fixture(t);
+    const first = [prompt('00:00', 'Main'), priced('00:10', 'first', 11)];
+    const last = failure ? { type: 'assistant', uuid: 'failure', timestamp: at('51:00'), message: { model: '<synthetic>' } }
+      : priced('51:00', 'later', 11);
+    const full = [...first, prompt('50:00', 'Continue'), last];
+    const tool = { type: 'user', timestamp: at('52:00'), message: { content: [{ type: 'tool_result' }] } };
+    write('aaaa', full);
+    write('aaaa/subagents/agent-copy', [...full, tool]);
+    run();
+    const usage = async () => (await board()).aaaa.agents.map(w => [w.turns, w.agentMinutes, w.tokens]);
+    const raw = csv(), file = path.join(dir, 'shop.csv');
+    const legacy = raw.replace(rows()[0].import_usage, '').replace(',import,', ',full,');
+    for (const data of [raw, legacy]) {
+      fs.writeFileSync(file, data);
+      write('aaaa', [...first, last]);
+      assert.deepEqual(await usage(), [[1, 1, 0]]);
+      write('aaaa', [...first, last, tool]);
+      assert.deepEqual(await usage(), [[null, null, null]]);
+    }
+  });
+}
+
 test('a missing main prompt leaves only later tool work for a worker copy', async t => {
   const { write, board, csv, dir, rows } = fixture(t);
   const main = [prompt('00:00', 'Main'), priced('01:00', 'shared', 11)];
