@@ -132,9 +132,9 @@ function activity(dir, id, agents, logs, live) {
 function merge(a, b) {
   // Later transcript copies can start at a different turn, including on a live resume.
   const earlier = a?.firstTurn < (b.firstTurn ?? Infinity);
-  const sameTurn = a?.firstTurn === b.firstTurn && !b.kind && a?.kind;
-  if (a?.kind === 'child' || (b.kind !== 'child' && (earlier || sameTurn))) {
-    b = { ...b, firstTurn: a.firstTurn, kind: a.kind };
+  const confirmed = !b.kind && a?.kind && (a.firstTurn === b.firstTurn || a.firstTurn === undefined);
+  if (a?.kind === 'child' || (b.kind !== 'child' && (earlier || confirmed))) {
+    b = { ...b, firstTurn: a.firstTurn ?? b.firstTurn, kind: a.kind };
   }
   if (!Array.isArray(a?.agents) || !b.agents) return { ...a, ...b };
   const agents = new Map(a.agents.filter(worker => worker?.id).map(worker => [worker.id, worker]));

@@ -630,7 +630,8 @@ test('origin and desktop IDs identify real chats, side sessions and worker count
   const worker = { isSidechain: true, agentId: 'a', sessionId: 'main' };
   const reply = { ...worker, type: 'assistant', timestamp: '2026-12-10T00:01:00Z',
     message: { id: 'm', model: 'test', usage: { input_tokens: 4, output_tokens: 6 } } };
-  save(path.join(sub, 'agent-a.jsonl'), { ...worker, type: 'user', timestamp: '2026-12-10T00:00:00Z' }, reply, reply);
+  const prompt = { ...worker, type: 'user', timestamp: '2026-12-10T00:00:00Z' };
+  save(path.join(sub, 'agent-a.jsonl'), prompt, reply, reply, prompt, reply);
   await indexThreads(dir, projects, undefined, desktop);
   const data = JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8'));
   assert.equal(data.main.kind, 'chat');
@@ -645,10 +646,14 @@ test('origin and desktop IDs identify real chats, side sessions and worker count
   assert.deepEqual([a.id, a.tokens, a.agentMinutes, a.turns], ['a', 10, 1, 1]);
   assert.ok(!JSON.stringify(data).includes('same prompt'));
   const transcript = path.join(logs, 'unknown.jsonl');
-  save(transcript, { type: 'user', timestamp: '2026-12-10T00:00:00Z' });
+  fs.unlinkSync(transcript);
   await indexThreads(dir, projects, { key: 'unknown-1', interactive: true, transcript }, desktop);
-  await indexThreads(dir, projects, undefined, desktop);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8')).unknown.kind, 'chat');
+  save(transcript, { type: 'user', timestamp: prompt.timestamp });
+  for (let i = 0; i < 2; i++) {
+    await indexThreads(dir, projects, undefined, desktop);
+    const { unknown } = JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8'));
+    assert.deepEqual([unknown.kind, unknown.firstTurn], ['chat', Date.parse(prompt.timestamp)]);
+  }
 });
 
 test('worktree copies keep the first origin, repository and each distinct worker reply on refresh', async t => {

@@ -440,7 +440,7 @@ function workerLog(files, agent, booked) {
     collectUsage(messages, records);
     return records;
   });
-  const records = copies.length === 1 ? copies[0] : mergeAgentCopies(copies);
+  const records = mergeAgentCopies(copies);
   const turns = [];
   for (const { prompt, work } of transcriptTurns(records, startsTurn)) {
     const turn = clockTurn(prompt, work, path.basename(files[0]));
