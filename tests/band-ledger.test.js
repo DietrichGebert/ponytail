@@ -485,6 +485,9 @@ test('resume counts each main reply once before estimating older worker usage', 
   fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '2.0,131')].join('\n'));
   assert.equal(JSON.parse(await runWriter(request)).workers[0].tokens, 31);
   fs.writeFileSync(path.join(projects, 'tree', 'chat.jsonl'), log('later', 80).replaceAll('T10:', 'T11:'));
+  assert.equal(JSON.parse(await runWriter(request)).workers[0].tokens, 31);
+  fs.writeFileSync(path.join(projects, 'shop', 'chat.jsonl'), log('main', 100).split('\n')[1]);
+  fs.writeFileSync(path.join(sub, 'agent-copy.jsonl'), log('main', 100));
   const { workers } = JSON.parse(await runWriter(request));
   assert.deepEqual(workers.map(w => [w.tokens, w.agentMinutes]), [[31, 1]]);
   await runWriter({ file, key, projects, header: CSV_HEADER, row: boardRow(key).replace(',1,5.0,100,', ',2,3.0,211,'), workers });

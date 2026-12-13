@@ -429,7 +429,7 @@ for (const [uuid, promptId] of [['local-error'], [], [undefined, 'main-prompt']]
   });
 
 test('a missing main prompt leaves only later tool work for a worker copy', async t => {
-  const { write, board } = fixture(t);
+  const { write, board, csv, dir, rows } = fixture(t);
   const main = [prompt('00:00', 'Main'), priced('01:00', 'shared', 11)];
   const tool = { type: 'user', timestamp: at('02:00'), message: { content: [{ type: 'tool_result' }] } };
   write('aaaa', main);
@@ -443,7 +443,16 @@ test('a missing main prompt leaves only later tool work for a worker copy', asyn
   const { aaaa, bbbb } = await board();
   assert.equal(aaaa.agents[0].agentMinutes, null);
   assert.deepEqual(bbbb.agents.map(w => [w.agentMinutes, w.tokens]), [[1, 0]]);
+  const file = path.join(dir, 'shop.csv'), raw = csv();
+  const legacy = rows().reduce((text, r) => text.replace(r.import_usage, '').replace(',import,', ',full,'), raw);
+  fs.writeFileSync(file, legacy);
+  write('aaaa/subagents/agent-copy', main);
+  const older = await board();
+  assert.equal(older.aaaa.agents[0].agentMinutes, null);
+  assert.deepEqual(older.bbbb.agents.map(w => [w.agentMinutes, w.tokens]), [[1, 0]]);
   write('bbbb', [other, tool]);
+  assert.equal((await board()).bbbb.agents[0].agentMinutes, null);
+  fs.writeFileSync(file, raw);
   assert.equal((await board()).bbbb.agents[0].agentMinutes, null);
 });
 

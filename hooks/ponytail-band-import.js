@@ -542,11 +542,18 @@ function workerReceipt({ raw: row, turns }, dir, sources, session) {
         partial = undefined;
         if (!id) continue;
         if (!main.has(id)) main.set(id, []);
-        partial = saved?.timeMatches && !info?.agentWork.has(id) ? id : undefined;
+        partial = !info?.agentWork.has(id) ? id : undefined;
       } else if (startsTurn(r)) partial = firstModel = undefined;
       else if (r.type !== 'user' || !toolResult(r)) continue;
       if (!partial) continue;
       const end = ms(r);
+      if (!Number.isFinite(end)) continue;
+      if (!imported) {
+        // Without a receipt the reply still bounds its copied prefix. Later tool work can be new.
+        appendRange(main, partial, -Infinity, end);
+        continue;
+      }
+      if (!saved?.timeMatches) continue;
       for (const [from, to] of saved.agentWork.get(partial) || []) {
         if (from < end) appendRange(main, partial, from, Math.min(end, to));
       }
@@ -556,10 +563,12 @@ function workerReceipt({ raw: row, turns }, dir, sources, session) {
     for (const trace of info.agentTraces) traces.push(trace);
   }
   let mainTokens = 0, mainMs = 0;
-  if (legacyCopies.length) {
+  if (legacyCopies.length && turns) {
     // The saved turn count applies once to the whole session, even across worktrees.
     const history = legacyCopies.length === 1 ? legacyCopies[0] : mergeAgentCopies(legacyCopies);
-    let prefix = history, answered = 0;
+    // A surviving group of replies before the first prompt belongs to one earlier turn.
+    const first = history.find(r => startsTurn(r) || r.type === 'assistant');
+    let prefix = history, answered = first?.type === 'assistant' ? 1 : 0;
     for (const { prompt, work } of transcriptTurns(history, startsTurn)) {
       if (!work.some(r => r.type === 'assistant')) continue;
       if (++answered > turns) {
