@@ -99,4 +99,7 @@ function snapshots(tasks, known) {
   return groups.values()
 }
 
-export { parseCsv, taskReader, snapshots }
+// A session key survives later turns, so check the counters too before showing its workers.
+const workerTotals = task => [task.turns, task.tokens, task.agentMinutes].join('/')
+
+export { parseCsv, taskReader, snapshots, workerTotals }

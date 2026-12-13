@@ -113,7 +113,7 @@ describe('board', () => {
     const chat = '12345678-1000-4000-8000-000000000001', run = 'aaaaaaaa-2000-4000-8000-000000000002'
     const worker = { id: 'child', parentAgentId: 'root', description: '</script><script>bad()</script>' }
     const index = {
-      [chat]: { kind: 'chat', agents: [{ id: 'root', started: '2026-10-15 12:00', turns: 1, tokens: 11, agentMinutes: 2 }, worker] },
+      [chat]: { kind: 'chat', savedKey: chat + '-1', savedTotals: '6/44/26', agents: [{ id: 'root', started: '2026-10-15 12:00', turns: 1, tokens: 11, agentMinutes: 2 }, worker] },
       [run]: { batch: '20261212-130000', parent: chat },
     }
     const [row] = tasksFrom(CSV)
@@ -130,6 +130,10 @@ describe('board', () => {
     const main = rows.find((t: { id: string }) => t.id === chat)
     expect([main.turns, main.tokens, main.snapshots[0].tokens]).toEqual([6, 44, 11])
     expect(main.agents).toEqual(index[chat].agents)
+    for (const change of [{ key: chat + '-2' }, { tokens: 10 }]) {
+      const [updated] = dataOf(boardHtml([{ ...tasks[1], ...change }], 0, JSON.stringify(index))).tasks
+      expect(updated.agents).toEqual([{ id: 'root' }, worker])
+    }
     const tree = navigation(rows)
     const tokens = (n: { rows: { tokens: number }[] }) => n.rows.reduce((sum, t) => sum + t.tokens, 0)
     const root = tree.projects[0].children[0]

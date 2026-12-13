@@ -1,7 +1,7 @@
 // The task board: one self-contained HTML page built from the band's CSV ledgers.
 // No server and no network: inline CSS, inline SVG and a few lines of script.
 
-import { parseCsv, taskReader, snapshots } from './rows.mjs'
+import { parseCsv, taskReader, snapshots, workerTotals } from './rows.mjs'
 import { navigation } from './navigation.mjs'
 import { LOGO_PATHS, LOGO_VIEWBOX } from './logo'
 
@@ -47,7 +47,7 @@ type Thread = Task & Activity & { id?: string, snapshots?: Task[] }
 
 // Only a unique transcript can expand an old eight-character ID. Never join chats by title or time.
 function threads(tasks: Task[], metadata: string): Thread[] {
-  let index: Record<string, Activity> = {}
+  let index: Record<string, Activity & { savedKey?: string, savedTotals?: string }> = {}
   try { if (metadata) index = JSON.parse(metadata) || {} } catch { /* The CSVs still work without the index. */ }
   const result: Thread[] = []
   for (const { id, rows: [main, ...others] } of snapshots(tasks, new Set(Object.keys(index)))) {
@@ -55,7 +55,7 @@ function threads(tasks: Task[], metadata: string): Thread[] {
       result.push(others.length ? { ...main, snapshots: others } : main)
       continue
     }
-    const { kind, project, title, batch, parent, agents } = index[id] ?? {}
+    const { kind, project, title, batch, parent, agents, savedKey, savedTotals } = index[id] ?? {}
     const thread: Thread = { ...main, id }
     if (kind === 'chat' || kind === 'child' || kind === 'automated') thread.kind = kind
     if (typeof project === 'string' && project) thread.project = project
@@ -66,7 +66,8 @@ function threads(tasks: Task[], metadata: string): Thread[] {
     }
     if (Array.isArray(agents)) {
       const workers = agents.filter(a => a && typeof a.id === 'string' && (!a.model || typeof a.model === 'string'))
-      if (workers.length) thread.agents = workers
+      if (workers.length) thread.agents = savedKey === main.key && savedTotals === workerTotals(main) ? workers
+        : workers.map(({ id, agentType, description, model, parentAgentId }) => ({ id, agentType, description, model, parentAgentId }))
     }
     if (others.length) thread.snapshots = others
     result.push(thread)
@@ -360,6 +361,7 @@ const APP = `(function () {
     var list = inDays(scope(), days(span())), item = state.node
     var workers = list.reduce(function (a, t) { return a + (t.agents || []).length }, 0)
     var overview = isOverview(), single = ['chat', 'child', 'agent', 'session', 'run'].includes(item.kind)
+    var subchats = overview && list.filter(function (t) { return t.node.kind === 'child' }).length
     var bench = item.kind === 'benchmarks' || item.kind === 'batch'
     var firstMetric = METRICS.sessions
     firstMetric.label = overview ? 'Threads' : single ? 'Turns' : bench ? 'Runs' : 'Sessions'
@@ -368,7 +370,7 @@ const APP = `(function () {
       : ({chat: 'Thread', child: 'Subchat', agent: 'Subagent', session: 'Session', run: 'Benchmark run', batch: 'Benchmark series'})[item.kind] || 'Projects'
     byId('title').textContent = item.label
     var note = [overview ? plural(threadCount(list), 'thread') : single ? (item.owner || item.rows[0]).project : plural(list.length, bench ? 'run' : 'session'),
-      overview && list.length > threadCount(list) && plural(list.length - threadCount(list), 'subchat'),
+      subchats && plural(subchats, 'subchat'),
       workers && plural(workers, 'subagent')].filter(Boolean).join(' · ')
     if (item.kind === 'agent') note += item.rows.length ? ' · Included in thread totals' : ' · No separate usage recorded'
     byId('subtitle').textContent = note

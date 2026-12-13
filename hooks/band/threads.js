@@ -143,7 +143,7 @@ function merge(a, b) {
 }
 
 // Match the board's snapshot order, including file order for equal counters.
-function savedRows(dir, known, { parseCsv, taskReader, snapshots }) {
+function savedRows(dir, known, { parseCsv, taskReader, snapshots, workerTotals }) {
   const rows = new Map(), tasks = [];
   if (!fs.statSync(dir, { throwIfNoEntry: false })) return rows;
   const files = fs.readdirSync(dir, { withFileTypes: true })
@@ -159,6 +159,7 @@ function savedRows(dir, known, { parseCsv, taskReader, snapshots }) {
     });
   }
   for (const { id, rows: [main] } of snapshots(tasks, known)) {
+    main.totals = workerTotals(main);
     // An ambiguous prefix must stay visible to the board even though it cannot own usage.
     rows.set(id || main.key.replace(/-\d+$/, ''), main);
   }
@@ -166,18 +167,17 @@ function savedRows(dir, known, { parseCsv, taskReader, snapshots }) {
 }
 
 const unknownUsage = { started: null, turns: null, tokens: null, agentMinutes: null };
-const totals = task => [task.turns, task.tokens, task.agentMinutes].join('/');
-const matchesLive = (entry, task) => entry?.liveKey === task.key && entry.liveTotals === totals(task);
+const matchesLive = (entry, task) => entry?.liveKey === task.key && entry.savedTotals === task.totals;
 
 // A log can contain the next turn. Prefer counters from completed live saves over estimates.
 function liveWorkers(info, previous, task, live) {
   const { key } = task;
   const imported = importUsageRef(task.raw);
-  if (info.agents || live?.workers?.length) info.savedKey = key;
-  if (Array.isArray(live?.workers) && live.key === key) {
-    info.liveKey = key;
-    info.liveTotals = totals(task);
+  if (info.agents || live?.workers) {
+    info.savedKey = key;
+    info.savedTotals = task.totals;
   }
+  if (Array.isArray(live?.workers) && live.key === key) info.liveKey = key;
   if (!info.agents && !live?.workers?.length) return;
   const workers = new Map((info.agents || []).map(w => [w.id, w]));
   const completed = new Map();
@@ -327,7 +327,6 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       const stale = previous?.liveKey && !(id === current && live?.workers) && !matchesLive(previous, task);
       if (stale || (previous?.savedKey && previous.savedKey !== task.key)) {
         delete previous.liveKey;
-        delete previous.liveTotals;
         for (const w of previous.agents || []) Object.assign(w, unknownUsage, { completed: false });
       }
       // Reassign all estimates together. Only completed hook counters survive a missing log.
