@@ -1321,8 +1321,8 @@ module.exports = { projectOf, workerLog, workerStats, workerReceipt, rowUsage, s
 if (require.main === module) {
   const { sessions, added } = run();
   if (added) {
-    try { require('./band/threads').indexThreads(ledgerDir(), path.join(getClaudeDir(), 'projects')); }
-    catch (e) { process.stderr.write('Board metadata unavailable: ' + e.message + '\n'); }
+    require('./band/threads').indexThreads(ledgerDir(), path.join(getClaudeDir(), 'projects'))
+      .catch(e => process.stderr.write('Board metadata unavailable: ' + e.message + '\n'));
   }
   process.stdout.write(`ponytail band import: ${sessions} past sessions found, ${added} new rows in the board.\n`);
 }

@@ -143,31 +143,23 @@ function merge(a, b) {
 }
 
 // Match the board's snapshot order, including file order for equal counters.
-function savedRows(dir, known) {
-  const rows = new Map();
+function savedRows(dir, known, { parseCsv, taskReader, snapshots }) {
+  const rows = new Map(), tasks = [];
   if (!fs.statSync(dir, { throwIfNoEntry: false })) return rows;
   const files = fs.readdirSync(dir, { withFileTypes: true })
     .filter(e => e.isFile() && e.name.endsWith('.csv')).map(e => e.name).sort();
-  const all = files.flatMap(file => ledgerRows(fs.readFileSync(path.join(dir, file), 'utf8')));
-  const keys = new Set(all.map(rowKey)), aliases = new Map();
-  const sessions = new Set([...known, ...all.map(row => rowKey(row).replace(/-\d+$/, ''))]);
-  for (const id of sessions) {
-    if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(id)) continue;
-    const prefix = id.slice(0, 8);
-    if (!aliases.has(prefix)) aliases.set(prefix, id);
-    else if (aliases.get(prefix) !== id) aliases.set(prefix, null);
-  }
-  for (const row of all) {
-    const key = rowKey(row), id = key.slice(0, key.lastIndexOf('-'));
-    const full = aliases.get(id);
-    const owner = full && known.has(full) && keys.has(full + key.slice(8)) ? full : id;
-    if (owner !== id) rows.set(id, row); // Still check for a second transcript with the same prefix.
-    const existing = rows.get(owner);
-    if (existing) {
-      const a = rowUsage(existing), b = rowUsage(row);
-      if (a && (!b || a.turns > b.turns || (a.turns === b.turns && a.tokens >= b.tokens))) continue;
+  for (const file of files) {
+    const text = fs.readFileSync(path.join(dir, file), 'utf8');
+    const read = taskReader(parseCsv(text.split('\n', 1)[0].trimEnd())[0]);
+    for (const raw of ledgerRows(text)) {
+      const fields = parseCsv(raw)[0];
+      const task = fields && read(fields);
+      if (task) tasks.push({ ...task, raw });
     }
-    rows.set(owner, row);
+  }
+  for (const { id, rows: [main] } of snapshots(tasks, known)) {
+    // An ambiguous prefix must stay visible to the board even though it cannot own usage.
+    rows.set(id || main.key.replace(/-\d+$/, ''), main.raw);
   }
   return rows;
 }
@@ -178,31 +170,28 @@ const unknownUsage = { started: null, turns: null, tokens: null, agentMinutes: n
 function liveWorkers(info, previous, row, live) {
   const key = rowKey(row || '');
   const imported = importUsageRef(row);
-  if (imported) info.receiptKey = key;
-  else delete info.receiptKey;
+  if (info.agents || live?.workers?.length) info.savedKey = key;
   if (Array.isArray(live?.workers) && live.key === key) info.liveKey = key;
   if (!info.agents && !live?.workers?.length) return;
   const workers = new Map((info.agents || []).map(w => [w.id, w]));
-  function complete(w) {
-    const measured = workers.get(w.id);
-    // First resume after import can report just the new turn while the receipt spans both.
-    if (imported && measured?.turns > w.turns && measured.tokens > w.tokens) {
-      measured.completed = true;
-      return;
-    }
-    const { started, turns, tokens, agentMinutes } = w;
-    workers.set(w.id, { ...measured, id: w.id, started, turns, tokens, agentMinutes, completed: true });
-  }
+  const completed = new Map();
+  const legacy = !imported && live && !previous?.liveKey && previous?.savedKey === key;
   for (const w of previous?.agents || []) {
-    if (w.completed && previous.liveKey === key) complete(w);
+    if ((w.completed && previous.liveKey === key) || (legacy && w.started)) completed.set(w.id, w);
   }
   for (const w of live?.key === key ? live.workers || [] : []) {
-    const known = workers.get(w.id);
+    const known = completed.get(w.id);
     if (!w.started) {
-      if (!known) workers.set(w.id, { id: w.id });
-    } else if (!known?.completed || w.turns > known.turns || (w.turns === known.turns && w.tokens > known.tokens)) {
-      complete(w);
+      if (!workers.has(w.id)) workers.set(w.id, { id: w.id });
+    } else if (!known || w.turns > known.turns || (w.turns === known.turns && w.tokens > known.tokens)) {
+      completed.set(w.id, w);
     }
+  }
+  for (const w of completed.values()) {
+    const measured = workers.get(w.id);
+    // A cold resume can supply just the latest turn while the receipt spans both.
+    const { started, turns, tokens, agentMinutes } = imported && measured?.turns > w.turns && measured.tokens > w.tokens ? measured : w;
+    workers.set(w.id, { ...measured, id: w.id, started, turns, tokens, agentMinutes, completed: true });
   }
   info.agents = [...workers.values()];
   const usage = rowUsage(row);
@@ -220,7 +209,8 @@ function liveWorkers(info, previous, row, live) {
 }
 
 // Scan history only when opening the board or building the first index.
-function indexThreads(dir, projects, live, desktop = desktopRoot(projects)) {
+async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)) {
+  const reader = await import('./rows.mjs');
   const file = path.join(dir, 'board-threads.json');
   const found = new Map(), folders = new Map();
   function visit(folder, id) {
@@ -246,7 +236,7 @@ function indexThreads(dir, projects, live, desktop = desktopRoot(projects)) {
   const chats = full || !live?.agentId ? desktopChats(desktop) : new Map();
   const known = new Set([...Object.keys(cached || {}), ...folders.keys(), ...chats.keys()]);
   if (current) known.add(current);
-  const wanted = savedRows(dir, known);
+  const wanted = savedRows(dir, known, reader);
   if (live?.row && wanted.get(current) !== live.row) {
     if (!full) return;
     live = undefined;
@@ -282,11 +272,14 @@ function indexThreads(dir, projects, live, desktop = desktopRoot(projects)) {
       try { workers.push(workerLog(files, agent, booked)); }
       catch { /* A missing worker file still has a label. */ }
     }
+    // Without a completed owner's log, another log may be a copy of the same replies.
+    const present = new Set(workers.map(w => w.agent));
+    const missingOwner = [...completed].some(agent => !present.has(agent));
     // A confirmed owner comes first, then the shorter history before its continuation.
     workers.sort((a, b) => Number(completed.has(b.agent)) - Number(completed.has(a.agent))
       || a.messages.size - b.messages.size || a.turns.length - b.turns.length || a.agent.localeCompare(b.agent));
     for (const worker of workers) {
-      const stats = workerStats(worker, booked);
+      const stats = missingOwner && !completed.has(worker.agent) ? undefined : workerStats(worker, booked);
       if (stats || booked.tokens) Object.assign(agents.get(worker.agent), stats || unknownUsage);
     }
     if (agents.size) info.agents = [...agents.values()];
@@ -307,24 +300,25 @@ function indexThreads(dir, projects, live, desktop = desktopRoot(projects)) {
     try { if (text) Object.assign(index, JSON.parse(text)); } catch { /* Rebuild a damaged cache. */ }
     if (full) {
       // A save may have landed during the transcript scan. Recheck under the writer lock.
-      const currentRows = savedRows(dir, new Set([...known, ...Object.keys(index)]));
+      const currentRows = savedRows(dir, new Set([...known, ...Object.keys(index)]), reader);
       for (const id of new Set([...Object.keys(index), ...found.keys()])) {
         const row = currentRows.get(id) || currentRows.get(id.slice(0, 8));
         if (!row) delete index[id];
         if (!row || row !== (wanted.get(id) || wanted.get(id.slice(0, 8)))) found.delete(id);
+        else if (!found.has(id)) found.set(id, {});
       }
     }
     for (const [id, info] of found) {
       const row = wanted.get(id) || wanted.get(id.slice(0, 8));
       const previous = index[id];
-      if (previous?.liveKey && previous.liveKey !== rowKey(row)) {
+      if (previous?.savedKey && previous.savedKey !== rowKey(row)) {
         delete previous.liveKey;
         for (const w of previous.agents || []) Object.assign(w, unknownUsage, { completed: false });
       }
       // Reassign all estimates together. Only completed hook counters survive a missing log.
-      if (full || (live?.agentId && importUsageRef(row))) {
+      if (previous?.agents && (full || (live?.agentId && importUsageRef(row)))) {
         for (const w of previous?.agents || []) {
-          if (!w.completed && w.started) Object.assign(w, unknownUsage);
+          if (!w.completed && w.started && !(live && id === current && !previous.liveKey)) Object.assign(w, unknownUsage);
         }
       }
       const merged = merge(previous, info);

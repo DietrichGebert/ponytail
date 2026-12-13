@@ -1,6 +1,7 @@
 // The task board: one self-contained HTML page built from the band's CSV ledgers.
 // No server and no network: inline CSS, inline SVG and a few lines of script.
 
+import { parseCsv, taskReader, snapshots } from './rows.mjs'
 import { navigation } from './navigation.mjs'
 import { LOGO_PATHS, LOGO_VIEWBOX } from './logo'
 
@@ -33,61 +34,11 @@ export type Task = {
   model: string
 }
 
-// RFC 4180 rows: quoted fields may hold commas, doubled quotes and line breaks.
-export function parseCsv(text: string): string[][] {
-  const rows: string[][] = []
-  let row: string[] = []
-  let field = ''
-  let quoted = false
-  // Ponytail writes LF or CRLF. Old unquoted titles can contain a lone CR.
-  const crOnly = !text.includes('\n')
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i]
-    if (quoted) {
-      if (c === '"' && text[i + 1] === '"') {
-        field += '"'
-        i++
-      } else if (c === '"') quoted = false
-      else field += c
-    } else if (c === '"') quoted = true
-    else if (c === ',') {
-      row.push(field)
-      field = ''
-    } else if (c === '\n' || (c === '\r' && (crOnly || text[i + 1] === '\n'))) {
-      if (c === '\r' && text[i + 1] === '\n') i++
-      row.push(field)
-      if (row.some(f => f !== '')) rows.push(row)
-      row = []
-      field = ''
-    } else field += c
-  }
-  row.push(field)
-  if (row.some(f => f !== '')) rows.push(row)
-  return rows
-}
+export { parseCsv }
 
 export function tasksFrom(text: string): Task[] {
   const [head, ...rows] = parseCsv(text)
-  if (!head?.includes('key') || !head.includes('cost_usd')) return []
-  const at = (row: string[], col: string) => row[head.indexOf(col)] ?? ''
-  const num = (row: string[], col: string) => {
-    const value = at(row, col).trim()
-    return value ? Number(value) : NaN
-  }
-  return rows.flatMap(row => {
-    // The importer leaves the cost cell empty when pricing is unavailable.
-    const cost = row[head.indexOf('cost_usd')] === '' ? null : num(row, 'cost_usd')
-    const turns = num(row, 'turns'), agentMinutes = num(row, 'agent_minutes'), tokens = num(row, 'tokens_total')
-    const reuse = at(row, 'reuse_pct') === '' ? null : num(row, 'reuse_pct')
-    const started = at(row, 'started')
-    const date = started.slice(0, 10)
-    const midnight = new Date(date + 'T00:00:00Z')
-    if (!Number.isFinite(midnight.getTime()) || midnight.toISOString().slice(0, 10) !== date) return []
-    if (!at(row, 'key').trim() || ![cost ?? 0, turns, agentMinutes, tokens, reuse ?? 0].every(n => Number.isFinite(n) && n >= 0)) return []
-    if (!Number.isSafeInteger(turns) || !Number.isSafeInteger(tokens) || (reuse !== null && reuse > 100)) return []
-    return [{ key: at(row, 'key'), started, project: at(row, 'project'), name: at(row, 'name'), cost, turns, agentMinutes, tokens, reuse,
-      tests: at(row, 'tests'), level: at(row, 'level'), model: at(row, 'model') }]
-  })
+  return rows.map(taskReader(head)).filter(Boolean)
 }
 
 type Worker = { started?: string, turns?: number, tokens?: number, agentMinutes?: number, id: string, agentType?: string, description?: string, model?: string, parentAgentId?: string }
@@ -98,43 +49,9 @@ type Thread = Task & Activity & { id?: string, snapshots?: Task[] }
 function threads(tasks: Task[], metadata: string): Thread[] {
   let index: Record<string, Activity> = {}
   try { if (metadata) index = JSON.parse(metadata) || {} } catch { /* The CSVs still work without the index. */ }
-  const short = new Map<string, string>()
-  const session = (key: string) => key.replace(/-\d+$/, '')
-  const uuid = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i
-  const keys = new Set(tasks.map(t => t.key))
-  const sessions = new Set(tasks.map(t => session(t.key)))
-  const starts = new Map<string, string>()
-  for (const key of keys) {
-    const prefix = session(key)
-    if (prefix.length === 8) starts.set(prefix, starts.has(prefix) ? '' : key)
-  }
-  for (const id of new Set([...Object.keys(index), ...sessions])) {
-    if (!uuid.test(id)) continue
-    const prefix = id.slice(0, 8)
-    short.set(prefix, short.has(prefix) ? '' : id)
-  }
-  const groups = new Map<string, Task[]>()
   const result: Thread[] = []
-  for (const task of tasks) {
-    const key = session(task.key)
-    let id = key
-    if (key.length === 8) {
-      const full = short.get(key)
-      // Join only a verified transcript with a compatible start. Otherwise use the whole saved key.
-      const uniqueStart = full && !sessions.has(full) && starts.get(key)
-      id = full && Object.hasOwn(index, full) && (uniqueStart || keys.has(full + task.key.slice(8))) ? full : task.key
-    } else if (!uuid.test(key) && !Object.hasOwn(index, key)) {
-      result.push(task)
-      continue
-    }
-    const group = groups.get(id)
-    if (group) group.push(task)
-    else groups.set(id, [task])
-  }
-  for (const [id, group] of groups) {
-    // Project moves can leave overlapping snapshots. Keep a single set of counters.
-    const [main, ...others] = group.sort((a, b) => b.turns - a.turns || b.tokens - a.tokens)
-    if (id === main.key && session(main.key).length === 8) {
+  for (const { id, rows: [main, ...others] } of snapshots(tasks, new Set(Object.keys(index)))) {
+    if (!id) {
       result.push(others.length ? { ...main, snapshots: others } : main)
       continue
     }

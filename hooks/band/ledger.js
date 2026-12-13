@@ -408,10 +408,12 @@ function adoptTask({ file, key, legacyKey, project }) {
 
 module.exports = { atomicWrite, updateLedger, upsertLedger, ledgerRows, rowKey, csvField, importUsageRef };
 
-if (require.main === module) {
+if (require.main === module) main();
+
+async function main() {
   try {
     const input = JSON.parse(fs.readFileSync(0, 'utf8'));
-    if (input.indexThreads) require('./threads').indexThreads(input.dir, input.projects);
+    if (input.indexThreads) await require('./threads').indexThreads(input.dir, input.projects);
     else if (input.read && input.claimLegacy && input.project !== undefined) process.stdout.write(JSON.stringify(adoptTask(input)));
     else if (input.read) process.stdout.write(readTask(input));
     else {
@@ -424,7 +426,7 @@ if (require.main === module) {
       });
       input.row = upsertLedger(input.file, input.header, input.key, input.row, input.legacyKey, input.restoredKey, refresh);
       if (input.projects) {
-        try { require('./threads').indexThreads(path.dirname(input.file), input.projects, input); }
+        try { await require('./threads').indexThreads(path.dirname(input.file), input.projects, input); }
         catch (e) { process.stderr.write('Board metadata unavailable: ' + e.message + '\n'); }
       }
     }

@@ -389,11 +389,13 @@ test('distinct snapshots of the same key are preserved if their overlap is unkno
   assert.equal(fs.readFileSync(file, 'utf8'), HEADER + '\ns-1,new totals\n');
 });
 
+const boardRow = key => key + ',2026-10-01 10:00,shop,same-title,1,1,5.0,100,0,,,,,,full,test,';
+
 test('the board indexes only recorded chats, their workers and benchmark series without editing CSVs', async t => {
   const dir = tempDir(t), projects = path.join(dir, 'projects');
   const chat = '11111111-2222-4333-8444-555555555555', run = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
   const file = path.join(dir, 'shop.csv');
-  const csv = HEADER + '\n11111111-1,chat\naaaaaaaa-2,run\n';
+  const csv = [CSV_HEADER, boardRow('11111111-1'), boardRow('aaaaaaaa-2'), ''].join('\n');
   fs.writeFileSync(file, csv);
   const logs = path.join(projects, '-repo-shop'), workers = path.join(logs, chat, 'subagents');
   fs.mkdirSync(workers, { recursive: true });
@@ -416,7 +418,7 @@ test('the board indexes only recorded chats, their workers and benchmark series 
     { id: 'one' }, { id: 'two', description: 'Check the chart', parentAgentId: 'one' },
   ]);
   if (process.platform !== 'win32') assert.equal(fs.statSync(index).mode & 0o077, 0);
-  const live = { file, header: HEADER, projects, key: chat + '-1', row: chat + '-1,updated', workers: [{ id: 'one' }, { id: 'three' }] };
+  const live = { file, header: CSV_HEADER, projects, key: chat + '-1', row: boardRow(chat + '-1').replace(',1,5.0,', ',2,5.0,'), workers: [{ id: 'one' }, { id: 'three' }] };
   await runWriter({ ...live, transcript });
   await runWriter(live);
   assert.deepEqual(read()[chat].agents.map(a => a.id).sort(), ['one', 'three', 'two']);
@@ -434,7 +436,7 @@ test('a worker log ahead of its live save cannot replace completed usage on refr
   fs.writeFileSync(transcript, '');
   const worker = { id: 'one', started: '2026-10-01 10:00', turns: 1, tokens: 11, agentMinutes: 1 };
   const row = 'chat-1,2026-10-01 10:00,shop,task,1,1,2.0,22,0,,,,,,full,test,';
-  await runWriter({ dir, file: path.join(dir, 'shop.csv'), header: require('../hooks/ponytail-band-import').CSV_HEADER,
+  await runWriter({ dir, file: path.join(dir, 'shop.csv'), header: CSV_HEADER,
     key: 'chat-1', row, transcript, workers: [worker], projects });
   const reply = { type: 'assistant', timestamp: '2026-10-01T10:01:00Z', message: { id: 'm', model: 'test', usage: { input_tokens: 511 } } };
   fs.writeFileSync(path.join(sub, 'agent-one.jsonl'), JSON.stringify(reply));
@@ -444,11 +446,11 @@ test('a worker log ahead of its live save cannot replace completed usage on refr
   const { chat } = JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8'));
   assert.deepEqual(chat.agents.map(w => [w.id, w.tokens]), [['one', 11], ['two', null]]);
   const updated = { ...worker, turns: 2, tokens: 33 };
-  await runWriter({ file: path.join(dir, 'shop.csv'), header: require('../hooks/ponytail-band-import').CSV_HEADER,
+  await runWriter({ file: path.join(dir, 'shop.csv'), header: CSV_HEADER,
     key: 'chat-1', row: row.replace(',22,', ',44,'), transcript, workers: [updated], projects });
   await runWriter({ indexThreads: true, dir, projects });
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8')).chat.agents[0].tokens, 33);
-  await runWriter({ file: path.join(dir, 'shop.csv'), header: require('../hooks/ponytail-band-import').CSV_HEADER,
+  await runWriter({ file: path.join(dir, 'shop.csv'), header: CSV_HEADER,
     key: 'chat-2', row: row.replace('chat-1', 'chat-2').replace(',1,2.0,22,', ',2,2.0,55,'), transcript, workers: [], projects });
   await runWriter({ indexThreads: true, dir, projects });
   const next = JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8')).chat;
@@ -462,31 +464,53 @@ test('a higher-turn short row limits worker usage even when a full ledger key ex
   fs.mkdirSync(sub, { recursive: true });
   fs.writeFileSync(path.join(folder, id + '.jsonl'), '');
   const row = (key, turns, tokens) => key + '-1,2026-10-01 10:00,shop,task,1,' + turns + ',2.0,' + tokens + ',0,,,,,,full,test,';
-  fs.writeFileSync(path.join(dir, 'shop.csv'), [require('../hooks/ponytail-band-import').CSV_HEADER,
+  fs.writeFileSync(path.join(dir, 'shop.csv'), [CSV_HEADER,
     row(id, 1, 42), row(id.slice(0, 8), 2, 22)].join('\n'));
   fs.writeFileSync(path.join(sub, 'agent-one.jsonl'), JSON.stringify({ type: 'assistant', timestamp: '2026-10-01T10:01:00Z',
     message: { id: 'm', model: 'test', usage: { input_tokens: 31 } } }));
   await runWriter({ indexThreads: true, dir, projects });
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8'))[id].agents[0].tokens, null);
-  await runWriter({ file: path.join(dir, 'shop.csv'), header: require('../hooks/ponytail-band-import').CSV_HEADER, projects,
+  await runWriter({ file: path.join(dir, 'shop.csv'), header: CSV_HEADER, projects,
     key: id + '-1', row: row(id, 1, 42), transcript: path.join(folder, id + '.jsonl'),
     workers: [{ id: 'one', started: '2026-10-01 10:00', turns: 1, tokens: 31, agentMinutes: 1 }] });
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8'))[id].agents[0].tokens, null);
   fs.writeFileSync(path.join(folder, id.slice(0, -1) + '2.jsonl'), '');
-  fs.writeFileSync(path.join(dir, 'shop.csv'), [require('../hooks/ponytail-band-import').CSV_HEADER,
-    row(id, 1, 12), row(id.slice(0, 8), 3, 56)].join('\n'));
+  fs.writeFileSync(path.join(dir, 'shop.csv'), [CSV_HEADER,
+    row(id, 1, 12), row(id.slice(0, 8), 3, 56), row(id, 4, 123).replace(',1,4,', ',oops,4,')].join('\n'));
   await runWriter({ indexThreads: true, dir, projects });
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8'))[id].agents[0].tokens, null);
 });
 
-test('origin and desktop IDs identify real chats, side sessions and worker counters independently of folder names', t => {
+test('resume preserves old worker usage and a new snapshot cannot inherit it from a missing transcript', async t => {
+  const dir = tempDir(t), projects = path.join(dir, 'projects'), folder = path.join(projects, 'shop');
+  const sub = path.join(folder, 'chat', 'subagents'), transcript = path.join(folder, 'chat.jsonl');
+  const file = path.join(dir, 'shop.csv'), index = path.join(dir, 'board-threads.json');
+  fs.mkdirSync(sub, { recursive: true });
+  fs.writeFileSync(transcript, '');
+  const reply = { type: 'assistant', timestamp: '2026-10-01T10:01:00Z', message: { id: 'm', model: 'test', usage: { input_tokens: 11 } } };
+  fs.writeFileSync(path.join(sub, 'agent-one.jsonl'), JSON.stringify(reply));
+  const row = boardRow('chat-1');
+  fs.writeFileSync(file, [CSV_HEADER, row].join('\n'));
+  const refresh = async () => {
+    await runWriter({ indexThreads: true, dir, projects });
+    return JSON.parse(fs.readFileSync(index, 'utf8')).chat.agents[0].tokens;
+  };
+  assert.equal(await refresh(), 11);
+  await runWriter({ file, header: CSV_HEADER, key: 'chat-1', row: row.replace(',1,5.0,', ',2,5.0,'), transcript, workers: [], projects });
+  assert.equal(await refresh(), 11);
+  fs.unlinkSync(transcript);
+  fs.appendFileSync(file, boardRow('chat-2').replace(',1,5.0,', ',3,5.0,') + '\n');
+  assert.equal(await refresh(), null);
+});
+
+test('origin and desktop IDs identify real chats, side sessions and worker counters independently of folder names', async t => {
   const { indexThreads } = require('../hooks/band/threads');
   const dir = tempDir(t), projects = path.join(dir, 'projects'), desktop = path.join(dir, 'desktop');
   const logs = path.join(projects, 'same-folder'), app = path.join(desktop, 'account', 'workspace');
   fs.mkdirSync(logs, { recursive: true });
   fs.mkdirSync(app, { recursive: true });
   const ids = ['main', 'side', 'job', 'unknown', 'linked', 'archived'];
-  fs.writeFileSync(path.join(dir, 'shop.csv'), [HEADER, ...ids.map(id => id + '-1,same-title')].join('\n'));
+  fs.writeFileSync(path.join(dir, 'shop.csv'), [CSV_HEADER, ...ids.map(id => boardRow(id + '-1'))].join('\n'));
   const save = (file, ...records) => fs.writeFileSync(file, records.map(r => JSON.stringify(r)).join('\n'));
   for (const [id, turnOrigin] of [['main', 'human'], ['side', 'host_synthetic'], ['job', 'sdk'], ['unknown'], ['linked', 'sdk']]) {
     save(path.join(logs, id + '.jsonl'), { type: 'user', isMeta: true, turnOrigin: 'human' },
@@ -507,7 +531,7 @@ test('origin and desktop IDs identify real chats, side sessions and worker count
   const reply = { ...worker, type: 'assistant', timestamp: '2026-12-10T00:01:00Z',
     message: { id: 'm', model: 'test', usage: { input_tokens: 4, output_tokens: 6 } } };
   save(path.join(sub, 'agent-a.jsonl'), { ...worker, type: 'user', timestamp: '2026-12-10T00:00:00Z' }, reply, reply);
-  indexThreads(dir, projects, undefined, desktop);
+  await indexThreads(dir, projects, undefined, desktop);
   const data = JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8'));
   assert.equal(data.main.kind, 'chat');
   assert.equal(data.archived.kind, 'chat');
@@ -522,12 +546,12 @@ test('origin and desktop IDs identify real chats, side sessions and worker count
   assert.ok(!JSON.stringify(data).includes('same prompt'));
   const transcript = path.join(logs, 'unknown.jsonl');
   save(transcript, { type: 'user', timestamp: '2026-12-10T00:00:00Z' });
-  indexThreads(dir, projects, { key: 'unknown-1', interactive: true, transcript }, desktop);
-  indexThreads(dir, projects, undefined, desktop);
+  await indexThreads(dir, projects, { key: 'unknown-1', interactive: true, transcript }, desktop);
+  await indexThreads(dir, projects, undefined, desktop);
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8')).unknown.kind, 'chat');
 });
 
-test('worktree copies keep the first origin, repository and each distinct worker reply on refresh', t => {
+test('worktree copies keep the first origin, repository and each distinct worker reply on refresh', async t => {
   const { indexThreads } = require('../hooks/band/threads');
   const dir = tempDir(t), projects = path.join(dir, 'projects'), desktop = path.join(dir, 'desktop');
   const repo = path.join(dir, 'shop'), cwd = path.join(repo, 'src');
@@ -536,8 +560,8 @@ test('worktree copies keep the first origin, repository and each distinct worker
   const app = path.join(desktop, 'account', 'workspace');
   fs.mkdirSync(app, { recursive: true });
   fs.writeFileSync(path.join(app, 'desk.json'), JSON.stringify({ sessionId: 'desk', cliSessionId: 'chat', cwd }));
-  const row = 'chat-1,chat';
-  fs.writeFileSync(path.join(dir, 'shop.csv'), [HEADER, row, 'job-1,job', 'unknown-1,unknown'].join('\n'));
+  const row = boardRow('chat-1');
+  fs.writeFileSync(path.join(dir, 'shop.csv'), [CSV_HEADER, row, boardRow('job-1'), boardRow('unknown-1')].join('\n'));
   const timestamp = n => new Date(n * 1000).toISOString();
   const prompt = (time, turnOrigin) => ({ type: 'user', timestamp: timestamp(time), turnOrigin });
   const pair = n => [prompt(n), { type: 'assistant', timestamp: timestamp(n + 1),
@@ -553,7 +577,7 @@ test('worktree copies keep the first origin, repository and each distinct worker
   const transcript = path.join(projects, '20', 'chat.jsonl');
   const resumed = { key: 'chat-1', row, transcript, workers: [{ id: 'a', turns: 1, tokens: 20 }] };
   for (const live of [undefined, resumed, { ...resumed, agentId: 'a' }, resumed]) {
-    indexThreads(dir, projects, live, desktop);
+    await indexThreads(dir, projects, live, desktop);
     const { chat, job, unknown } = JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8'));
     assert.equal(unknown.kind, undefined);
     assert.deepEqual([chat.kind, chat.project, job.kind], ['chat', 'shop', 'automated']);

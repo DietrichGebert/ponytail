@@ -296,9 +296,9 @@ async function start($: EngineInterface, options: Options): Promise<Map<string, 
     if (csv && options.ledger !== false) {
       try {
         const saved = JSON.parse(await $.fs.read(`${dir}/board-threads.json`))[session]
-        if ((saved?.liveKey === key || saved?.receiptKey === key) && Array.isArray(saved.agents)) {
+        if (saved?.savedKey === key && Array.isArray(saved.agents)) {
           for (const w of saved.agents) {
-            if ((w?.completed !== true && saved.receiptKey !== key) || typeof w?.id !== 'string' || typeof w.started !== 'string') continue
+            if (typeof w?.id !== 'string' || typeof w.started !== 'string') continue
             const { id, started, turns, tokens, agentMinutes } = w
             if ([turns, tokens, agentMinutes].every(n => Number.isFinite(n) && n >= 0)) {
               workers.push({ id, started, turns, tokens, agentMinutes })
