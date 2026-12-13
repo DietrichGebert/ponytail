@@ -364,7 +364,8 @@ const APP = `(function () {
     var firstMetric = METRICS.sessions
     firstMetric.label = overview ? 'Threads' : single ? 'Turns' : bench ? 'Runs' : 'Sessions'
     firstMetric.pick = single ? function (t) { return t.turns } : function () { return 1 }
-    byId('crumb').textContent = ({chat: 'Thread', child: 'Subchat', agent: 'Subagent', run: 'Benchmark run', batch: 'Benchmark series'})[item.kind] || 'Projects'
+    byId('crumb').textContent = tree.more.includes(item) ? item.label
+      : ({chat: 'Thread', child: 'Subchat', agent: 'Subagent', session: 'Session', run: 'Benchmark run', batch: 'Benchmark series'})[item.kind] || 'Projects'
     byId('title').textContent = item.label
     var note = [overview ? plural(threadCount(list), 'thread') : single ? (item.owner || item.rows[0]).project : plural(list.length, bench ? 'run' : 'session'),
       overview && list.length > threadCount(list) && plural(list.length - threadCount(list), 'subchat'),

@@ -375,7 +375,7 @@ test('a worker turn ending in an error keeps its time and contributes no billed 
 });
 
 test('a worker copy keeps just the work after the measured main intervals', async t => {
-  const { write, rows, board } = fixture(t);
+  const { write, rows, board, csv, dir } = fixture(t);
   const main = [prompt('00:00', 'Main'), priced('00:10', 'shared', 11)];
   const error = { type: 'assistant', uuid: 'local-error', timestamp: at('01:10'), message: { model: '<synthetic>' } };
   const failed = [...main, error];
@@ -391,6 +391,12 @@ test('a worker copy keeps just the work after the measured main intervals', asyn
   assert.deepEqual(rows().map(r => [r.agent_minutes, +r.tokens_total, +r.turns]), [['1.3', 22, 1]]);
   const [detail] = (await board()).aaaa.agents;
   assert.deepEqual([detail.turns, detail.agentMinutes * 60, detail.tokens], [1, 10, 11]);
+  // An older live SDK run has no import receipt or human prompt.
+  fs.writeFileSync(path.join(dir, 'shop.csv'), csv().replace(rows()[0].import_usage, '').replace(',import,', ',full,'));
+  write('aaaa', failed.map(r => ({ ...r, turnOrigin: 'sdk', origin: undefined })));
+  const automated = (await board()).aaaa;
+  const [copy] = automated.agents;
+  assert.deepEqual([automated.kind, copy.turns, copy.agentMinutes * 60, copy.tokens], ['automated', 1, 10, 11]);
 });
 
 test('a later worker extends a main reply after the main transcript is removed', async t => {

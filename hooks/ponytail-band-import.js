@@ -483,7 +483,8 @@ function workerReceipt(row, dir, sources, session) {
     const file = path.join(folder, session + '.jsonl');
     if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue;
     const records = readRecords(file);
-    const info = sessionInfo(records);
+    // A recorded automated run owns its main intervals just like an interactive chat.
+    const info = sessionInfo(records, startsTurn);
     for (const r of records) if (reply(r) && r.message.id && !main.has(r.message.id)) main.set(r.message.id, []);
     if (!info) continue;
     for (const [id, ranges] of info.agentWork) main.set(id, (main.get(id) || []).concat(ranges));

@@ -497,9 +497,14 @@ test('resume indexes old worker logs before the first live save, with or without
     if (short) await runWriter({ indexThreads: true, dir, projects });
     const result = JSON.parse(await runWriter({ read: true, claimLegacy: true, file, project: 'shop', key, legacyKey, projects }));
     assert.equal(result.workers[0].tokens, 11);
-    await runWriter({ file, header: CSV_HEADER, key, projects, row: boardRow(key).replace(',1,5.0,', ',2,5.0,'), workers: result.workers });
+    const next = { ...reply, message: { ...reply.message, id: 'm2', usage: { input_tokens: 22 } } };
+    fs.appendFileSync(worker, '\n' + JSON.stringify(next));
+    fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('100,0', '122,0')].join('\n'));
+    const resumed = JSON.parse(await runWriter({ read: true, claimLegacy: true, file, project: 'shop', key, legacyKey, projects }));
+    assert.equal(resumed.workers[0].tokens, 33);
+    await runWriter({ file, header: CSV_HEADER, key, projects, row: boardRow(key).replace(',1,5.0,100,', ',2,5.0,133,'), workers: resumed.workers });
     await runWriter({ indexThreads: true, dir, projects });
-    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8'))[id].agents[0].tokens, 11);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8'))[id].agents[0].tokens, 33);
   }
 });
 

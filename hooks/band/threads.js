@@ -176,7 +176,7 @@ function liveWorkers(info, previous, task, live) {
   if (!info.agents && !live?.workers?.length) return;
   const workers = new Map((info.agents || []).map(w => [w.id, w]));
   const completed = new Map();
-  const legacy = !imported && live && !previous?.liveKey && previous?.savedKey === key;
+  const legacy = !imported && live && !live.restore && !previous?.liveKey && previous?.savedKey === key;
   for (const w of previous?.agents || []) {
     if ((w.completed && previous.liveKey === key) || (legacy && w.started)) completed.set(w.id, w);
   }
@@ -221,7 +221,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
   try { cached = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* Rebuild from ledgers. */ }
   const full = !live || !cached;
   const current = live?.key.replace(/-\d+$/, '');
-  if (live?.restore && cached?.[current]?.savedKey === live.key) return cached[current];
+  if (live?.restore && cached?.[current]?.liveKey === live.key && cached[current].savedKey === live.key) return cached[current];
   if (full) {
     for (const project of entries(projects)) {
       if (!project.isDirectory()) continue;
@@ -319,9 +319,9 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
         for (const w of previous.agents || []) Object.assign(w, unknownUsage, { completed: false });
       }
       // Reassign all estimates together. Only completed hook counters survive a missing log.
-      if (previous?.agents && (full || (live?.agentId && importUsageRef(task.raw)))) {
-        for (const w of previous?.agents || []) {
-          if (!w.completed && w.started && !(live && id === current && !previous.liveKey)) Object.assign(w, unknownUsage);
+      if (previous?.agents && (full || live?.restore || (live?.agentId && importUsageRef(task.raw)))) {
+        for (const w of previous.agents) {
+          if (!w.completed && w.started && !(live?.row && id === current && !previous.liveKey)) Object.assign(w, unknownUsage);
         }
       }
       const merged = merge(previous, info);
