@@ -443,7 +443,7 @@ function unpaidAgentTime(turns, booked = new Map(), savedTraces = [], idleMs = I
 const rangeMs = ranges => ranges.reduce((sum, [from, to]) => sum + to - from, 0);
 
 // A worker's usage is a drill-down into its owner's counters. Its transcript has no separate bill.
-function workerLog(files, agent, booked) {
+function workerLog(files, agent, booked, paidTokens) {
   const source = path.basename(files[0]);
   const copies = files.map(file => readRecords(file).filter(r => !r.agentId || r.agentId === agent));
   const saved = !Number.isFinite(booked.cutoffMs) ? copies : copies.map(copy => {
@@ -480,7 +480,9 @@ function workerLog(files, agent, booked) {
     // A fork may retain only the last update of a reply paid for in the parent.
     const ranges = booked.timed && booked.work.get(id);
     const times = booked.replyTimes.get(id);
-    if (tokenCount(usage) === 0 || (times?.seen.has(ms(r)) && ranges?.length && ranges.every(([from]) => from >= times.first))) {
+    const count = tokenCount(usage);
+    if (count === 0) booked.measuredZero.add(id);
+    else if (times?.seen.has(ms(r)) && ((ranges?.length && ranges.every(([from]) => from >= times.first)) || paidTokens(id) >= count)) {
       booked.measuredZero.add(id);
     }
   }
@@ -635,6 +637,19 @@ function workerStats(worker, booked) {
   for (const id of owned) booked.claimed.set(id, (booked.claimed.get(id) || []).concat(earned.get(id) || []));
   for (const turn of active) booked.traces.push(turn.trace);
   return snapshot();
+}
+
+// A fork can restore the missing prompt for a reply already paid for in another chat.
+function paidReplies(dir, rows) {
+  const paid = new Map();
+  for (const { raw } of rows) {
+    let receipt;
+    try { receipt = readReceipt(raw, dir); } catch { continue; }
+    for (const item of receipt?.items || []) {
+      if (Array.isArray(item) && item[1]) paid.set(item[0], (paid.get(item[0]) || 0) + item[1]);
+    }
+  }
+  return paid;
 }
 
 // The receipt covers the whole session. Reserve the main chat's work before attributing worker time.
@@ -1580,7 +1595,7 @@ function run() {
   return { sessions: loaded.length, added };
 }
 
-module.exports = { projectOf, workerLog, workerStats, workerReceipt, combinedMessages, startsTurn, human, fromSdk, CSV_HEADER, PRICES, replyCost, sessionStats, csvRow, mergeRows, readRecords, liveReceipt, run };
+module.exports = { projectOf, workerLog, workerStats, workerReceipt, paidReplies, tokenCount, combinedMessages, startsTurn, human, fromSdk, CSV_HEADER, PRICES, replyCost, sessionStats, csvRow, mergeRows, readRecords, liveReceipt, run };
 
 if (require.main === module) {
   const { sessions, added } = run();

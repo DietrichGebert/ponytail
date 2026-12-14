@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const { startsTurn, human, fromSdk, projectOf, workerLog, workerStats, workerReceipt, combinedMessages } = require('../ponytail-band-import');
+const { startsTurn, human, fromSdk, projectOf, workerLog, workerStats, workerReceipt, paidReplies, tokenCount, combinedMessages } = require('../ponytail-band-import');
 const { updateLedger, importUsageRef } = require('./ledger');
 
 function entries(dir) {
@@ -280,6 +280,8 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
   const known = new Set([...Object.keys(cached || {}), ...folders.keys(), ...chats.keys()]);
   if (current) known.add(current);
   const wanted = savedRows(dir, known, reader);
+  let paid;
+  const paidTokens = id => (paid ??= paidReplies(dir, wanted.values())).get(id);
   const saved = wanted.get(current);
   if (live?.restore && saved?.key === live.key && !importUsageRef(saved.raw) && matchesLive(cached?.[current], saved)) return cached[current];
   if (live?.row && wanted.get(current)?.raw !== live.row) {
@@ -328,7 +330,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     }
     const workers = [];
     for (const [agent, files] of logs) {
-      try { workers.push(workerLog(files, agent, booked)); }
+      try { workers.push(workerLog(files, agent, booked, paidTokens)); }
       catch { /* A missing worker file still has a label. */ }
     }
     // Without a completed owner's log, another log may be a copy of the same replies.
@@ -419,8 +421,15 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
         Object.assign(entry, measured ? stats : unknownUsage);
       }
     }
+    function canReachTotal() {
+      let total = task.mainTokens;
+      for (const [id, message] of booked.best || workers[0].messages) {
+        if (!main.claimed.has(id)) total += tokenCount(message.usage || {});
+      }
+      return total >= task.tokens;
+    }
     // Test the cumulative counters of each competing log, including earlier worktree copies.
-    if (booked?.timeline && !matchSavedTurns(agents, booked.timeline, task) && main) {
+    if (booked?.timeline && !matchSavedTurns(agents, booked.timeline, task) && main && canReachTotal()) {
       const worktrees = new Map(), earliest = new Map(), candidates = [];
       for (const w of workers) {
         if (w.versions) for (const v of w.versions) {
