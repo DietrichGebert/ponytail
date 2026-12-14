@@ -777,11 +777,13 @@ test('the board can show a worker log without adding it to an older save or rest
     // The child's stale copy plus a later update can also fit both totals.
     const early = [prompt('01:00'), reply('01:30', 'shared', 10)];
     write(child, early);
-    write(owner, [...early, reply('02:00', 'shared', 20)]);
     write(longer, [prompt('03:00'), reply('03:30', 'x', 9), reply('04:00', 'x', 19)]);
-    fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '1.7,149')].join('\n'));
-    const later = JSON.parse(await runWriter(request)).workers;
-    assert.deepEqual(later.map(w => [w.id, w.tokens, w.agentMinutes]).sort(), [['a', 9, 0.5], [id, 20, 1]]);
+    for (const [tail, totals, tokens, minutes] of [[[], '1.7,149', 20, 1], [[reply('02:30', 'next', 5)], '2.2,154', 25, 1.5]]) {
+      write(owner, [...early, reply('02:00', 'shared', 20), ...tail]);
+      fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', totals)].join('\n'));
+      const later = JSON.parse(await runWriter(request)).workers;
+      assert.deepEqual(later.map(w => [w.id, w.tokens, w.agentMinutes]).sort(), [['a', 9, 0.5], [id, tokens, minutes]]);
+    }
     fs.unlinkSync(longer);
     fs.unlinkSync(meta);
     fs.unlinkSync(path.join(dir, 'board-threads.json'));

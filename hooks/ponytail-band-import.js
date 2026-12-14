@@ -621,13 +621,13 @@ function workerStats(worker, booked) {
     const claims = booked.timeline ? [] : undefined;
     for (const id of ids) {
       if (!pending.delete(id)) continue;
-      claims?.push([id, earned.get(id) || []]);
-      for (const [from, to] of earned.get(id) || []) {
+      const message = billable.get(id), ranges = earned.get(id) || [];
+      claims?.push([id, ranges, message]);
+      for (const [from, to] of ranges) {
         agentMs += to - from;
         start = Math.min(start, from);
         end = Math.max(end, to);
       }
-      const message = billable.get(id);
       if (!message) continue;
       const u = message.usage;
       if (booked.tokens) tokens += booked.tokens.get(id);
