@@ -557,6 +557,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       for (const step of booked.timeline) byAgent.get(step.agent)?.push(step);
       return true;
     }
+    const events = main && workers.flatMap(w => w.changes || []);
     let match;
     function matches(timeline) {
       const saved = matchSavedTurns(timeline, task);
@@ -564,13 +565,14 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       // Another reply or tool result can keep an earlier turn open past this save.
       let until = -Infinity;
       for (const stats of saved.values()) until = Math.max(until, stats.end);
-      const claimed = new Set();
+      const claimed = new Map();
       for (const { agent, stats, claims } of timeline) {
-        if (stats.turns <= saved.get(agent)?.turns) for (const [id] of claims) claimed.add(id);
+        if (stats.turns <= saved.get(agent)?.turns) for (const [id] of claims) claimed.set(id, stats.end);
       }
       if (!match || claimed.size > match.count) match = { saved, timeline, count: claimed.size };
-      for (const [id, m] of booked.best || workers[0]?.messages || []) {
-        if (m.firstMs < until && !main?.claimed.has(id) && !claimed.has(id)) return false;
+      // An old copy can claim the right reply ID and still miss an update before the save.
+      for (const { id, at } of events || []) {
+        if (at < until && at > (claimed.get(id) ?? -Infinity)) return false;
       }
       match = { saved, timeline };
       return true;
@@ -633,20 +635,25 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
         yield* groups;
         if (shared.size) yield new Map();
         yield* candidates;
+        // After the combined count exceeds the save, only ties at that instant can still fit.
+        let cutoff = Infinity;
+        if (workers.every(w => !w.unordered)) {
+          const seen = new Map();
+          let total = task.mainTokens;
+          for (const { id, at, tokens } of events.sort((a, b) => a.at - b.at)) {
+            const prior = seen.get(id) || 0;
+            if (tokens <= prior) continue;
+            total += tokens - prior;
+            if (total > task.tokens) { cutoff = at; break; }
+            seen.set(id, tokens);
+          }
+        }
         // Walk updates backwards. Keep one prefix per worker and stop at the first exact match.
-        const finished = workers.flatMap(w => w.unordered ? [] : reuse.get(w)?.slice(-1) || [])
-          .sort((a, b) => a.stats.end - b.stats.end);
         const changes = workers.flatMap(w => {
           let updates = w.revisions || [];
-          // Earlier independent workers already spent part of this prefix's token budget.
-          let budget = task.tokens - task.mainTokens, i = 0;
-          if (!w.unordered) updates = updates.filter(r => {
-            while (i < finished.length && finished[i].stats.end < r.lastReply) {
-              const { agent, stats } = finished[i++];
-              if (agent !== w.agent) budget -= stats.tokens;
-            }
-            return workers.length === 1 ? r.tokens === budget : r.tokens <= budget;
-          });
+          const budget = task.tokens - task.mainTokens;
+          if (!w.unordered) updates = updates.filter(r => r.until <= cutoff &&
+            (workers.length === 1 ? r.tokens === budget : r.tokens <= budget));
           return updates.map(r => ({ ...r, w })).reverse();
         });
         // A shared reply can change between files without either file containing two versions.
