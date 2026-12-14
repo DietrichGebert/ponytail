@@ -486,19 +486,38 @@ test('the board can show a worker log without adding it to an older save or rest
   const mixed = (await refresh()).projects[0].children[0].children[0];
   assert.deepEqual(mixed.rows.map(r => [r.turns, r.tokens, r.agentMinutes * 60]), [[2, 42, 376]]);
   write(copies[1], worker);
+  for (const id of ['a', 'z']) {
+    const copy = path.join(path.dirname(copies[0]), 'agent-' + id + '.jsonl');
+    write(copy, [...worker, prompt('08:00'), reply('08:10', 'extra', 11)]);
+    const details = (await refresh()).projects[0].children[0].children;
+    const usage = name => details.find(n => n.label === 'Subagent ' + name).rows.map(r => [r.tokens, r.turns, r.agentMinutes * 60]);
+    assert.deepEqual(usage('review'), [[31, 1, 366]]);
+    assert.deepEqual(usage(id), [[11, 1, 10]]);
+    fs.unlinkSync(copy);
+  }
   for (const [level, later] of [['full', false], ['full', true], ['import', false]]) {
     write(path.join(root, 'chat.jsonl'), later ? [...main, prompt('00:30')] : main);
     const csv = [CSV_HEADER, boardRow(key).replace(',full,', ',' + level + ','), ''].join('\n');
     fs.writeFileSync(file, csv);
-    const tree = await refresh(), thread = tree.projects[0].children[0], detail = thread.children[0];
+    const tree = await refresh(), thread = tree.projects[0].children[0], detail = thread.children.find(n => n.label === 'Subagent review');
     assert.deepEqual(detail.rows.map(r => [r.turns, r.tokens, r.agentMinutes * 60, r.cost]), [[1, 31, 366, null]]);
     assert.ok(detail.fromLog);
     for (const node of [thread, tree.home, tree.more[3]]) assert.deepEqual(node.rows.map(r => r.tokens), [100]);
     assert.equal(fs.readFileSync(file, 'utf8'), csv);
     assert.deepEqual(JSON.parse(await runWriter(request)).workers, []);
   }
+  // The saved worker may grow longer than a copy after the save. It keeps its original reply.
+  fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '6.3,151')].join('\n'));
+  write(path.join(root, 'chat.jsonl'), [...main, prompt('09:00')]);
+  write(copies[1], [...worker, prompt('10:00'), reply('10:10', 'late', 7), prompt('11:00'), reply('11:10', 'later', 9)]);
+  const fork = path.join(path.dirname(copies[0]), 'agent-z.jsonl');
+  write(fork, [...worker, prompt('08:00'), reply('08:10', 'extra', 11)]);
+  const updated = (await refresh()).projects[0].children[0].children;
+  assert.deepEqual(updated.find(n => n.label === 'Subagent z').rows.map(r => r.tokens), [11]);
+  assert.deepEqual(updated.find(n => n.label === 'Subagent review').rows.map(r => r.tokens), [31]);
+  fs.unlinkSync(fork);
   for (const log of copies) fs.unlinkSync(log);
-  assert.deepEqual((await refresh()).projects[0].children[0].children[0].rows, []);
+  assert.ok((await refresh()).projects[0].children[0].children.every(n => !n.rows.length));
 });
 
 test('resume counts each main reply once before estimating older worker usage', async t => {

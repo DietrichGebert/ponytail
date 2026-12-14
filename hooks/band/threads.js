@@ -324,27 +324,33 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       const seen = new Set();
       for (let p = parents.get(w.agent); p && !seen.has(p); p = parents.get(p)) seen.add(p);
       w.depth = seen.size;
+      if (w.whole) w.whole.depth = w.depth;
     }
-    workers.sort((a, b) => Number(completed.has(b.agent)) - Number(completed.has(a.agent))
-      || a.depth - b.depth || a.messages.size - b.messages.size || a.turns.length - b.turns.length || a.agent.localeCompare(b.agent));
-    // A worker can span the last save. Keep its full log independent of the resume cutoff.
-    const history = workers.some(w => w.whole) && { claimed: new Map(booked.claimed), traces: booked.traces.slice(), timeline: [] };
-    for (const worker of workers) {
+    const order = (a, b) => Number(completed.has(b.agent)) - Number(completed.has(a.agent))
+      || a.depth - b.depth || a.messages.size - b.messages.size || a.turns.length - b.turns.length || a.agent.localeCompare(b.agent);
+    function showLog(agent, detail) {
+      if (!detail) return;
+      const { started, turns, tokens, agentMinutes } = detail;
+      const entry = agents.get(agent);
+      const prior = entry.logUsage;
+      entry.logUsage = prior ? {
+        started: prior.started < started ? prior.started : started,
+        turns: prior.turns + turns, tokens: prior.tokens + tokens,
+        agentMinutes: (duration(prior) + duration(detail)) / 60000,
+      } : { started, turns, tokens, agentMinutes };
+      entry.model ??= detail.model;
+    }
+    for (const worker of workers.sort(order)) {
       const stats = missingOwner && !completed.has(worker.agent) ? undefined : workerStats(worker, booked);
       const saved = completed.get(worker.agent);
       if (saved && (!stats || stats.tokens < saved.tokens || stats.turns < saved.turns)) missingOwner = true;
-      const entry = agents.get(worker.agent);
-      if (!booked.tokens) {
-        const detail = history ? workerStats(worker.whole || worker, history) : stats;
-        if (detail) {
-          const { started, turns, tokens, agentMinutes } = detail;
-          entry.logUsage = { started, turns, tokens, agentMinutes };
-          entry.model ??= detail.model;
-        }
-      }
-      if (stats || booked.tokens || logOnly) Object.assign(entry, logOnly ? unknownUsage : stats || unknownUsage);
+      if (!booked.tokens) showLog(worker.agent, stats);
+      if (stats || booked.tokens || logOnly) Object.assign(agents.get(worker.agent), logOnly ? unknownUsage : stats || unknownUsage);
     }
     if (!logOnly && booked.timeline?.length) matchSavedTurns(agents, booked.timeline, task);
+    // Reserve saved replies first. A cutoff can hide the shared prefix, so order full logs again.
+    const extended = workers.filter(w => w.whole).map(w => w.whole);
+    for (const log of extended.sort(order)) showLog(log.agent, workerStats(log, booked));
     if (agents.size) info.agents = [...agents.values()];
     found.set(id, info);
   }
