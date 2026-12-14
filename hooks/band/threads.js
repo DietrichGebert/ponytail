@@ -358,9 +358,11 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       book.owners = new Map();
       for (const log of list) for (const turn of log.turns) for (const id of turn.anchors.keys()) {
         const old = book.owners.get(id);
+        // A descendant can retain a closer prompt even when the parent owns the reply.
+        if (old && turn.start > old.start) old.start = turn.start;
         if (old && (old.parents.size < log.parents.size || (!book.logOnly && completed.has(old.agent) && !completed.has(log.agent)))) continue;
         if (!old || compare(turn, old.turn) > 0) {
-          book.owners.set(id, { agent: log.agent, parents: log.parents, turn, reserved: book.claimed.has(id) });
+          book.owners.set(id, { agent: log.agent, parents: log.parents, turn, start: turn.start, reserved: book.claimed.has(id) });
         }
       }
       // The child's copy can supply a missing prompt, but the parent's reply still belongs to it.

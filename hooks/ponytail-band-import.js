@@ -489,11 +489,16 @@ function workerRecords(copies, agent, booked, source) {
     }
     turns.push({ ...turn, start: ms(prompt), end, tokens });
   }
+  // Only tool results before a shared reply prove activity in its copied prefix.
   const updates = [];
-  if (!booked.tokens) for (const r of records) {
-    if (!reply(r)) continue;
+  let nextReply;
+  if (!booked.tokens) for (let i = records.length - 1; i >= 0; i--) {
+    const r = records[i];
+    if (startsTurn(r)) nextReply = undefined;
+    else if (reply(r)) nextReply = r.message.id;
+    else if (!toolResult(r)) continue;
     const time = ms(r);
-    if (Number.isFinite(time)) updates.push([r.message.id, time]);
+    if (nextReply && Number.isFinite(time)) updates.push([nextReply, time]);
   }
   return { agent, turns, messages, updates };
 }
@@ -510,6 +515,7 @@ function workerStats({ agent, turns, messages }, booked) {
     const intervals = [];
     for (let [id, from, to] of turn.intervals) {
       const owner = booked.owners.get(id);
+      if (!booked.timed && owner?.start > from) from = owner.start;
       if (borrowed.has(turn)) {
         if (owner?.agent !== agent) continue;
         if (!booked.timed) to = Math.min(to, booked.best?.get(id)?.lastMs ?? turn.anchors.get(id));
@@ -579,7 +585,10 @@ function workerStats({ agent, turns, messages }, booked) {
   if (leading.size) add(leading);
   for (const turn of active) {
     count++;
-    if (Number.isFinite(turn.start)) start = Math.min(start, turn.start);
+    for (const id of turn.anchors.keys()) {
+      const owner = booked.owners.get(id);
+      if (owned.has(id) && owner.agent === agent && Number.isFinite(owner.start)) start = Math.min(start, owner.start);
+    }
     add(turn.anchors.keys(), turn.trace);
   }
   if (!Number.isFinite(start) || (!tokens && !agentMs)) return;

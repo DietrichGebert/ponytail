@@ -584,6 +584,26 @@ test('the board can show a worker log without adding it to an older save or rest
   const saved = (await refresh()).projects[0].children[0].children[0];
   assert.deepEqual(saved.rows.map(r => r.tokens), [31]);
   assert.deepEqual(saved.children[0].rows.map(r => [r.turns, r.tokens, r.agentMinutes]), [[1, 11, 1]]);
+  write(path.join(root, 'chat.jsonl'), main);
+  for (const prefix of [[], main]) {
+    for (const copy of copies) write(copy, [...prefix, shorter[1]]);
+    write(fork, [...main, ...shorter, prompt('03:00'), reply('04:00', 'child', 11)]);
+    for (const totals of ['5.0,100', '2.2,162']) {
+      fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', totals)].join('\n'));
+      const owner = (await refresh()).projects[0].children[0].children[0];
+      assert.deepEqual([owner, owner.children[0]].map(n => [n.rows[0].tokens, n.rows[0].agentMinutes]), [[31, 1], [11, 1]]);
+      const saved = JSON.parse(await runWriter(request)).workers;
+      assert.deepEqual(saved.map(w => w.tokens).sort(), totals === '5.0,100' ? [] : [11, 31]);
+    }
+  }
+  fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '31.2,162')].join('\n'));
+  for (const second of [0, 1]) {
+    const last = reply('32:0' + second, 'final', 11);
+    for (const copy of copies) write(copy, [...shorter, last]);
+    write(fork, [...shorter, { ...tool, timestamp: prompt('22:00').timestamp }, last]);
+    const saved = JSON.parse(await runWriter(request)).workers;
+    assert.deepEqual(saved.map(w => [w.id, w.tokens, w.agentMinutes]), [['review', 42, (1860 + second) / 60]]);
+  }
   fs.unlinkSync(fork);
   for (const log of copies) fs.unlinkSync(log);
   const missing = (await refresh()).projects[0].children[0].children[0];
