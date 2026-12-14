@@ -400,7 +400,7 @@ function unpaidAgentTime(turns, booked = new Map(), savedTraces = [], idleMs = I
     let sharedEnd = -Infinity;
     for (const [id, end] of anchors) {
       // Reserve the rest of a streamed reply for the copy that saw it, even if it runs last.
-      if (Number.isFinite(end)) for (const [from, to] of updates.get(id) || []) {
+      for (const [from, to] of updates.get(id) || []) {
         if (to > end) covered.push([Math.max(from, end), to]);
       }
       let latest = end;
@@ -552,9 +552,9 @@ function workerRecords(copies, agent, booked, source) {
     if (!turn) continue;
     if (booked.timed) {
       for (const [id, from, to] of turn.intervals) {
-        if (to - from > IDLE_MS || to <= turn.anchors.get(id)) continue;
+        if (to <= turn.anchors.get(id)) continue;
         const start = Math.max(from, booked.lastReply.get(id) ?? from);
-        if (to > start) (turn.tools ??= []).push([id, start, to]);
+        if (to > start && to - start <= IDLE_MS) (turn.tools ??= []).push([id, start, to]);
       }
     } else if (booked.tokens) turn.intervals = turn.intervals.filter(([id]) => booked.tokens.has(id));
     // The first surviving replies can prove time without proving a prompt.
@@ -624,14 +624,15 @@ function workerStats(worker, booked) {
     if (booked.timed) {
       for (const id of turn.anchors.keys()) {
         const owner = booked.owners.get(id), ranges = booked.work.get(id);
-        if (!owner || !ranges?.length || (borrowed.has(turn) && owner.log !== worker)) continue;
-        if (turn === worker.leading && owner.log === worker) continue;
-        const saved = owner.tools ? (owner.assigned ??= savedToolTime(owner, ranges)).get(agent)
-          : owner.log === worker && ranges;
+        if (!ranges?.length || (borrowed.has(turn) && owner?.log !== worker)) continue;
+        if (turn === worker.leading && owner?.log === worker) continue;
+        const saved = owner?.tools ? (owner.assigned ??= savedToolTime(owner, ranges)).get(agent)
+          : (!owner || owner.log === worker) && ranges;
         for (const [from, to] of saved || []) intervals.push([id, from, to]);
       }
       return { ...turn, intervals };
     }
+    const checkpoints = [];
     let through = -Infinity;
     function extend(id, from) {
       const last = usage(id)?.lastMs;
@@ -643,6 +644,7 @@ function workerStats(worker, booked) {
     }
     for (let [id, from, to] of turn.intervals) {
       const owner = booked.owners.get(id);
+      if (to < through) checkpoints.push(to);
       from = Math.max(from, through);
       if (owner?.start > from) from = owner.start;
       if (borrowed.has(turn) && owner?.log !== worker) continue;
@@ -662,10 +664,9 @@ function workerStats(worker, booked) {
       }
     }
     // A copy can contain the final update without the prompt that started its clock.
-    const checkpoints = [];
     const until = borrowed.has(turn)
       ? intervals.at(-1)?.[2] ?? turn.start
-      : turn.intervals.at(-1)?.[2] ?? turn.end;
+      : turn.intervals.at(-1)?.[2] ?? Math.max(turn.end, turn.start);
     if (booked.best && Number.isFinite(until)) for (const id of turn.anchors.keys()) {
       const owner = booked.owners.get(id);
       if (owner?.turn !== turn || owner.log !== worker || owner.reserved) continue;
@@ -677,7 +678,7 @@ function workerStats(worker, booked) {
   // A saved error can lose its original prompt and still have a receipt under its event ID.
   if (booked.timed) for (const [id, message] of messages) {
     const ranges = booked.work.get(id);
-    if (booked.owners.has(id) || !ranges?.length) continue;
+    if (booked.owners.has(id) || worker.leading?.anchors.has(id) || !ranges?.length) continue;
     timing.push({ anchors: new Map([[id, message.lastMs]]), intervals: ranges.map(([from, to]) => [id, from, to]),
       trace: { anchors: [], times: [] } });
   }

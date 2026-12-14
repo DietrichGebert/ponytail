@@ -713,6 +713,15 @@ for (const [action, own, other, expected] of [
   ['child tool wait', [priced('01:50', 'own', 7)], [toolResult, priced('02:10', 'child', 11)], [[38, 50], [11, 50]]],
   ['lost child prompt', [priced('01:50', 'own', 7)], [toolResult, priced('02:10', 'child', 11)], [[38, 50], [11, 50]]],
   ['undated shared reply', [priced('01:50', 'own', 7)], [toolResult, priced('02:10', 'child', 11)], [[38, 50], [11, 70]]],
+  ['undated parent update', [priced('01:50', 'shared', 41), priced('02:00', 'own', 7)],
+    [priced('02:10', 'child', 11), { ...toolResult, timestamp: at('02:20') }], [[48, 60], [11, 30]]],
+  ['undated child update', [], [priced('01:50', 'shared', 41), priced('02:10', 'child', 11)], [[41, 50], [11, 20]]],
+  ['lost child prompt during parent wait', [toolResult], [priced('01:50', 'child', 11)], [[31, 60], [11, 30]]],
+  ['tool before update', [{ ...toolResult, timestamp: at('16:20') }],
+    [priced('31:25', 'shared', 41), priced('31:35', 'child', 11)], [[41, 1825], [11, 10]]],
+  ...[25, 49, 50, 51].map(second => ['tool after update at 31:' + second, [priced('01:50', 'shared', 41)],
+    [{ ...toolResult, timestamp: at('31:' + second) }, priced('31:' + (second + 5), 'child', 11)],
+    [[41, 50], [11, second > 50 ? 5 : 1755 + second]]]),
   ['copied tool wait', [toolResult], [toolResult, priced('02:10', 'child', 11)], [[31, 60], [11, 10]]],
   ['reply update', [priced('02:10', 'own', 7)], [priced('01:50', 'shared', 40), priced('02:00', 'child', 11)], [[47, 70], [11, 10]]],
   ['parent update', [priced('01:40', 'shared', 40), priced('02:10', 'own', 7)], [priced('01:50', 'child', 11), toolResult], [[47, 70], [11, 20]]],
@@ -733,11 +742,11 @@ for (const [action, own, other, expected] of [
     const { write, rows, board, dir, csv } = fixture(t);
     const source = write('aaaa', parent);
     const shared = [prompt('01:00', 'Work'), priced(action === 'sibling update' ? '01:10' : '01:20', 'shared', 31)];
-    if (action === 'undated shared reply') delete shared[1].timestamp;
+    if (action.startsWith('undated')) delete shared[1].timestamp;
     const owner = [...shared, ...own], child = [...shared, ...other];
     const siblingLog = action === 'sibling update' && [...shared, priced('01:20', 'shared', 40)];
     const total = expected.reduce((sum, [, seconds]) => sum + seconds, 10);
-    const missing = action.startsWith('missing');
+    const missing = action.startsWith('missing') ? id : action.startsWith('lost child') ? 'child' : undefined;
     const copies = [child];
     if (action === 'reply update') copies.push([shared[0], ...other]);
     if (action === 'parent update') {
@@ -761,14 +770,13 @@ for (const [action, own, other, expected] of [
     run();
     const [row] = rows();
     assert.equal(row.agent_minutes, (total / 60).toFixed(1));
-    if (missing) write('aaaa/subagents/agent-' + id, owner.slice(1));
-    if (action === 'lost child prompt') write('aaaa/subagents/agent-child', child.slice(1));
+    if (missing) write('aaaa/subagents/agent-' + missing, (missing === id ? owner : child).slice(1));
     const projects = path.dirname(path.dirname(source));
     const restore = () => require('../hooks/band/threads').indexThreads(dir, projects, { key: row.key, restore: true });
     const snapshots = [await restore(), (await board()).aaaa];
     fs.unlinkSync(path.join(dir, 'import-usage', row.import_usage.slice(3) + '.json'));
     snapshots.push((await board()).aaaa);
-    if (missing || siblingLog || action === 'lost child prompt' || action === 'undated shared reply') {
+    if (missing || siblingLog || action.startsWith('undated')) {
       fs.writeFileSync(path.join(dir, 'shop.csv'), csv().replace(row.import_usage, '').replace(',import,', ',full,'));
       snapshots.push(await restore());
     }
@@ -778,7 +786,7 @@ for (const [action, own, other, expected] of [
       for (const w of active) {
         const stats = w.logUsage || w;
         assert.deepEqual([stats.tokens, Math.round(stats.agentMinutes * 60000) / 1000], expected[w.id === id ? 0 : 1]);
-        assert.equal(stats.turns, (missing && w.id === id) || (action === 'lost child prompt' && w.id === 'child') ? 0 : 1);
+        assert.equal(stats.turns, w.id === missing ? 0 : 1);
       }
     }
   });
