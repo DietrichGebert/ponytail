@@ -525,6 +525,16 @@ test('the board can show a worker log without adding it to an older save or rest
   const complete = [...shorter, reply('02:30', 'second', 11)];
   const revision = [...shorter, reply('02:30', 'review', 42)];
   fs.unlinkSync(copies[1]);
+  const shared = [prompt('01:00'), reply('01:20', 'shared', 3), prompt('01:21')];
+  fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '4.3,164')].join('\n'));
+  for (const [left, right] of [[[], []], [[reply('03:30', 'one', 14)], [reply('03:30', 'two', 31)]],
+    [[reply('03:30', 'extra1', 2)], [reply('03:30', 'extra2', 2)]]]) {
+    write(longer, [...shared, reply('02:00', 'one', 10), reply('03:30', 'one', 12), ...left]);
+    write(copies[0], [...shared, reply('03:00', 'two', 29), ...right]);
+    const restored = JSON.parse(await runWriter(request)).workers;
+    assert.deepEqual(restored.map(w => [w.id, w.tokens, w.turns]).sort(), [['a', 15, 2], ['review', 29, 1]]);
+  }
+  fs.unlinkSync(longer);
   for (const [last, total] of [[reply('03:00', 'review', 50), 50], [reply('03:00', 'second', 11), 53]]) {
     write(copies[0], [...revision, last]);
     for (const [totals, tokens, minutes] of [['1.2,151', 31, 1], ['1.7,162', 42, 1.5], ['2.2,' + (120 + total), total, 2]]) {

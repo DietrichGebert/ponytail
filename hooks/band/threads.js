@@ -619,10 +619,10 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       const groups = [...worktrees.values(), earliest].filter(group => group.size > 1);
       const previous = new Map();
       const newestFirst = (a, b) => b.lastMs - a.lastMs || tokenCount(b.usage || {}) - tokenCount(a.usage || {});
-      function measure(group, combine = false, samples = previous) {
-        const prefer = group.size === 1 ? group.keys().next().value : undefined;
+      function measure(group, { combine, samples = previous, saved } = {}) {
+        const prefer = !saved && group.size === 1 ? group.keys().next().value : undefined;
         const sample = combine ? undefined : samples.size ? samples : group.get(prefer)?.messages;
-        const original = { original: !combine, prefer, sample, reuse, claimed: new Map(main.claimed),
+        const original = { original: !combine, prefer, sample, saved, reuse, claimed: new Map(main.claimed),
           traces: main.traces.slice(), timeline: [], best: combine ? undefined : booked.best };
         const versions = workers.map(w => group.get(w.agent) || w);
         const current = new Map();
@@ -634,17 +634,19 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
         }
         return versions.flatMap(w => reuse.get(w) || current.get(w));
       }
-      // Recheck the winning logs together for shared replies.
+      // Shortening a log can change its order. Keep the same owner across all tied choices.
+      const saved = new Map();
+      for (const id of copies.keys()) saved.set(id, booked.owners.get(id)?.log.agent);
       function simultaneous(tied, options, at) {
         const alternatives = new Map();
         for (const [agent, prefixes] of options) {
           alternatives.set(agent, prefixes.map(prefix => {
-            const steps = reuse.get(prefix) || measure(new Map(tied).set(agent, prefix));
+            const steps = reuse.get(prefix) || measure(new Map(tied).set(agent, prefix), { saved });
             const stats = steps.findLast(s => s.agent === agent && s.stats.end <= at)?.stats;
             return { prefix, stats };
           }));
         }
-        const match = tiedTurns(measure(tied), at, task, alternatives);
+        const match = tiedTurns(measure(tied, { saved }), at, task, alternatives);
         if (match) return new Map([...tied, ...match.prefixes]);
       }
       function* snapshots() {
@@ -801,9 +803,9 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
           const copy = (earlier || previous).get(id);
           if (copy && newestFirst(copy, message) < 0) (earlier ??= new Map(previous)).set(id, message);
         }
-        if (earlier && matches(measure(group, false, earlier))) break;
+        if (earlier && matches(measure(group, { samples: earlier }))) break;
         // A child can hold the only surviving update of its parent's saved reply.
-        if (shared.size && group.size && matches(measure(group, true))) break;
+        if (shared.size && group.size && matches(measure(group, { combine: true }))) break;
       }
     }
     if (match) {

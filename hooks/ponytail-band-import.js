@@ -390,8 +390,16 @@ function unpaidAgentTime(turns, booked = new Map(), savedTraces = [], idleMs = I
   for (const turn of turns) remember(turn.trace);
   for (const { anchors, intervals, checkpoints } of turns.sort((a, b) => b.anchors.size - a.anchors.size || b.intervals.length - a.intervals.length)) {
     const covered = [], prefixes = new Map();
+    // A copied reply can share tool work, but another agent's longer wait cannot cover our next reply.
+    let sharedEnd = -Infinity;
+    for (const [id, end] of anchors) if (claimed.has(id)) sharedEnd = Math.max(sharedEnd, end);
+    const through = new Map();
+    for (const [id, , to] of intervals) through.set(id, Math.max(through.get(id) ?? sharedEnd, to));
+    function cover(id, until) {
+      for (const [from, to] of claimed.get(id) || []) if (from < until) covered.push([from, Math.min(to, until)]);
+    }
     for (const [id, end] of anchors) {
-      for (const range of claimed.get(id) || []) covered.push(range);
+      cover(id, through.get(id) ?? sharedEnd);
       for (const old of history.get(id) || []) {
         const until = Math.min(end, old.end);
         prefixes.set(old.trace, Math.max(prefixes.get(old.trace) ?? -Infinity, until));
@@ -400,9 +408,7 @@ function unpaidAgentTime(turns, booked = new Map(), savedTraces = [], idleMs = I
     const boundaries = new Set(checkpoints);
     for (const [trace, until] of prefixes) {
       for (const t of trace.times) if (t <= until) boundaries.add(t);
-      for (const [id] of trace.anchors) for (const [from, to] of claimed.get(id) || []) {
-        if (from < until) covered.push([from, Math.min(to, until)]);
-      }
+      for (const [id] of trace.anchors) if (!anchors.has(id)) cover(id, until);
     }
     covered.sort((a, b) => a[0] - b[0]);
     const times = [...boundaries].sort((a, b) => a - b);
