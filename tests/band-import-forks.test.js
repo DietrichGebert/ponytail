@@ -1427,22 +1427,23 @@ test('a receipt keeps a zero-token turn past the idle limit', async t => {
   assert.deepEqual([log.logUsage?.turns, log.logUsage?.tokens, log.logUsage?.agentMinutes], [0, 0, 0]);
 });
 
-for (const mode of ['reply', 'error', 'both']) test('a token-only receipt keeps extra time on the board for ' + mode, async t => {
+for (const mode of ['reply', 'error', 'both']) test('a token-only receipt keeps unverified time on the board for ' + mode, async t => {
   const { write, rows, csv, dir, board } = fixture(t);
-  const source = write('aaaa', parent);
-  const log = [prompt('01:00', 'Work')];
-  if (mode !== 'error') log.push(priced('02:00', 'worker', 31));
+  const source = write('aaaa', [prompt('00:00', 'Delegate'), priced('01:00', 'main', 11)]);
+  const log = [prompt('00:10', 'Work')];
+  if (mode !== 'error') log.push(priced('01:12', 'worker', 31));
   if (mode !== 'reply') log.push({ type: 'assistant', uuid: 'local-error',
-    timestamp: at(mode === 'both' ? '03:00' : '02:00'), message: { model: '<synthetic>' } });
+    timestamp: at(mode === 'both' ? '02:10' : '01:10'), message: { model: '<synthetic>' } });
   write('aaaa/subagents/agent-worker', log);
   run();
   const [{ key, import_usage, agent_minutes }] = rows();
   const receipt = JSON.parse(fs.readFileSync(path.join(dir, 'import-usage', import_usage.slice(3) + '.json')));
   const legacy = 'v1.' + Buffer.from(JSON.stringify(receipt.slice(0, 2))).toString('base64url');
-  fs.writeFileSync(path.join(dir, 'shop.csv'), csv().replace(import_usage, legacy).replace(',' + agent_minutes + ',', ',0.2,'));
+  // The old importer saved only the main minute. A 62-second reply rounds to the same value.
+  fs.writeFileSync(path.join(dir, 'shop.csv'), csv().replace(import_usage, legacy).replace(',' + agent_minutes + ',', ',1.0,'));
   const [worker] = (await board()).aaaa.agents;
   assert.deepEqual([worker.logUsage?.turns, worker.logUsage?.tokens, worker.logUsage?.agentMinutes],
-    [1, mode === 'error' ? 0 : 31, mode === 'both' ? 2 : 1]);
+    [1, mode === 'error' ? 0 : 31, mode === 'both' ? 2 : mode === 'error' ? 1 : 62 / 60]);
   const projects = path.dirname(path.dirname(source));
   const restored = await require('../hooks/band/threads').indexThreads(dir, projects, { key, restore: true });
   assert.ok(!restored.agents[0].started);

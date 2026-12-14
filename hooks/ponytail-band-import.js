@@ -783,7 +783,7 @@ function workerStats(worker, booked) {
       if (id && from < to) spans = [[id, from, to], ...spans];
     }
     for (let [id, from, to, toolAgent] of spans) {
-      if (booked.tokens && !booked.tokens.has(id) && (!booked.logOnly || messages.has(id))) continue;
+      if (booked.tokens && messages.has(id) && !booked.tokens.has(id)) continue;
       if (toolAgent && toolAgent !== agent && !borrowed.has(turn)) continue;
       const owner = booked.owners.get(id);
       if (to < through) checkpoints.push(to);
@@ -906,8 +906,9 @@ function paidReplies(dir, rows) {
 function workerReceipt({ raw: row, turns, level }, dir, sources, session, liveSave, paidTokens) {
   let saved;
   try { saved = readReceipt(row, dir); } catch { /* No verifiable breakdown. */ }
-  // Only legacy saves may infer resumable counters from unverified logs.
-  const logOnly = !saved && (liveSave || level === 'import' || !!importUsageRef(row));
+  // An earlier receipt can still verify its own intervals after a live save. Tokens alone cannot.
+  const timed = saved?.timeMatches || (liveSave && saved?.agentWork.size > 0);
+  const logOnly = saved ? !timed : liveSave || level === 'import' || !!importUsageRef(row);
   const tokens = saved ? new Map() : undefined, main = new Map(), traces = [];
   const legacyCopies = [];
   for (const item of saved?.items || []) if (Array.isArray(item)) tokens.set(item[0], item[1]);
@@ -915,9 +916,9 @@ function workerReceipt({ raw: row, turns, level }, dir, sources, session, liveSa
   const lastReply = new Map(), counts = new Map();
   function measuredZero(id) {
     const count = counts.get(id);
-    return count === 0 || (saved.timeMatches && saved.agentWork.get(id)?.length && paidTokens(id) >= (count ?? 1));
+    return count === 0 || (timed && saved.agentWork.get(id)?.length && paidTokens(id) >= (count ?? 1));
   }
-  if (saved?.timeMatches) for (const { anchors } of saved.agentTraces) {
+  if (timed) for (const { anchors } of saved.agentTraces) {
     for (const [id, at] of anchors) lastReply.set(id, Math.max(at, lastReply.get(id) ?? -Infinity));
   }
   // Match a local error only when its scope and timestamp identify one saved event.
@@ -926,7 +927,7 @@ function workerReceipt({ raw: row, turns, level }, dir, sources, session, liveSa
     const key = JSON.stringify([scope, time]);
     if (events.get(key) !== id) events.set(key, events.has(key) ? null : id);
   }
-  if (saved?.timeMatches) for (const id of saved.agentWork.keys()) {
+  if (timed) for (const id of saved.agentWork.keys()) {
     if (!id.startsWith('["agent-event",')) continue;
     try {
       const [, scope, , time] = JSON.parse(id);
@@ -971,7 +972,7 @@ function workerReceipt({ raw: row, turns, level }, dir, sources, session, liveSa
         if (reply(r)) {
           id = r.message.id;
           firstModel ??= id;
-        } else if (!saved?.timeMatches) {
+        } else if (!timed) {
           id = partialError(r, hasPrompt ? undefined : firstModel);
         } else id = savedError(r, firstModel, records, 'main');
         partial = undefined;
@@ -986,7 +987,7 @@ function workerReceipt({ raw: row, turns, level }, dir, sources, session, liveSa
       if (!partial) continue;
       const end = ms(r);
       if (!Number.isFinite(end)) continue;
-      if (!saved?.timeMatches) {
+      if (!timed) {
         // Without a receipt the reply still bounds its copied prefix. Later tool work can be new.
         appendRange(main, partial, -Infinity, end);
         continue;
@@ -1025,7 +1026,7 @@ function workerReceipt({ raw: row, turns, level }, dir, sources, session, liveSa
     }
   }
   return { tokens, mainTokens, mainMs, cutoffMs, logOnly, timeline: saved || logOnly ? undefined : [],
-    savedError, claimed: main, traces, work: saved?.agentWork, timed: saved?.timeMatches, lastReply, counts, measuredZero };
+    savedError, claimed: main, traces, work: saved?.agentWork, timed, lastReply, counts, measuredZero };
 }
 
 function sessionStats(records, subagentRecords = [], sessionId = '') {

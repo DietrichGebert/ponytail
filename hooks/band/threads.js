@@ -480,26 +480,21 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     const main = booked?.timeline && (workers.length > 1 || workers[0]?.versions || workers[0]?.revisions)
       && booked.mainTokens <= task.tokens && csvMinutes(booked.mainMs) <= task.agentMinutes
       && { claimed: new Map(booked.claimed), traces: booked.traces.slice() };
-    const sorted = ordered(workers, booked);
-    // Older receipts list replies only. Measure local errors separately for display.
-    const display = booked?.tokens && !booked.timed &&
-      { ...booked, logOnly: true, claimed: new Map(booked.claimed), traces: booked.traces.slice() };
-    for (const worker of sorted) {
+    for (const worker of ordered(workers, booked)) {
       const saved = completed.get(worker.agent);
       const entry = agents.get(worker.agent);
       const stats = workerStats(worker, booked);
-      const detail = display ? workerStats(worker, display) : stats;
       if (missingOwner && !saved) {
         // A missing owner prevents new attribution. Keep only a snapshot the remaining log still supports.
         const old = entry.logUsage;
-        if (old && (!detail || Object.keys(old).some(key => old[key] !== detail[key]))) delete entry.logUsage;
+        if (old && (!stats || Object.keys(old).some(key => old[key] !== stats[key]))) delete entry.logUsage;
         Object.assign(entry, unknownUsage);
         continue;
       }
       // A fresh check can show that the entire cached turn belongs to a different worker.
       delete entry.logUsage;
       if (saved && (!stats || stats.tokens < saved.tokens || stats.turns < saved.turns)) missingOwner = true;
-      if (!history && (!booked.timed || stats?.tokens === null)) showLog(worker.agent, detail);
+      if (!history && (!booked.timed || stats?.tokens === null)) showLog(worker.agent, stats);
       if (stats || booked.tokens || booked.logOnly) {
         const measured = !booked.logOnly && stats?.tokens != null && (booked.tokens || stats.tokens || stats.agentMinutes);
         Object.assign(entry, measured ? stats : unknownUsage);
