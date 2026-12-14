@@ -707,33 +707,41 @@ for (const [original, copy] of [['a', 'b'], ['z', 'a']]) {
   });
 }
 
-for (const updated of [false, true]) {
-  test(updated ? 'a later shared reply update extends the common time once' : 'a parent tool wait leaves child time intact', async t => {
+const toolResult = { type: 'user', timestamp: at('02:00'), message: { content: [{ type: 'tool_result' }] } };
+for (const [action, own, other, expected] of [
+  ['parent tool wait', [toolResult], [priced('01:50', 'child', 11)], [[31, 60], [11, 30]]],
+  ['child tool wait', [priced('01:50', 'own', 7)], [toolResult, priced('02:10', 'child', 11)], [[38, 50], [11, 50]]],
+  ['copied tool wait', [toolResult], [toolResult, priced('02:10', 'child', 11)], [[31, 60], [11, 10]]],
+  ['reply update', [priced('02:10', 'own', 7)], [priced('01:50', 'shared', 40), priced('02:00', 'child', 11)], [[47, 70], [11, 10]]],
+]) {
+  test(`shared reply time matches the logs on import and resume with a ${action}`, async t => {
     const { write, rows, board, dir } = fixture(t);
     const source = write('aaaa', parent);
     const shared = [prompt('01:00', 'Work'), priced('01:20', 'shared', 31)];
-    const result = { type: 'user', timestamp: at('02:00'), message: { content: [{ type: 'tool_result' }] } };
-    const owner = [...shared, updated ? priced('02:10', 'own', 7) : result];
-    const child = updated ? [...shared, priced('01:50', 'shared', 40), priced('02:00', 'child', 11)]
-      : [...shared, priced('01:50', 'child', 11)];
-    const last = priced('02:20', 'last', 11);
-    assert.equal(sessionStats(parent, [[...shared, result, last], [...shared, last]]).agentMs, 90000);
-    for (const log of updated ? [child, [shared[0], ...child.slice(2)]] : [child]) {
-      for (const order of [[owner, log], [log, owner]]) assert.equal(sessionStats(parent, order).agentMs, updated ? 90000 : 100000);
+    const owner = [...shared, ...own], child = [...shared, ...other];
+    const total = 10 + expected[0][1] + expected[1][1];
+    const copies = [child];
+    if (action === 'reply update') copies.push([shared[0], ...other]);
+    if (action === 'copied tool wait') {
+      const last = priced('02:20', 'last', 11);
+      assert.equal(sessionStats(parent, [[...shared, toolResult, last], [...shared, last]]).agentMs, 90000);
+    }
+    for (const log of copies) for (const order of [[owner, log], [log, owner]]) {
+      assert.equal(sessionStats(parent, order).agentMs, total * 1000);
     }
     write('aaaa/subagents/agent-owner', owner);
     const copy = write('aaaa/subagents/agent-child', child);
     fs.writeFileSync(copy.replace('.jsonl', '.meta.json'), JSON.stringify({ parentAgentId: 'owner' }));
     run();
     const [row] = rows();
-    assert.equal(row.agent_minutes, updated ? '1.5' : '1.7');
+    assert.equal(row.agent_minutes, (total / 60).toFixed(1));
     const projects = path.dirname(path.dirname(source));
     const restored = await require('../hooks/band/threads').indexThreads(dir, projects, { key: row.key, restore: true });
     const current = (await board()).aaaa;
     fs.unlinkSync(path.join(dir, 'import-usage', row.import_usage.slice(3) + '.json'));
     for (const chat of [restored, current, (await board()).aaaa]) {
-      const stats = chat.agents.map(w => w.logUsage || w);
-      assert.deepEqual(stats.map(w => [w.tokens, w.agentMinutes * 60]).sort(), updated ? [[11, 10], [47, 70]] : [[11, 30], [31, 60]]);
+      const stats = new Map(chat.agents.map(w => [w.id, w.logUsage || w]));
+      assert.deepEqual(['owner', 'child'].map(id => [stats.get(id).tokens, stats.get(id).agentMinutes * 60]), expected);
     }
   });
 }

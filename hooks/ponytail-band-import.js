@@ -540,6 +540,14 @@ function workerRecords(copies, agent, booked, source) {
     const turn = clockTurn(prompt, work, source, undefined, booked.claimed);
     if (!turn) continue;
     if (booked?.timed) {
+      // Receipts group tool time by reply. Remember which log continues past the shared reply.
+      for (const [id, , to] of turn.intervals) {
+        if (!(to > booked.lastReply.get(id) && to > turn.anchors.get(id))) continue;
+        if (!booked.tools.has(id)) booked.tools.set(id, { end: to, byAgent: new Map() });
+        const tool = booked.tools.get(id);
+        tool.end = Math.max(tool.end, to);
+        tool.byAgent.set(agent, Math.max(tool.byAgent.get(agent) ?? to, to));
+      }
       // A receipt can contain a tool result that only survived in a fork.
       turn.intervals = [];
       for (const id of turn.anchors.keys()) {
@@ -584,8 +592,19 @@ function workerStats(worker, booked) {
     for (let [id, from, to] of turn.intervals) {
       const owner = booked.owners.get(id);
       if (!booked.timed && owner?.start > from) from = owner.start;
-      if (borrowed.has(turn)) {
-        if (owner?.log !== worker) continue;
+      if (borrowed.has(turn) && owner?.log !== worker) continue;
+      const tool = booked.tools?.get(id);
+      if (tool) {
+        const split = tool.byAgent.get(owner.log.agent) ?? booked.lastReply.get(id);
+        if (owner.log !== worker) {
+          from = Math.max(from, split);
+          to = Math.min(to, tool.byAgent.get(agent) ?? -Infinity);
+        } else if (tool.end > split) {
+          // Keep receipt time beyond every surviving tool result with the owner.
+          if (to > tool.end) intervals.push([id, Math.max(from, tool.end), to]);
+          to = Math.min(to, split);
+        }
+      } else if (borrowed.has(turn)) {
         if (!booked.timed) to = Math.min(to, usage(id)?.lastMs ?? turn.anchors.get(id));
       } else if (owner && owner.log !== worker) {
         const last = booked.best?.get(id)?.lastMs ?? owner.turn.anchors.get(id);
@@ -709,7 +728,7 @@ function workerReceipt({ raw: row, turns, level }, dir, sources, session, liveSa
     return count === 0 || (saved.timeMatches && saved.agentWork.get(id)?.length && paidTokens(id) >= (count ?? 1));
   }
   if (saved?.timeMatches) for (const { anchors } of saved.agentTraces) {
-    for (const [id, at] of anchors) if (tokens.get(id) === 0) lastReply.set(id, Math.max(at, lastReply.get(id) ?? -Infinity));
+    for (const [id, at] of anchors) lastReply.set(id, Math.max(at, lastReply.get(id) ?? -Infinity));
   }
   // Match a local error only when its scope and timestamp identify one saved event.
   const events = new Map();
@@ -811,7 +830,7 @@ function workerReceipt({ raw: row, turns, level }, dir, sources, session, liveSa
     }
   }
   return { tokens, mainTokens, mainMs, cutoffMs, logOnly, timeline: saved || logOnly ? undefined : [],
-    savedError, claimed: main, traces, work: saved?.agentWork, timed: saved?.timeMatches, lastReply, counts, measuredZero };
+    savedError, claimed: main, traces, work: saved?.agentWork, timed: saved?.timeMatches, tools: new Map(), lastReply, counts, measuredZero };
 }
 
 function sessionStats(records, subagentRecords = [], sessionId = '') {
