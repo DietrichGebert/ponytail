@@ -391,7 +391,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       }
       return list;
     }
-    const history = workers.some(w => w.whole) && { claimed: new Map(booked.claimed), traces: booked.traces.slice() };
+    let history = workers.some(w => w.whole) && { claimed: new Map(booked.claimed), traces: booked.traces.slice() };
     function showLog(agent, detail) {
       if (!detail) return;
       const { started, turns, tokens, agentMinutes } = detail;
@@ -412,9 +412,9 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       delete entry.logUsage;
       const stats = workerStats(worker, booked);
       if (saved && (!stats || stats.tokens < saved.tokens || stats.turns < saved.turns)) missingOwner = true;
-      if (!booked.tokens && !history) showLog(worker.agent, stats);
+      if (!history && (!booked.tokens || stats?.tokens === null)) showLog(worker.agent, stats);
       if (stats || booked.tokens || booked.logOnly) {
-        const measured = !booked.logOnly && stats?.tokens != null && (stats.tokens || stats.agentMinutes);
+        const measured = !booked.logOnly && stats?.tokens != null && (booked.tokens || stats.tokens || stats.agentMinutes);
         Object.assign(entry, measured ? stats : unknownUsage);
       }
     }
@@ -436,17 +436,14 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       for (const group of [...groups, new Map(), ...candidates]) {
         const prefer = group.size === 1 ? group.keys().next().value : undefined;
         const original = { original: true, prefer, claimed: new Map(main.claimed),
-          traces: main.traces.slice(), timeline: [], cutoffMs: booked.cutoffMs, best: booked.best };
+          traces: main.traces.slice(), timeline: [], best: booked.best };
         const versions = workers.map(w => group.get(w.agent) || w);
-        const details = new Map();
-        for (const w of ordered(versions, original)) details.set(w.agent, workerStats(w, original));
+        for (const w of ordered(versions, original)) workerStats(w, original);
         if (!matchSavedTurns(agents, original.timeline, task)) continue;
         booked.timeline = original.timeline;
-        if (history) Object.assign(history, { original: true, prefer: original.prefer });
-        else for (const [agent, stats] of details) {
-          delete agents.get(agent).logUsage;
-          showLog(agent, stats);
-        }
+        // A matching save can predate other workers. Show their full logs after reserving that save.
+        history = { ...main, original: true, prefer };
+        for (const entry of agents.values()) delete entry.logUsage;
         break;
       }
     }

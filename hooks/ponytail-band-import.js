@@ -570,7 +570,7 @@ function workerStats(worker, booked) {
   let tokens = 0, agentMs = 0, model, start = Infinity, end = -Infinity, count = 0;
   const snapshot = () => ({ started: stamp(start), end, agentMinutes: agentMs / 60000, turns: count, tokens, model });
   function add(ids, trace) {
-    const claims = Number.isFinite(booked.cutoffMs) ? [] : undefined;
+    const claims = booked.timeline ? [] : undefined;
     for (const id of ids) {
       if (!pending.delete(id)) continue;
       claims?.push([id, earned.get(id) || []]);
@@ -600,7 +600,9 @@ function workerStats(worker, booked) {
     }
     add(turn.anchors.keys(), turn.trace);
   }
-  if (!Number.isFinite(start) || (!tokens && !agentMs && (!count || booked.tokens))) return;
+  if (!Number.isFinite(start) || (!tokens && !agentMs && !count)) return;
+  // Import receipts also store zero for a reply with no token fields.
+  if (booked.tokens && !tokens && [...billable.values()].some(m => !hasTokenCount(m.usage))) tokens = null;
   for (const id of owned) booked.claimed.set(id, (booked.claimed.get(id) || []).concat(earned.get(id) || []));
   for (const turn of active) booked.traces.push(turn.trace);
   return snapshot();

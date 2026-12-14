@@ -928,6 +928,22 @@ test('reply history stays outside the engine board size limit', t => {
   assert.deepEqual(rows().map(r => +r.tokens_total), [1110, 1110]);
 });
 
+test('a receipt keeps a zero-token turn past the idle limit', async t => {
+  const { write, board } = fixture(t);
+  write('aaaa', parent);
+  write('aaaa/subagents/agent-worker', [prompt('01:00', 'Work'), priced('31:01', 'worker', 0)]);
+  const missing = priced('31:01', 'missing', 0);
+  delete missing.message.usage;
+  write('aaaa/subagents/agent-other', [prompt('01:00', 'Work'), missing]);
+  run();
+  const agents = (await board()).aaaa.agents;
+  const detail = agents.find(w => w.id === 'worker');
+  assert.deepEqual([detail.turns, detail.tokens, detail.agentMinutes], [1, 0, 0]);
+  const other = agents.find(w => w.id === 'other');
+  assert.deepEqual([other.logUsage?.turns, other.logUsage?.tokens, other.logUsage?.agentMinutes], [1, null, 0]);
+  assert.ok(!other.started);
+});
+
 test('a missing import receipt leaves worker logs visible only on the board', async t => {
   const { write, rows, csv, dir, board } = fixture(t);
   const source = write('aaaa', parent);

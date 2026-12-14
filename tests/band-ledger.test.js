@@ -537,6 +537,12 @@ test('the board can show a worker log without adding it to an older save or rest
       const restored = JSON.parse(await runWriter(request)).workers;
       assert.deepEqual(restored.map(w => [w.id, w.tokens, w.agentMinutes]).sort(), [['a', b, minutes], ['review', a, minutes]]);
     }
+    // The old worktree has only the other worker's prompt. Its full log is display-only.
+    write(siblings[i], other.slice(0, 1));
+    fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '1.2,151')].join('\n'));
+    const nodes = (await refresh()).projects[0].children[0].children;
+    assert.deepEqual(nodes.find(n => n.fromLog)?.rows.map(r => [r.tokens, r.agentMinutes]), [[28, 1.5]]);
+    assert.deepEqual(JSON.parse(await runWriter(request)).workers.map(w => [w.id, w.tokens]), [['review', 31]]);
   }
   for (const copy of siblings) fs.unlinkSync(copy);
   for (const [left, right] of [[shorter, revision], [revision, shorter]]) {
