@@ -726,12 +726,26 @@ test('the board can show a worker log without adding it to an older save or rest
   const later = (await refresh()).projects[0].children[0].children.find(n => n.label === 'Subagent a');
   assert.deepEqual(later.rows.map(r => [r.tokens, r.turns, r.agentMinutes * 60]), [[11, 1, 10]]);
   fs.unlinkSync(longer);
-  write(copies[0], worker);
-  // The saved worker may grow longer than a copy after the save. It keeps its original reply.
-  fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '6.3,151')].join('\n'));
   write(path.join(root, 'chat.jsonl'), [...main, prompt('09:00')]);
-  write(copies[1], [...worker, prompt('10:00'), reply('10:10', 'late', 7), prompt('11:00'), reply('11:10', 'later', 9)]);
+  fs.unlinkSync(copies[1]);
   const fork = path.join(path.dirname(copies[0]), 'agent-z.jsonl');
+  for (const [owner, child, id] of [[copies[0], fork, 'review'], [fork, copies[0], 'z']]) {
+    write(owner, shorter);
+    const meta = child.replace('.jsonl', '.meta.json');
+    fs.writeFileSync(meta, JSON.stringify({ parentAgentId: id }));
+    write(child, [...revision, reply('03:00', 'review', 50)]);
+    for (const [totals, tokens, minutes] of [['1.2,151', 31, 1], ['1.7,162', 42, 1.5], ['2.2,170', 50, 2]]) {
+      fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', totals)].join('\n'));
+      const restored = JSON.parse(await runWriter(request)).workers;
+      assert.deepEqual(restored.map(w => [w.id, w.tokens, w.agentMinutes]), [[id, tokens, minutes]]);
+    }
+    fs.unlinkSync(meta);
+    fs.unlinkSync(path.join(dir, 'board-threads.json'));
+  }
+  // The saved worker may grow longer than a copy after the save. It keeps its original reply.
+  write(copies[0], worker);
+  write(copies[1], [...worker, prompt('10:00'), reply('10:10', 'late', 7), prompt('11:00'), reply('11:10', 'later', 9)]);
+  fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '6.3,151')].join('\n'));
   write(fork, [...worker, prompt('08:00'), reply('08:10', 'extra', 11)]);
   const updated = (await refresh()).projects[0].children[0].children;
   assert.deepEqual(updated.find(n => n.label === 'Subagent z').rows.map(r => r.tokens), [11]);

@@ -472,12 +472,21 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     }
     const shared = new Set();
     let reuse, ceiling;
-    function workerTokens(messages, source) {
+    function workerTokens(messages, source, group) {
       let total = 0;
       for (const [id, message] of messages) {
-        // A shorter copy cannot lower the upper bound for a reply shared with another worker.
-        if (source && booked.best && booked.best.get(id) !== source.messages.get(id)) continue;
-        if (!main.claimed.has(id)) total += tokenCount(message.usage || {});
+        if (main.claimed.has(id)) continue;
+        // Only the amount above the best remaining copy can change the total.
+        let other = 0;
+        if (source && booked.best && booked.best.get(id) !== source.messages.get(id)) {
+          for (const w of workers) {
+            if (w === source) continue;
+            const log = w.unordered ? w : group.get(w.agent) || w;
+            const copy = log.messages.get(id);
+            if (copy) other = Math.max(other, tokenCount(copy.usage || {}));
+          }
+        }
+        total += Math.max(0, tokenCount(message.usage || {}) - other);
       }
       return total;
     }
@@ -543,10 +552,10 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       }
       // Check workers from the same snapshot together before mixing copies.
       const groups = [...worktrees.values(), earliest].filter(group => group.size > 1);
-      function measure(group) {
+      function measure(group, combine = false) {
         const prefer = group.size === 1 ? group.keys().next().value : undefined;
-        const original = { original: true, prefer, reuse, claimed: new Map(main.claimed),
-          traces: main.traces.slice(), timeline: [], best: booked.best };
+        const original = { original: !combine, prefer, reuse, claimed: new Map(main.claimed),
+          traces: main.traces.slice(), timeline: [], best: combine ? undefined : booked.best };
         const versions = workers.map(w => group.get(w.agent) || w);
         const current = new Map();
         for (const w of ordered(versions, original)) {
@@ -589,15 +598,14 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
           }
           const prefix = { ...read(main), parents: w.parents, whole: w.whole || w };
           // An out-of-order worker keeps its full upper bound. Independent workers can still shrink theirs.
-          const tokens = w.unordered ? 0 : workerTokens(prefix.messages, w);
-          if (tied && (w.unordered || before + tokens - workerTokens((tied.get(w.agent) || w).messages, w) >= task.tokens)) {
+          const change = group => w.unordered ? 0 : workerTokens(prefix.messages, w, group)
+            - workerTokens((group.get(w.agent) || w).messages, w, group);
+          if (tied && before + change(tied) >= task.tokens) {
             if (!options.has(w.agent)) options.set(w.agent, []);
             options.get(w.agent).push(prefix);
             if (sameTime) yield new Map(tied).set(w.agent, prefix);
           }
-          if (!w.unordered) {
-            ceiling += tokens - workerTokens((earlier.get(w.agent) || w).messages, w);
-          }
+          ceiling += change(earlier);
           earlier.set(w.agent, prefix);
           if (ceiling >= task.tokens) yield earlier;
           if (options?.size >= 2 && at !== changes[i + 1]?.at) {
@@ -607,8 +615,13 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
         }
       }
       for (const group of snapshots()) {
-        const timeline = measure(group);
-        if (!matchSavedTurns(agents, timeline, task)) continue;
+        let timeline = measure(group);
+        if (!matchSavedTurns(agents, timeline, task)) {
+          // A child can hold the only surviving update of its parent's saved reply.
+          if (!shared.size || !group.size) continue;
+          timeline = measure(group, true);
+          if (!matchSavedTurns(agents, timeline, task)) continue;
+        }
         booked.timeline = timeline;
         // A matching save can predate other workers. Show their full logs after reserving that save.
         history = main;
