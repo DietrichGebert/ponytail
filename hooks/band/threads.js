@@ -449,7 +449,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
         }
         for (const [id, from, to, toolAgent] of turn.tools) {
           const owner = book.owners.get(id);
-          const agent = to <= sharedEnd ? owner.log.agent : toolAgent || log.agent;
+          const agent = toolAgent || (to <= sharedEnd ? owner.log.agent : log.agent);
           if (book.timed) (owner.tools ??= []).push([from, to, agent]);
           else if (agent !== log.agent) {
             const tools = owner.copiedTools ??= new Map();

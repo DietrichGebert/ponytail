@@ -477,6 +477,9 @@ function workerFiles(files) {
   return { paths, copies };
 }
 
+// Local errors have no model reply ID. Confirm both the event and its timestamp.
+const workerEvent = r => reply(r) ? r.message.id : partialError(r);
+
 // Only mixed logs need to wait for the other workers to confirm their copied replies.
 function workerLogs(logs, booked, parents) {
   const workers = [], mixed = new Map(), present = new Map();
@@ -496,7 +499,7 @@ function workerLogs(logs, booked, parents) {
         if (foreign) mixed.set(agent, readable);
         if (startsTurn(r)) last = undefined;
         else if (r.type === 'assistant') {
-          last = reply(r) && r.message.id;
+          last = workerEvent(r);
           if (last && !foreign) ids.add(last);
         } else if (last && !foreign && toolResult(r)) {
           const at = ms(r);
@@ -526,16 +529,17 @@ function workerLog(files, agent, booked, { paths, copies } = workerFiles(files),
       if (startsTurn(r)) { prompt = r; last = undefined; }
       if (r.type === 'assistant') {
         last = undefined;
-        if (!reply(r) || !r.message.id) continue;
+        const id = workerEvent(r);
+        if (!id) continue;
         if (!r.agentId || r.agentId === agent) { last = r; continue; }
-        if (!present.get(r.agentId)?.ids.has(r.message.id) && !recorded.has(r.agentId)) continue;
+        if (!present.get(r.agentId)?.ids.has(id) && !(reply(r) && recorded.has(r.agentId))) continue;
         last = r;
         parents.add(r.agentId);
         if (prompt?.agentId === r.agentId) shared.add(prompt);
         shared.add(r);
       } else if (last && r.agentId && r.agentId !== agent && toolResult(r)) {
         if (last.agentId !== r.agentId && !recorded.has(r.agentId) &&
-            !present.get(r.agentId)?.tools.has(JSON.stringify([last.message.id, ms(r)]))) continue;
+            !present.get(r.agentId)?.tools.has(JSON.stringify([workerEvent(last), ms(r)]))) continue;
         parents.add(r.agentId);
         shared.add(r);
       }

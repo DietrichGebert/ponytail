@@ -821,6 +821,33 @@ for (const [action, own, other, expected] of [
   });
 }
 
+for (const error of [false, true]) test('copying a tagged worker keeps tool and error time with its owner, error ' + error, async t => {
+  const { write, rows, board, dir } = fixture(t);
+  const source = write('aaaa', parent);
+  const first = [prompt('01:00', 'Work'), priced('01:20', 'shared', 31)].map(r => ({ ...r, agentId: 'owner' }));
+  if (error) first.push({ type: 'assistant', uuid: 'local-error', timestamp: at('02:00'), agentId: 'owner', message: { model: '<synthetic>' } });
+  write('aaaa/subagents/agent-owner', first);
+  const second = [...first];
+  if (!error) second.push({ ...toolResult, agentId: 'middle' });
+  second.push({ ...priced('02:10', 'own', 11), agentId: 'middle' });
+  const middle = write('aaaa/subagents/agent-middle', second);
+  fs.writeFileSync(middle.replace('.jsonl', '.meta.json'), JSON.stringify({ parentAgentId: 'owner' }));
+  run();
+  const [row] = rows();
+  const original = (await board()).aaaa;
+  const copy = write('aaaa/subagents/agent-child', second);
+  fs.writeFileSync(copy.replace('.jsonl', '.meta.json'), JSON.stringify({ parentAgentId: 'middle' }));
+  const projects = path.dirname(path.dirname(source));
+  const restored = await require('../hooks/band/threads').indexThreads(dir, projects, { key: row.key, restore: true });
+  const current = (await board()).aaaa;
+  fs.unlinkSync(path.join(dir, 'import-usage', row.import_usage.slice(3) + '.json'));
+  for (const chat of [original, restored, current, (await board()).aaaa]) {
+    const active = chat.agents.filter(w => w.started || w.logUsage);
+    assert.deepEqual(active.map(w => [w.id, (w.logUsage || w).agentMinutes * 60]).sort(),
+      [['middle', error ? 10 : 50], ['owner', error ? 60 : 20]]);
+  }
+});
+
 for (const missing of ['tool result', 'file']) test('a copied parent ID keeps its time after losing the parent ' + missing, async t => {
   const { write, rows, board, dir } = fixture(t);
   const source = write('aaaa', parent);
