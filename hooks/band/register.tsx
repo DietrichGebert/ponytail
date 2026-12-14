@@ -355,7 +355,8 @@ export const register: Register = (on, options) => {
   on('prompt.submit', async ($, e, next) => {
     const text = e.text.trim()
     if (e.origin.kind !== 'plugin' && text !== '' && !text.startsWith('/')) {
-      const name = (text.split('\n')[0] ?? '').slice(0, 60)
+      // A pasted prompt arrives wrapped in <pasted_content> tags: name the task after the pasted text, not the tag.
+      const name = (text.replace(/<\/?pasted_content\b[^>]*>/g, '').trim().split('\n')[0] ?? '').slice(0, 60)
       await update($, band, b => ({
         ...EMPTY, ...b, name: b.name || name, interactive: b.interactive || e.origin.kind === 'composer',
       }))
