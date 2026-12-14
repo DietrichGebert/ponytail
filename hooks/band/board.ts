@@ -86,6 +86,14 @@ export function costSummary(tasks: Pick<Task, 'cost'>[]) {
   return { total: count || !tasks.length ? total : null, average: count ? total / count : null }
 }
 
+// claude-opus-5-5[1m] reads as Opus 5.5; a trailing context suffix or date in the id is dropped.
+// Also embedded in the standalone board, so this function only uses its arguments.
+export function modelName(m: string): string {
+  const [family, ...rest] = m.replace(/^claude-/, '').replace(/\[.*\]$/, '').split('-')
+  const version = rest.filter(x => x.length < 3).join('.')
+  return family ? family.charAt(0).toUpperCase() + family.slice(1) + (version ? '\u00a0' + version : '') : ''
+}
+
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
 const day = (ms: number) => {
   const d = new Date(ms)
@@ -232,8 +240,7 @@ const APP = `(function () {
   function svg(tag, attrs, parent) { var e = document.createElementNS(NS, tag); for (var k in attrs) e.setAttribute(k, attrs[k]); if (parent) parent.append(e); return e }
   function two(n) { return (n < 10 ? '0' : '') + n }
   function dayKey(ms) { var d = new Date(ms); return d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()) }
-  // claude-opus-5-5 reads as Opus 5.5; a trailing date in the id is dropped.
-  function modelName(m) { var p = m.replace(/^claude-/, '').split('-'); return p[0] ? p[0][0].toUpperCase() + p[0].slice(1) + (p.length > 1 ? '\\u00a0' + p.slice(1).filter(function (x) { return x.length < 3 }).join('.') : '') : '' }
+  var modelName = ${modelName.toString()}
   function shortDate(key) { return MONTHS[+key.slice(5, 7) - 1] + ' ' + +key.slice(8, 10) }
   function dur(min) { return min < 60 ? min + 'm' : Math.floor(min / 60) + 'h ' + (min % 60) + 'm' }
   function time(ms) { var s = Math.round(ms / 1000); return s < 60 ? s + 's' : s < 3600 ? Math.floor(s / 60) + 'm ' + (s % 60) + 's' : dur(Math.round(s / 60)) }
