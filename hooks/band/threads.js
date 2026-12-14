@@ -1,0 +1,384 @@
+// Local board metadata. A transcript filename identifies the chat, even across worktrees.
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const { startsTurn, human, fromSdk, projectOf, workerLog, workerStats, workerReceipt } = require('../ponytail-band-import');
+const { updateLedger, importUsageRef } = require('./ledger');
+
+function entries(dir) {
+  try { return fs.readdirSync(dir, { withFileTypes: true }); }
+  catch { return []; }
+}
+
+function desktopRoot(projects) {
+  if (path.resolve(projects) !== path.join(os.homedir(), '.claude', 'projects')) return;
+  const base = process.platform === 'darwin' ? path.join(os.homedir(), 'Library', 'Application Support')
+    : process.platform === 'win32' ? process.env.APPDATA : process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
+  return base && path.join(base, 'Claude', 'claude-code-sessions');
+}
+
+// Desktop links side chats by its own session ID. The ledger uses the CLI ID.
+function desktopChats(root) {
+  const chats = new Map(), ids = new Map();
+  if (!root || !fs.lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) return chats;
+  const folders = dir => entries(dir).filter(e => e.isDirectory()).map(e => path.join(dir, e.name));
+  for (const dir of folders(root).flatMap(folders)) {
+    for (const file of entries(dir)) {
+      if (!file.isFile() || !file.name.endsWith('.json')) continue;
+      try {
+        const name = path.join(dir, file.name);
+        if (fs.statSync(name).size > 1024 * 1024) continue;
+        const d = JSON.parse(fs.readFileSync(name, 'utf8'));
+        // Older Claude Desktop sessions omitted recordKind.
+        if (typeof d?.sessionId !== 'string' || !d.sessionId || file.name !== d.sessionId + '.json') continue;
+        if (typeof d.cliSessionId !== 'string' || !d.cliSessionId) continue;
+        if (d.recordKind !== undefined && d.recordKind !== 'ccd') continue;
+        ids.set(d.sessionId, d.cliSessionId);
+        chats.set(d.cliSessionId, { cwd: d.cwd, title: d.title, from: d.spawnedFrom?.sessionId });
+      } catch { /* A desktop session may still be saving. */ }
+    }
+  }
+  for (const chat of chats.values()) if (chat.from) chat.parent = ids.get(chat.from);
+  return chats;
+}
+
+// Only the first real turn establishes who opened a session. An SDK can inherit the desktop entrypoint.
+function origin(file, id) {
+  const info = {};
+  let fd;
+  try {
+    if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) return info;
+    fd = fs.openSync(file, 'r');
+    // shortcut: leave long preambles unclassified until a live prompt or desktop record confirms the chat.
+    const head = Buffer.allocUnsafe(256 * 1024);
+    let offset = 0, start = 0;
+    while (offset < head.length) {
+      const n = fs.readSync(fd, head, offset, Math.min(16384, head.length - offset), offset);
+      offset += n;
+      const bytes = head.subarray(0, offset);
+      for (;;) {
+        let end = bytes.indexOf(10, start);
+        if (end < 0 && (n || start >= offset)) break;
+        if (end < 0) end = offset;
+        const line = bytes.toString('utf8', start, end);
+        start = end + 1;
+        let r;
+        try { r = JSON.parse(line); } catch { continue; }
+        if (!r || r.isSidechain || (r.sessionId && r.sessionId !== id)) continue;
+        if (typeof r.parentSessionId === 'string' && r.parentSessionId !== id) info.parent = r.parentSessionId;
+        if (!startsTurn(r)) continue;
+        const time = Date.parse(r.timestamp);
+        if (Number.isFinite(time)) {
+          info.firstTurn = time;
+          info.kind = undefined;
+        }
+        if (human(r)) info.kind = 'chat';
+        else if (r.turnOrigin || r.origin?.kind || fromSdk(r)) info.kind = 'automated';
+        return info;
+      }
+      if (!n) break;
+    }
+  } catch { /* Missing transcripts cannot prove a chat was interactive. */ }
+  finally { if (fd !== undefined) fs.closeSync(fd); }
+  return info;
+}
+
+function applyDesktop(info, chat, roots) {
+  if (!chat) return;
+  if (chat.from) {
+    info.kind = 'child';
+    if (chat.parent) info.parent = chat.parent;
+  } else if (!info.kind) info.kind = 'chat';
+  if (typeof chat.title === 'string' && chat.title.trim()) info.title = chat.title.trim().slice(0, 120);
+  if (typeof chat.cwd === 'string' && chat.cwd) {
+    info.project = /[\\/]Claude[\\/]scratch-workspaces[\\/]/.test(chat.cwd) ? 'No project' : projectOf(chat.cwd, roots);
+  }
+}
+
+function activity(dir, id, agents, logs, live) {
+  const info = origin(path.join(dir, id + '.jsonl'), id);
+  const run = /(?:^|-)(?:ponytail-bench|benchmarks-agentic-runs)-(\d{8}-\d{6})-(?:from-([\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12})-)?/i.exec(path.basename(dir));
+  if (info.kind !== 'chat' && run && /--.+--.+--\d+$/.test(path.basename(dir))) {
+    info.batch = run[1];
+    if (run[2]) info.parent = run[2];
+  }
+  const session = path.join(dir, id), sub = path.join(session, 'subagents');
+  if (!fs.lstatSync(session, { throwIfNoEntry: false })?.isDirectory() ||
+      !fs.lstatSync(sub, { throwIfNoEntry: false })?.isDirectory()) return info;
+  for (const file of entries(sub)) {
+    const match = /^agent-([\w-]+)\.(meta\.json|jsonl)$/.exec(file.name);
+    if (!match || !file.isFile()) continue;
+    const agent = match[1];
+    if (!agents.has(agent)) agents.set(agent, { id: agent });
+    if (match[2] === 'jsonl') {
+      if (!live || live.agentId === agent) {
+        if (!logs.has(agent)) logs.set(agent, []);
+        logs.get(agent).push(path.join(sub, file.name));
+      }
+      continue;
+    }
+    try {
+      const meta = path.join(sub, file.name);
+      if (fs.statSync(meta).size > 65536) continue;
+      const data = JSON.parse(fs.readFileSync(meta, 'utf8'));
+      for (const key of ['agentType', 'description', 'model', 'parentAgentId']) {
+        if (typeof data[key] === 'string') agents.get(agent)[key] = data[key].slice(0, 240);
+      }
+    } catch { /* Older or unfinished workers still appear by ID. */ }
+  }
+  return info;
+}
+
+function merge(a, b) {
+  // Later transcript copies can start at a different turn, including on a live resume.
+  const earlier = a?.firstTurn < (b.firstTurn ?? Infinity);
+  const confirmed = !b.kind && a?.kind && (a.firstTurn === b.firstTurn || a.firstTurn === undefined);
+  if (a?.kind === 'child' || (b.kind !== 'child' && (earlier || confirmed))) {
+    b = { ...b, firstTurn: a.firstTurn ?? b.firstTurn, kind: a.kind };
+  }
+  if (!Array.isArray(a?.agents) || !b.agents) return { ...a, ...b };
+  const agents = new Map(a.agents.filter(worker => worker?.id).map(worker => [worker.id, worker]));
+  for (const worker of b.agents) agents.set(worker.id, { ...agents.get(worker.id), ...worker });
+  return { ...a, ...b, agents: [...agents.values()] };
+}
+
+// Match the board's snapshot order, including file order for equal counters.
+function savedRows(dir, known, { parseCsv, taskReader, snapshots, workerTotals }) {
+  const rows = new Map(), tasks = [];
+  if (!fs.statSync(dir, { throwIfNoEntry: false })) return rows;
+  const files = fs.readdirSync(dir, { withFileTypes: true })
+    .filter(e => e.isFile() && e.name.endsWith('.csv')).map(e => e.name).sort();
+  for (const file of files) {
+    const text = fs.readFileSync(path.join(dir, file), 'utf8');
+    const raw = [];
+    const [head, ...data] = parseCsv(text, raw);
+    const read = taskReader(head);
+    data.forEach((fields, i) => {
+      const task = read(fields);
+      if (task) tasks.push({ ...task, raw: raw[i + 1] });
+    });
+  }
+  for (const { id, rows: [main] } of snapshots(tasks, known)) {
+    main.totals = workerTotals(main);
+    // An ambiguous prefix must stay visible to the board even though it cannot own usage.
+    rows.set(id || main.key.replace(/-\d+$/, ''), main);
+  }
+  return rows;
+}
+
+const unknownUsage = { started: null, turns: null, tokens: null, agentMinutes: null };
+const matchesLive = (entry, task) => entry?.liveKey === task.key && entry.savedTotals === task.totals;
+const duration = w => Math.round((w?.agentMinutes || 0) * 60000);
+const csvMinutes = ms => Number((ms / 60000).toFixed(1));
+
+// An older CSV only gives the total. Keep the finished turns up to that total.
+function matchSavedTurns(agents, timeline, task) {
+  const saved = new Map();
+  let tokens = task.mainTokens, ms = task.mainMs;
+  for (const { agent, stats } of timeline.sort((a, b) => a.stats.end - b.stats.end)) {
+    const prior = saved.get(agent);
+    const added = stats.tokens - (prior?.tokens || 0), elapsed = duration(stats) - duration(prior);
+    if (tokens + added > task.tokens || csvMinutes(ms + elapsed) > task.agentMinutes) break;
+    tokens += added;
+    ms += elapsed;
+    saved.set(agent, stats);
+  }
+  if (!saved.size || tokens !== task.tokens || csvMinutes(ms) !== task.agentMinutes) return;
+  for (const w of agents.values()) Object.assign(w, saved.get(w.id) || unknownUsage);
+}
+
+// A log can contain the next turn. Prefer counters from completed live saves over estimates.
+function liveWorkers(info, previous, task, live) {
+  const { key } = task;
+  const imported = importUsageRef(task.raw);
+  if (info.agents || live?.workers) {
+    info.savedKey = key;
+    info.savedTotals = task.totals;
+  }
+  if (Array.isArray(live?.workers) && live.key === key) info.liveKey = key;
+  if (!info.agents && !live?.workers?.length) return;
+  const workers = new Map((info.agents || []).map(w => [w.id, w]));
+  const completed = new Map();
+  const legacy = !imported && live && !live.restore && !previous?.liveKey && previous?.savedKey === key;
+  for (const w of previous?.agents || []) {
+    if ((w.completed && previous.liveKey === key) || (legacy && w.started)) completed.set(w.id, w);
+  }
+  for (const w of live?.key === key ? live.workers || [] : []) {
+    const known = completed.get(w.id);
+    if (!w.started) {
+      if (!workers.has(w.id)) workers.set(w.id, { id: w.id });
+    } else if (!known || w.turns > known.turns || (w.turns === known.turns && w.tokens > known.tokens)) {
+      completed.set(w.id, w);
+    }
+  }
+  for (const w of completed.values()) {
+    const measured = workers.get(w.id);
+    // Recover only this worker's pre-resume history. A longer log can include another worker's replies.
+    const old = imported && live?.agentId === w.id && previous?.agents?.find(a => a.id === w.id && a.started && !a.completed);
+    const recover = old && measured?.turns === old.turns + w.turns && measured.tokens === old.tokens + w.tokens;
+    const { started, turns, tokens, agentMinutes } = recover ? measured : w;
+    workers.set(w.id, { ...measured, id: w.id, started, turns, tokens, agentMinutes, completed: true });
+  }
+  info.agents = [...workers.values()];
+  const completedOnly = !imported && info.liveKey === key;
+  let tokens = task.tokens - (task.mainTokens || 0);
+  let usedMs = task.mainMs || 0;
+  // If the history has gaps, prefer a match to both counters, then the earliest finish.
+  const priority = w => w.completed ? 2 : Number(!imported && w.tokens === tokens && csvMinutes(usedMs + duration(w)) === task.agentMinutes);
+  const order = info.agents.slice().sort((a, b) => priority(b) - priority(a) || (imported ? 0 : (a.end ?? Infinity) - (b.end ?? Infinity)));
+  for (const w of order) {
+    delete w.end;
+    const workerMs = duration(w);
+    if ((completedOnly && !w.completed) || w.tokens > tokens || csvMinutes(usedMs + workerMs) > task.agentMinutes) {
+      Object.assign(w, unknownUsage, { completed: false });
+      continue;
+    }
+    tokens -= w.tokens || 0;
+    usedMs += workerMs;
+  }
+}
+
+// Scan history only when opening the board or building the first index.
+async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)) {
+  const reader = await import('./rows.mjs');
+  const file = path.join(dir, 'board-threads.json');
+  const found = new Map(), folders = new Map();
+  function visit(folder, id) {
+    if (!/^[\w-]+$/.test(id)) return;
+    if (!folders.has(id)) folders.set(id, new Set());
+    folders.get(id).add(folder);
+  }
+  let cached;
+  try { cached = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* Rebuild from ledgers. */ }
+  const full = !live || !cached;
+  const current = live?.key.replace(/-\d+$/, '');
+  if (full || ((live.agentId || live.restore) && /^[\w-]+$/.test(current))) {
+    const workers = [];
+    for (const project of entries(projects)) {
+      if (!project.isDirectory()) continue;
+      const folder = path.join(projects, project.name);
+      if (!full) {
+        if (fs.lstatSync(path.join(folder, current + '.jsonl'), { throwIfNoEntry: false })?.isFile()) visit(folder, current);
+        if (fs.lstatSync(path.join(folder, current), { throwIfNoEntry: false })?.isDirectory()) workers.push([folder, current]);
+        continue;
+      }
+      for (const log of entries(folder)) {
+        if (log.isFile() && log.name.endsWith('.jsonl')) visit(folder, log.name.slice(0, -6));
+        else if (log.isDirectory()) workers.push([folder, log.name]);
+      }
+    }
+    // A worker can live in another worktree. Without a main log we cannot exclude copied replies.
+    for (const [folder, id] of workers) folders.get(id)?.add(folder);
+  }
+  const chats = full || !live?.agentId ? desktopChats(desktop) : new Map();
+  const known = new Set([...Object.keys(cached || {}), ...folders.keys(), ...chats.keys()]);
+  if (current) known.add(current);
+  const wanted = savedRows(dir, known, reader);
+  const saved = wanted.get(current);
+  if (live?.restore && saved?.key === live.key && matchesLive(cached?.[current], saved)) return cached[current];
+  if (live?.row && wanted.get(current)?.raw !== live.row) {
+    if (!full) return;
+    live = undefined;
+  }
+  if (live) {
+    if (live.transcript && path.basename(live.transcript) === current + '.jsonl') visit(path.dirname(live.transcript), current);
+    if (!folders.has(current)) folders.set(current, new Set());
+  }
+  for (const [id, sources] of folders) {
+    const task = wanted.get(id) || wanted.get(id.slice(0, 8));
+    if (!task) continue;
+    const agents = new Map(), logs = new Map();
+    const turn = id === current ? live : undefined;
+    let info = {};
+    const { key, raw: row } = task;
+    const currentLive = matchesLive(cached?.[id], task);
+    const prior = currentLive || (turn?.workers && cached?.[id]?.liveKey === key) ? cached[id].agents : undefined;
+    // Imported workers share one receipt. Recheck them together when it changes.
+    const scanAll = full || turn?.restore || (turn?.agentId && importUsageRef(row));
+    for (const folder of sources) info = merge(info, activity(folder, id, agents, logs, scanAll ? undefined : turn));
+    if (turn?.interactive && !info.kind) info.kind = 'chat';
+    const completed = new Map((prior || []).filter(w => w.completed).map(w => [w.id, w]));
+    for (const w of turn?.workers || []) if (w.started) completed.set(w.id, w);
+    if (!importUsageRef(row) && (currentLive || Array.isArray(turn?.workers))) logs.clear();
+    const booked = logs.size && workerReceipt(task, dir, sources, id);
+    if (booked) {
+      task.mainTokens = booked.mainTokens;
+      task.mainMs = booked.mainMs;
+    }
+    const workers = [];
+    for (const [agent, files] of logs) {
+      try { workers.push(workerLog(files, agent, booked)); }
+      catch { /* A missing worker file still has a label. */ }
+    }
+    // Without a completed owner's log, another log may be a copy of the same replies.
+    const present = new Set(workers.map(w => w.agent));
+    let missingOwner = [...completed.keys()].some(agent => !present.has(agent));
+    // Recorded parents own the shared prefix, even when their logs are longer than their children's.
+    const parents = new Map((cached?.[id]?.agents || []).map(w => [w.id, w.parentAgentId]));
+    for (const w of agents.values()) if (w.parentAgentId) parents.set(w.id, w.parentAgentId);
+    for (const w of workers) {
+      const seen = new Set();
+      for (let p = parents.get(w.agent); p && !seen.has(p); p = parents.get(p)) seen.add(p);
+      w.depth = seen.size;
+    }
+    workers.sort((a, b) => Number(completed.has(b.agent)) - Number(completed.has(a.agent))
+      || a.depth - b.depth || a.messages.size - b.messages.size || a.turns.length - b.turns.length || a.agent.localeCompare(b.agent));
+    for (const worker of workers) {
+      const stats = missingOwner && !completed.has(worker.agent) ? undefined : workerStats(worker, booked);
+      const saved = completed.get(worker.agent);
+      if (saved && (!stats || stats.tokens < saved.tokens || stats.turns < saved.turns)) missingOwner = true;
+      if (stats || booked.tokens) Object.assign(agents.get(worker.agent), stats || unknownUsage);
+    }
+    if (booked.timeline?.length) matchSavedTurns(agents, booked.timeline, task);
+    if (agents.size) info.agents = [...agents.values()];
+    found.set(id, info);
+  }
+  if (full || (live && !live.agentId)) {
+    const roots = new Map();
+    for (const [id, chat] of chats) {
+      if (!full && id !== current) continue;
+      if (!wanted.has(id) && !wanted.has(id.slice(0, 8))) continue;
+      const info = found.get(id) || {};
+      applyDesktop(info, chat, roots);
+      found.set(id, info);
+    }
+  }
+  let restored;
+  updateLedger(file, text => {
+    const index = Object.create(null);
+    try { if (text) Object.assign(index, JSON.parse(text)); } catch { /* Rebuild a damaged cache. */ }
+    // A save may have landed during the transcript scan. Recheck under the writer lock.
+    const currentRows = savedRows(dir, new Set([...known, ...Object.keys(index)]), reader);
+    for (const id of full ? new Set([...Object.keys(index), ...found.keys()]) : found.keys()) {
+      const row = currentRows.get(id) || currentRows.get(id.slice(0, 8));
+      if (!row) delete index[id];
+      if (!row || row.raw !== (wanted.get(id) || wanted.get(id.slice(0, 8)))?.raw) found.delete(id);
+      else if (!found.has(id)) found.set(id, {});
+    }
+    for (const [id, info] of found) {
+      const task = wanted.get(id) || wanted.get(id.slice(0, 8));
+      const previous = index[id];
+      // Older writers can change the totals under the same key without updating this index.
+      const stale = previous?.liveKey && !(id === current && live?.workers) && !matchesLive(previous, task);
+      if (stale || (previous?.savedKey && previous.savedKey !== task.key)) {
+        delete previous.liveKey;
+        for (const w of previous.agents || []) Object.assign(w, unknownUsage, { completed: false });
+      }
+      // Reassign all estimates together. Only completed hook counters survive a missing log.
+      if (previous?.agents && (full || live?.restore || (live?.agentId && importUsageRef(task.raw)))) {
+        for (const w of previous.agents) {
+          if (!w.completed && w.started && !(live?.row && id === current && !previous.liveKey)) Object.assign(w, unknownUsage);
+        }
+      }
+      const merged = merge(previous, info);
+      liveWorkers(merged, previous, task, id === current ? live : undefined);
+      index[id] = merged;
+    }
+    if (live?.restore && index[current]?.savedKey === live.key) restored = index[current];
+    const updated = JSON.stringify(index);
+    return updated === text ? null : updated;
+  }, 0o600);
+  return restored;
+}
+
+module.exports = { indexThreads };

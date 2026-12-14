@@ -15,6 +15,7 @@ const SKILL_DIRS = [
   'ponytail-debt',
   'ponytail-gain',
   'ponytail-help',
+  'ponytail-task-to-pr',
 ];
 
 function readJSON(relPath) {

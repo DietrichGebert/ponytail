@@ -1,0 +1,758 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+const test = require('node:test');
+
+const { atomicWrite, updateLedger, upsertLedger } = require('../hooks/band/ledger');
+
+const HEADER = 'key,value';
+const helper = path.join(__dirname, '../hooks/band/ledger.js');
+const tempDir = t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ponytail-ledger-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+};
+
+// A retired shared inode is immediately available to either external adapter.
+function assertReleased(dir, expected) {
+  const files = fs.readdirSync(dir).filter(name => {
+    if (!['.agy-band.lock', '.agy-band.lock.reap'].includes(name)) return true;
+    assert.equal(fs.statSync(path.join(dir, name)).mtimeMs, Date.UTC(1980, 0, 1));
+    return false;
+  });
+  assert.deepEqual(files.sort(), expected);
+}
+
+const runWriter = input => new Promise((resolve, reject) => {
+  const child = spawn(process.execPath, [helper], { stdio: ['pipe', 'pipe', 'pipe'] });
+  child.stdin.end(JSON.stringify(input));
+  let stdout = '';
+  child.stdout.on('data', chunk => { stdout += chunk; });
+  let stderr = '';
+  child.stderr.on('data', chunk => { stderr += chunk; });
+  child.on('error', reject);
+  child.on('close', code => code === 0 ? resolve(stdout) : reject(new Error(`writer exited ${code}: ${stderr}`)));
+});
+
+test('concurrent live writers retain every row and release their locks', async t => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'shop.csv');
+  const writers = Array.from({ length: 24 }, (_, i) => runWriter({ file, header: HEADER, key: `session-${i}`, row: `session-${i},${i}` }));
+  await Promise.all(writers);
+  const lines = fs.readFileSync(file, 'utf8').trim().split('\n');
+  assert.equal(lines[0], HEADER);
+  assert.equal(lines.length, 25);
+  for (let i = 0; i < 24; i++) assert.ok(lines.includes(`session-${i},${i}`), `missing writer ${i}`);
+  assertReleased(dir, ['shop.csv']);
+});
+
+test('a live update upgrades the header and replaces only the matching session', t => {
+  const file = path.join(tempDir(t), 'shop.csv');
+  fs.writeFileSync(file, 'key,old\nother,keep\nsession,first\n');
+  upsertLedger(file, HEADER, 'session', 'session,second');
+  upsertLedger(file, HEADER, 'session', 'session,third');
+  assert.equal(fs.readFileSync(file, 'utf8'), HEADER + '\nother,keep\nsession,third\n');
+});
+
+test('a resumed legacy row migrates once and colliding full IDs keep separate rows', async t => {
+  const file = path.join(tempDir(t), 'shop.csv');
+  const legacyKey = 'abcd1234-7';
+  const first = 'abcd1234-1111-4111-8111-111111111111-7';
+  const second = 'abcd1234-2222-4222-8222-222222222222-7';
+  const old = `${legacyKey},previous\rname`;
+  const other = 'abcd1234-8,"other task\nwith a second line"';
+  fs.writeFileSync(file, [HEADER, old, other, ''].join('\n'));
+  const save = (key, name, restoredKey = null) => runWriter({ file, header: HEADER, key, legacyKey, restoredKey, row: `${key},${name}` });
+  const before = fs.readFileSync(file, 'utf8');
+  await assert.rejects(save(first, 'new turn only'), /could be restored/);
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+  const read = (key, claimLegacy) => runWriter({ read: true, file, key, legacyKey, claimLegacy });
+  assert.equal(await read(first, false), HEADER + '\n' + old);
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+
+  // Both sessions start before either completes a turn. Only one can inherit the old work.
+  const [a, b] = await Promise.all([read(first, true), read(second, true)]);
+  const [winner, otherSession] = a ? [first, second] : [second, first];
+  assert.deepEqual([a, b].sort(), ['', HEADER + '\n' + winner + ',previous\rname']);
+  await assert.rejects(save(otherSession, 'stale totals', legacyKey), /could be restored/);
+  await save(winner, '"previous\rname"', winner);
+  await save(otherSession, 'second');
+  assert.equal(fs.readFileSync(file, 'utf8'), [HEADER, other, `${winner},"previous\rname"`, `${otherSession},second`, ''].join('\n'));
+
+  // If both formats exist, a full-ID update must leave the ambiguous short row alone.
+  fs.appendFileSync(file, old + '\n');
+  await save(winner, 'updated', winner);
+  assert.equal(fs.readFileSync(file, 'utf8'), [HEADER, other, `${otherSession},second`, old, `${winner},updated`, ''].join('\n'));
+});
+
+test('a failed token write releases the unfinished claim', t => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'shop.csv');
+  const write = t.mock.method(fs, 'writeSync', () => { throw new Error('token write failed'); });
+  assert.throws(() => upsertLedger(file, HEADER, 'one', 'one,keep'), /token write failed/);
+  write.mock.restore();
+  assertReleased(dir, []);
+  upsertLedger(file, HEADER, 'two', 'two,keep');
+});
+
+test('atomic replacement preserves the existing ledger mode under a stricter umask', { skip: process.platform === 'win32' }, t => {
+  const file = path.join(tempDir(t), 'shop.csv');
+  fs.writeFileSync(file, 'old\n');
+  fs.chmodSync(file, 0o660);
+  const mask = process.umask(0o077);
+  try {
+    atomicWrite(file, 'new\n');
+  } finally {
+    process.umask(mask);
+  }
+  assert.equal(fs.statSync(file).mode & 0o777, 0o660);
+});
+
+test('an importer-style merge and a live upsert share one critical section', async t => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'shop.csv');
+  upsertLedger(file, HEADER, 'old', 'old,kept');
+  const live = runWriter({ file, header: HEADER, key: 'live', row: 'live,kept' });
+  updateLedger(file, existing => {
+    assert.ok(existing.includes('old,kept'));
+    return existing + 'imported,kept\n';
+  });
+  await live;
+  const text = fs.readFileSync(file, 'utf8');
+  assert.ok(text.includes('old,kept'));
+  assert.ok(text.includes('imported,kept'));
+  assert.ok(text.includes('live,kept'));
+  assert.equal(text.split('\n').filter(line => line === 'old,kept').length, 1);
+});
+
+test('a fresh lock with a dead owner is reaped and the new write proceeds', t => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'shop.csv');
+  fs.writeFileSync(path.join(dir, '.agy-band.lock'), `99999999:${Date.now()}:1\n`);
+  upsertLedger(file, HEADER, 'new', 'new,written');
+  assert.equal(fs.readFileSync(file, 'utf8'), `${HEADER}\nnew,written\n`);
+  assertReleased(dir, ['shop.csv']);
+});
+
+test('a live owner keeps its lock even after a five-minute pause', t => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'shop.csv');
+  const lock = path.join(dir, '.agy-band.lock');
+  const issued = Date.now();
+  const token = `${process.pid}:${issued}:1\n`;
+  fs.writeFileSync(lock, token);
+  fs.utimesSync(lock, new Date(issued), new Date(issued));
+  t.mock.method(Date, 'now', () => issued + 6 * 60 * 1000);
+  const waited = t.mock.method(Atomics, 'wait', () => {
+    assert.equal(fs.readFileSync(lock, 'utf8'), token);
+    assert.ok(!fs.existsSync(file));
+    fs.unlinkSync(lock);
+  });
+  upsertLedger(file, HEADER, 'new', 'new,written');
+  assert.equal(waited.mock.callCount(), 1);
+  assert.equal(fs.readFileSync(file, 'utf8'), `${HEADER}\nnew,written\n`);
+});
+
+test('writers recover an abandoned lock even if its previous reaper crashed', async t => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'shop.csv');
+  const lock = path.join(dir, '.agy-band.lock');
+  const past = new Date(Date.now() - 60000);
+  fs.writeFileSync(lock, `99999999:${past.getTime()}:1\n`);
+  fs.writeFileSync(lock + '.reap', ''); // Older adapters leave the guard empty.
+  fs.utimesSync(lock + '.reap', past, past);
+  await Promise.all(['one', 'two'].map(key => runWriter({ file, header: HEADER, key, row: `${key},kept` })));
+  assert.deepEqual(fs.readFileSync(file, 'utf8').trimEnd().split('\n').sort(), [HEADER, 'one,kept', 'two,kept']);
+  assertReleased(dir, ['shop.csv']);
+});
+
+test('a failed publication preserves the old ledger and removes the temp file', t => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'shop.csv');
+  fs.writeFileSync(file, `${HEADER}\nold,kept\n`);
+  const renameSync = fs.renameSync;
+  fs.renameSync = () => { throw new Error('injected rename failure'); };
+  try {
+    assert.throws(() => atomicWrite(file, `${HEADER}\nnew,lost\n`), /injected rename failure/);
+  } finally {
+    fs.renameSync = renameSync;
+  }
+  assert.equal(fs.readFileSync(file, 'utf8'), `${HEADER}\nold,kept\n`);
+  assertReleased(dir, ['shop.csv']);
+});
+
+test('a displaced writer recomputes its update from the peer’s completed row', t => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'shop.csv');
+  const lock = path.join(dir, '.agy-band.lock');
+  fs.writeFileSync(file, 'original\n');
+  let attempts = 0;
+  updateLedger(file, current => {
+    if (++attempts === 1) {
+      fs.unlinkSync(lock);
+      fs.writeFileSync(file, current + 'peer\n');
+    }
+    return current + 'local\n';
+  });
+  assert.equal(attempts, 2);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'original\npeer\nlocal\n');
+});
+
+test('a peer resuming an old guard removal cancels a newly staged CSV before it reads', t => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'shop.csv');
+  const lock = path.join(dir, '.agy-band.lock');
+  const guard = lock + '.reap';
+  const rename = fs.renameSync;
+  fs.writeFileSync(file, 'original\n');
+  let publishes = 0;
+  t.mock.method(fs, 'renameSync', (source, target) => {
+    if (target === file && ++publishes === 1) {
+      // The peer saw the retired guard before staging and resumes after the token check.
+      fs.unlinkSync(guard);
+      fs.unlinkSync(lock);
+      if (Date.now() - fs.statSync(source).mtimeMs > 15000) fs.unlinkSync(source);
+      fs.appendFileSync(file, 'peer\n');
+    }
+    return rename(source, target);
+  });
+  const began = Date.now();
+  updateLedger(file, current => current + 'local\n');
+  assert.equal(fs.readFileSync(file, 'utf8'), 'original\npeer\nlocal\n');
+  assert.equal(publishes, 2);
+  assert.ok(fs.statSync(file).mtimeMs >= began - 1000);
+  assertReleased(dir, ['shop.csv']);
+});
+
+test('a failed merge releases the lock without replacing the ledger', t => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'shop.csv');
+  fs.writeFileSync(file, `${HEADER}\nold,kept\n`);
+  assert.throws(() => updateLedger(file, () => { throw new Error('injected merge failure'); }), /injected merge failure/);
+  assert.equal(fs.readFileSync(file, 'utf8'), `${HEADER}\nold,kept\n`);
+  assertReleased(dir, ['shop.csv']);
+});
+
+test('a process with the same PID cannot own a claim from a previous boot', t => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'shop.csv');
+  const lock = path.join(dir, '.agy-band.lock');
+  const old = new Date(Date.now() - (os.uptime() + 60) * 1000);
+  fs.writeFileSync(lock, `${process.pid}:${old.getTime()}:1\n`);
+  fs.utimesSync(lock, old, old);
+  upsertLedger(file, HEADER, 'session', 'session,kept');
+  assert.equal(fs.readFileSync(file, 'utf8'), HEADER + '\nsession,kept\n');
+});
+
+test('release cannot remove or retire a peer that replaced the shared claim', t => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'shop.csv');
+  const lock = path.join(dir, '.agy-band.lock');
+  const peer = `${process.pid}:${Date.now()}:98765\n`;
+  const retire = fs.futimesSync;
+  let replaced = false;
+  t.mock.method(fs, 'futimesSync', (fd, ...args) => {
+    if (!replaced && fs.existsSync(file) && fs.statSync(lock).ino === fs.fstatSync(fd).ino) {
+      // The old writer has published and is about to release its original descriptor.
+      fs.unlinkSync(lock);
+      fs.writeFileSync(lock, peer, { flag: 'wx' });
+      replaced = true;
+    }
+    retire(fd, ...args);
+  });
+  upsertLedger(file, HEADER, 'local', 'local,kept');
+  assert.ok(replaced);
+  assert.equal(fs.readFileSync(lock, 'utf8'), peer);
+  assert.ok(Date.now() - fs.statSync(lock).mtimeMs < 15000);
+});
+
+test('a peer that expires the guard and sweeps the staged CSV forces a fresh merge', t => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'shop.csv');
+  const lock = path.join(dir, '.agy-band.lock');
+  fs.writeFileSync(file, 'original\n');
+  const rename = fs.renameSync;
+  let publishes = 0;
+  t.mock.method(fs, 'renameSync', (source, target) => {
+    if (target === file && ++publishes === 1) {
+      fs.unlinkSync(lock + '.reap');
+      fs.unlinkSync(lock);
+      fs.unlinkSync(source);
+      fs.appendFileSync(file, 'peer\n');
+    }
+    return rename(source, target);
+  });
+  updateLedger(file, existing => existing + 'local\n');
+  assert.equal(publishes, 2);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'original\npeer\nlocal\n');
+});
+
+test('a crashed local writer and a crashed waiter leave the next writer free to commit', t => {
+  const dir = tempDir(t);
+  const marker = `99999999_${Date.now()}_ufJqsp`;
+  for (const name of ['.ponytail-writer', '.ponytail-writer.' + marker]) {
+    const directory = path.join(dir, name);
+    fs.mkdirSync(directory);
+    fs.writeFileSync(path.join(directory, marker), '');
+  }
+  upsertLedger(path.join(dir, 'shop.csv'), HEADER, 'local', 'local,kept');
+  assertReleased(dir, ['shop.csv']);
+});
+
+test('a late token in an empty primary claim belongs to the adapter that created it', t => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'shop.csv');
+  const lock = path.join(dir, '.agy-band.lock');
+  const token = `${process.pid}:${Date.now()}:98765\n`;
+  fs.writeFileSync(file, 'original\n');
+  fs.writeFileSync(lock, '');
+  const old = new Date(Date.now() - 60000);
+  fs.utimesSync(lock, old, old);
+  const inode = fs.statSync(lock).ino;
+  const read = fs.readFileSync;
+  let peerRead;
+  t.mock.method(fs, 'readFileSync', (source, ...args) => {
+    const data = read(source, ...args);
+    if (peerRead === undefined && typeof source === 'number' && data === '' && fs.fstatSync(source).ino === inode) {
+      // The adapter resumes after the local writer observed an old, empty claim.
+      fs.writeFileSync(lock, token);
+      peerRead = read(file, 'utf8');
+    }
+    return data;
+  });
+  let attempts = 0;
+  updateLedger(file, current => {
+    if (++attempts === 1) {
+      fs.writeFileSync(file, peerRead + 'peer\n');
+      if (read(lock, 'utf8') === token) fs.unlinkSync(lock);
+    }
+    return current + 'local\n';
+  });
+  assert.equal(fs.readFileSync(file, 'utf8'), 'original\npeer\nlocal\n');
+  assert.equal(attempts, 2);
+});
+
+const { CSV_HEADER } = require('../hooks/ponytail-band-import');
+
+test('moving a live task preserves both ledgers, its import receipt and its next turn', async t => {
+  const dir = tempDir(t);
+  const own = path.join(dir, 'shop.csv'), old = path.join(dir, 'old.csv');
+  const receipt = 'v2.' + 'a'.repeat(64);
+  const row = `s1-0,2026-10-10 10:00,old,"Fix the cart,\nagain",0.50,3,12.0,9000,100,,0,0,0,not run,full,model,${receipt}`;
+  const other = 'other-1,2026-10-10 10:00,old,Other,0.10,1,1.0,10,1,,0,0,0,not run,full';
+  const mine = other.replace('other-1', 'mine-1').replace(',old,', ',shop,');
+  fs.writeFileSync(old, [CSV_HEADER, other, row, ''].join('\n'));
+  fs.writeFileSync(own, [CSV_HEADER, mine, ''].join('\n'));
+  const request = { file: own, read: true, claimLegacy: true, key: 's1-0', legacyKey: 's1-0', project: 'shop' };
+  const moved = row.replace(',old,', ',shop,');
+  assert.deepEqual(JSON.parse(await runWriter(request)), { csv: CSV_HEADER + '\n' + moved, changed: true });
+  assert.equal(fs.readFileSync(old, 'utf8'), [CSV_HEADER, other, ''].join('\n'));
+  assert.equal(fs.readFileSync(own, 'utf8'), [CSV_HEADER, mine, moved, ''].join('\n'));
+
+  // As after an interruption between publishing the destination and removing the source.
+  fs.appendFileSync(old, row + '\n');
+  assert.deepEqual(JSON.parse(await runWriter(request)), { csv: CSV_HEADER + '\n' + moved, changed: true });
+  assert.equal(fs.readFileSync(old, 'utf8'), [CSV_HEADER, other, ''].join('\n'));
+  assert.equal(JSON.parse(await runWriter(request)).changed, false);
+  const next = moved.replace('3,12.0,9000,100', '4,13.0,9044,110');
+  await runWriter({ file: own, header: CSV_HEADER, key: 's1-0', row: next.slice(0, -receipt.length), restoredKey: 's1-0' });
+  assert.equal(fs.readFileSync(own, 'utf8'), [CSV_HEADER, mine, next, ''].join('\n'));
+  assertReleased(dir, ['old.csv', 'shop.csv']);
+});
+
+test('moving a short key claims it before a colliding session can resume', async t => {
+  const dir = tempDir(t);
+  const old = path.join(dir, 'old.csv');
+  fs.writeFileSync(old, HEADER + '\nabcdefgh-0,legacy\n');
+  if (process.platform !== 'win32') fs.chmodSync(old, 0o600);
+  const requests = ['first', 'second'].map(id => ({
+    file: path.join(dir, id + '.csv'), read: true, claimLegacy: true, key: `abcdefgh-${id}-0`, legacyKey: 'abcdefgh-0', project: id,
+  }));
+  const restored = (await Promise.all(requests.map(runWriter))).map(text => JSON.parse(text).csv);
+  assert.equal(restored.filter(Boolean).length, 1);
+  const i = restored.findIndex(Boolean);
+  assert.equal(restored[i], HEADER + '\n' + requests[i].key + ',legacy');
+  assert.equal(fs.readFileSync(requests[i].file, 'utf8'), restored[i] + '\n');
+  if (process.platform !== 'win32') assert.equal(fs.statSync(requests[i].file).mode & 0o777, 0o600 & ~process.umask());
+  assert.equal(fs.readFileSync(old, 'utf8'), HEADER + '\n');
+});
+
+test('distinct snapshots of the same key are preserved if their overlap is unknown', async t => {
+  const dir = tempDir(t);
+  const old = path.join(dir, 'old.csv'), file = path.join(dir, 'shop.csv');
+  fs.writeFileSync(old, HEADER + '\ns-1,old totals\n');
+  fs.writeFileSync(file, HEADER + '\ns-1,new totals\n');
+  await assert.rejects(runWriter({ file, read: true, claimLegacy: true, key: 's-1', legacyKey: 's-1', project: 'shop' }), /conflicting saved rows/);
+  assert.equal(fs.readFileSync(old, 'utf8'), HEADER + '\ns-1,old totals\n');
+  assert.equal(fs.readFileSync(file, 'utf8'), HEADER + '\ns-1,new totals\n');
+});
+
+const boardRow = key => key + ',2026-10-01 10:00,shop,same-title,1,1,5.0,100,0,,,,,,full,test,';
+
+test('the board indexes only recorded chats, their workers and benchmark series without editing CSVs', async t => {
+  const dir = tempDir(t), projects = path.join(dir, 'projects');
+  const chat = '11111111-2222-4333-8444-555555555555', run = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
+  const file = path.join(dir, 'shop.csv');
+  const csv = [CSV_HEADER, boardRow('11111111-1'), boardRow('aaaaaaaa-2'), ''].join('\n');
+  fs.writeFileSync(file, csv);
+  const logs = path.join(projects, '-repo-shop'), workers = path.join(logs, chat, 'subagents');
+  fs.mkdirSync(workers, { recursive: true });
+  const transcript = path.join(logs, chat + '.jsonl');
+  fs.writeFileSync(transcript, 'private conversation');
+  fs.writeFileSync(path.join(logs, 'another-chat.jsonl'), '');
+  fs.writeFileSync(path.join(workers, 'agent-one.jsonl'), 'private prompt');
+  fs.writeFileSync(path.join(workers, 'agent-one.meta.json'), '{');
+  fs.writeFileSync(path.join(workers, 'agent-two.meta.json'), JSON.stringify({ parentAgentId: 'one', description: 'Check the chart', prompt: 'private' }));
+  const bench = path.join(projects, '-tmp-ponytail-bench-20261212-120001-from-' + chat + '-random-case--ponytail--opus--1');
+  fs.mkdirSync(bench);
+  fs.writeFileSync(path.join(bench, run + '.jsonl'), '');
+  const index = path.join(dir, 'board-threads.json');
+  const read = () => JSON.parse(fs.readFileSync(index, 'utf8'));
+  await runWriter({ indexThreads: true, dir, projects });
+  assert.equal(fs.readFileSync(file, 'utf8'), csv);
+  assert.deepEqual(Object.keys(read()).sort(), [chat, run]);
+  assert.deepEqual(read()[run], { batch: '20261212-120001', parent: chat });
+  assert.deepEqual(read()[chat].agents.sort((a, b) => a.id.localeCompare(b.id)), [
+    { id: 'one' }, { id: 'two', description: 'Check the chart', parentAgentId: 'one' },
+  ]);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(index).mode & 0o077, 0);
+  const live = { file, header: CSV_HEADER, projects, key: chat + '-1', row: boardRow(chat + '-1').replace(',1,5.0,', ',2,5.0,'), workers: [{ id: 'one' }, { id: 'three' }] };
+  await runWriter({ ...live, transcript });
+  await runWriter(live);
+  assert.deepEqual(read()[chat].agents.map(a => a.id).sort(), ['one', 'three', 'two']);
+  assert.equal(read()[chat].agents.find(a => a.id === 'two').parentAgentId, 'one');
+  assert.equal(read()[run].parent, chat);
+  fs.unlinkSync(file);
+  await runWriter({ indexThreads: true, dir, projects });
+  assert.deepEqual(read(), {});
+});
+
+test('a worker log ahead of its live save cannot replace completed usage on refresh', async t => {
+  const dir = tempDir(t), projects = path.join(dir, 'projects'), folder = path.join(projects, 'shop');
+  const sub = path.join(folder, 'chat', 'subagents'), transcript = path.join(folder, 'chat.jsonl');
+  fs.mkdirSync(sub, { recursive: true });
+  fs.writeFileSync(transcript, '');
+  const worker = { id: 'one', started: '2026-10-01 10:00', turns: 1, tokens: 11, agentMinutes: 1 };
+  const row = 'chat-1,2026-10-01 10:00,shop,task,1,1,2.0,22,0,,,,,,full,test,';
+  await runWriter({ dir, file: path.join(dir, 'shop.csv'), header: CSV_HEADER,
+    key: 'chat-1', row, transcript, workers: [worker], projects });
+  const reply = { type: 'assistant', timestamp: '2026-10-01T10:01:00Z', message: { id: 'm', model: 'test', usage: { input_tokens: 511 } } };
+  fs.writeFileSync(path.join(sub, 'agent-one.jsonl'), JSON.stringify(reply));
+  reply.message.usage.input_tokens = 3;
+  fs.writeFileSync(path.join(sub, 'agent-two.jsonl'), JSON.stringify(reply));
+  await runWriter({ indexThreads: true, dir, projects });
+  const { chat } = JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8'));
+  assert.deepEqual(chat.agents.map(w => [w.id, w.tokens]), [['one', 11], ['two', null]]);
+  const updated = { ...worker, turns: 2, tokens: 33 };
+  await runWriter({ file: path.join(dir, 'shop.csv'), header: CSV_HEADER,
+    key: 'chat-1', row: row.replace(',22,', ',44,'), transcript, workers: [updated], projects });
+  await runWriter({ indexThreads: true, dir, projects });
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8')).chat.agents[0].tokens, 33);
+  await runWriter({ file: path.join(dir, 'shop.csv'), header: CSV_HEADER,
+    key: 'chat-2', row: row.replace('chat-1', 'chat-2').replace(',1,2.0,22,', ',2,2.0,55,'), transcript, workers: [], projects });
+  await runWriter({ indexThreads: true, dir, projects });
+  const next = JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8')).chat;
+  assert.equal(next.liveKey, 'chat-2');
+  assert.ok(next.agents.every(w => !w.completed && w.tokens === null));
+});
+
+test('resume counts each main reply once before estimating older worker usage', async t => {
+  const dir = tempDir(t), projects = path.join(dir, 'projects'), file = path.join(dir, 'shop.csv');
+  const key = 'chat-1', request = { file, key, legacyKey: key, projects, read: true, claimLegacy: true, project: 'shop' };
+  const log = (id, tokens) => [
+    { type: 'user', timestamp: '2026-10-01T10:00:00Z' },
+    { type: 'assistant', timestamp: '2026-10-01T10:01:00Z', message: { id, model: 'test', usage: { input_tokens: tokens } } },
+  ].map(r => JSON.stringify(r)).join('\n');
+  const command = JSON.stringify({ type: 'user', timestamp: '2026-10-01T09:59:00Z', message: { content: '<command-name>/ponytail</command-name>' } });
+  for (const project of ['shop', 'tree']) {
+    const root = path.join(projects, project);
+    fs.mkdirSync(root, { recursive: true });
+    fs.writeFileSync(path.join(root, 'chat.jsonl'), command + '\n' + log('main', 100));
+  }
+  const sub = path.join(projects, 'shop', 'chat', 'subagents');
+  fs.mkdirSync(sub, { recursive: true });
+  fs.writeFileSync(path.join(sub, 'agent-one.jsonl'), log('work', 31));
+  fs.writeFileSync(path.join(sub, 'agent-failed.jsonl'), log('failed', 0).replace('"test"', '"<synthetic>"').replaceAll('T10:', 'T11:'));
+  fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '1.0,100')].join('\n'));
+  const resumed = JSON.parse(await runWriter(request));
+  assert.deepEqual(resumed.workers, []);
+  const failed = path.join(sub, 'agent-failed.jsonl'), original = fs.readFileSync(failed, 'utf8');
+  for (const [seconds, expected] of [['02.999', ['failed']], ['03.000', []], ['03.001', []]]) {
+    fs.writeFileSync(failed, original.replace('11:01:00Z', '11:00:' + seconds + 'Z'));
+    assert.deepEqual(JSON.parse(await runWriter(request)).workers.map(w => w.id), expected);
+  }
+  fs.writeFileSync(failed, original);
+  for (const minute of ['32', '02']) {
+    const tool = { type: 'user', timestamp: '2026-10-01T10:' + minute + ':00Z', message: { content: [{ type: 'tool_result' }] } };
+    for (const project of ['shop', 'tree']) {
+      fs.writeFileSync(path.join(projects, project, 'chat.jsonl'), log('main', 100).split('\n')[1] + '\n' + JSON.stringify(tool));
+    }
+    assert.deepEqual(JSON.parse(await runWriter(request)).workers.map(w => w.id), minute === '32' ? ['failed'] : []);
+  }
+  await runWriter({ file, key, projects, header: CSV_HEADER, row: boardRow(key).replace(',1,5.0,', ',2,5.0,'), workers: resumed.workers });
+  await runWriter({ indexThreads: true, dir, projects });
+  assert.deepEqual(JSON.parse(await runWriter(request)).workers, []);
+  fs.unlinkSync(path.join(sub, 'agent-failed.jsonl'));
+  fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '2.0,131')].join('\n'));
+  assert.equal(JSON.parse(await runWriter(request)).workers[0].tokens, 31);
+  fs.writeFileSync(path.join(projects, 'shop', 'chat.jsonl'), [log('main', 100), log('main', 100)].join('\n'));
+  fs.unlinkSync(path.join(projects, 'tree', 'chat.jsonl'));
+  assert.equal(JSON.parse(await runWriter(request)).workers[0].tokens, 31);
+  fs.copyFileSync(path.join(projects, 'shop', 'chat.jsonl'), path.join(projects, 'tree', 'chat.jsonl'));
+  assert.equal(JSON.parse(await runWriter(request)).workers[0].tokens, 31);
+  fs.writeFileSync(path.join(projects, 'tree', 'chat.jsonl'), log('later', 80).replaceAll('T10:', 'T11:'));
+  assert.equal(JSON.parse(await runWriter(request)).workers[0].tokens, 31);
+  const later = log('other', 11).replaceAll('T10:', 'T11:');
+  fs.writeFileSync(path.join(sub, 'agent-a.jsonl'), later);
+  fs.unlinkSync(path.join(dir, 'board-threads.json'));
+  assert.deepEqual(JSON.parse(await runWriter(request)).workers.map(w => [w.id, w.tokens]), [['one', 31]]);
+  fs.writeFileSync(path.join(projects, 'tree', 'chat.jsonl'), later.split('\n')[0]);
+  assert.deepEqual(JSON.parse(await runWriter(request)).workers.map(w => [w.id, w.tokens]), [['one', 31]]);
+  fs.unlinkSync(path.join(sub, 'agent-a.jsonl'));
+  fs.appendFileSync(path.join(sub, 'agent-one.jsonl'), '\n' + later);
+  fs.writeFileSync(path.join(projects, 'shop', 'chat.jsonl'), log('main', 100).split('\n')[1]);
+  fs.writeFileSync(path.join(sub, 'agent-copy.jsonl'), log('main', 100));
+  const { workers } = JSON.parse(await runWriter(request));
+  assert.deepEqual(workers.map(w => [w.tokens, w.agentMinutes]), [[31, 1]]);
+  await runWriter({ file, key, projects, header: CSV_HEADER, row: boardRow(key).replace(',1,5.0,100,', ',2,3.0,211,'), workers });
+  await runWriter({ indexThreads: true, dir, projects });
+  assert.equal(JSON.parse(await runWriter(request)).workers[0].tokens, 31);
+});
+
+test('resume matches the remaining tokens and time before a late worker in either file order', async t => {
+  const dir = tempDir(t), projects = path.join(dir, 'projects'), folder = path.join(projects, 'shop');
+  const sub = path.join(folder, 'chat', 'subagents'), file = path.join(dir, 'shop.csv'), key = 'chat-1';
+  fs.mkdirSync(sub, { recursive: true });
+  const log = (id, start, end, tokens) => [
+    { type: 'user', timestamp: '2026-10-01T10:' + start + 'Z' },
+    { type: 'assistant', timestamp: '2026-10-01T10:' + end + 'Z', message: { id, model: 'test', usage: { input_tokens: tokens } } },
+  ].map(r => JSON.stringify(r)).join('\n');
+  fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '4.0,131')].join('\n'));
+  fs.writeFileSync(path.join(folder, 'chat.jsonl'), log('main', '00:00', '03:00', 100));
+  const restore = async () => JSON.parse(await runWriter({ file, key, legacyKey: key, projects, read: true, claimLegacy: true, project: 'shop' })).workers;
+  for (const [saved, late] of [['a', 'z'], ['z', 'a']]) {
+    fs.writeFileSync(path.join(sub, 'agent-' + saved + '.jsonl'), log('work', '01:00', '02:00', 31));
+    fs.writeFileSync(path.join(sub, 'agent-' + late + '.jsonl'), log('late', '02:30', '03:30', 11));
+    assert.deepEqual((await restore()).map(w => [w.id, w.tokens]), [[saved, 31]]);
+    fs.writeFileSync(path.join(sub, 'agent-' + late + '.jsonl'), log('late', '02:50', '03:10', 31));
+    assert.deepEqual((await restore()).map(w => [w.id, w.agentMinutes]), [[saved, 1]]);
+    fs.writeFileSync(path.join(sub, 'agent-' + late + '.jsonl'), log('late', '02:30', '03:30', 31));
+    assert.deepEqual((await restore()).map(w => w.id), [saved]);
+  }
+  const first = path.join(sub, 'agent-z.jsonl'), second = path.join(sub, 'agent-y.jsonl');
+  fs.unlinkSync(path.join(sub, 'agent-a.jsonl'));
+  fs.writeFileSync(second, log('failed', '02:00', '02:02', 0).replace('"test"', '"<synthetic>"'));
+  assert.deepEqual((await restore()).map(w => w.id).sort(), ['y', 'z']);
+  fs.writeFileSync(path.join(sub, 'agent-a.jsonl'), log('late', '02:30', '03:30', 31));
+  fs.writeFileSync(first, log('first', '01:00', '01:30', 11));
+  fs.writeFileSync(second, log('second', '01:30', '02:00', 20));
+  const pair = (await restore()).map(w => [w.id, w.tokens]).sort();
+  fs.unlinkSync(second);
+  fs.unlinkSync(path.join(sub, 'agent-a.jsonl'));
+  fs.writeFileSync(first, [log('work', '01:00', '02:00', 31), log('late', '02:30', '03:30', 11)].join('\n'));
+  const workers = await restore();
+  assert.deepEqual({ pair, continued: workers.map(w => [w.id, w.turns, w.tokens, w.agentMinutes]) },
+    { pair: [['y', 20], ['z', 11]], continued: [['z', 1, 31, 1]] });
+  await runWriter({ file, key, projects, header: CSV_HEADER, row: boardRow(key).replace(',1,5.0,100,', ',2,5.0,231,'), workers });
+  await runWriter({ indexThreads: true, dir, projects });
+  assert.deepEqual((await restore()).map(w => [w.id, w.tokens]), [['z', 31]]);
+});
+
+test('a rounded ledger keeps both completed workers and a delayed save cannot erase the second', async t => {
+  const { indexThreads } = require('../hooks/band/threads');
+  const dir = tempDir(t), projects = path.join(dir, 'projects'), file = path.join(dir, 'shop.csv');
+  const key = 'chat-1', row = boardRow(key).replace('5.0,100', '0.3,41');
+  const first = { id: 'a', started: '2026-10-01 10:00', turns: 1, tokens: 11, agentMinutes: 0.1 };
+  const second = { ...first, id: 'b', tokens: 20, agentMinutes: 0.25 };
+  fs.writeFileSync(file, [CSV_HEADER, row].join('\n'));
+  await indexThreads(dir, projects, { key, row, workers: [first, second] });
+  const restore = async () => (await indexThreads(dir, projects, { key, restore: true })).agents.map(w => w.tokens);
+  assert.deepEqual(await restore(), [11, 20]);
+
+  // The other writer published its newer row and index between the scan and the lock.
+  const older = row.replace('0.3,41', '0.1,21'), read = fs.readFileSync;
+  let stale = true;
+  t.mock.method(fs, 'readFileSync', (source, ...args) => {
+    if (source !== file || !stale) return read(source, ...args);
+    stale = false;
+    return [CSV_HEADER, older].join('\n');
+  });
+  await indexThreads(dir, projects, { key, row: older, workers: [first] });
+  assert.deepEqual(await restore(), [11, 20]);
+});
+
+test('a higher-turn short row limits worker usage even when a full ledger key exists', async t => {
+  const dir = tempDir(t), projects = path.join(dir, 'projects'), folder = path.join(projects, 'shop');
+  const id = '12345678-1000-4000-8000-000000000001', sub = path.join(folder, id, 'subagents');
+  fs.mkdirSync(sub, { recursive: true });
+  fs.writeFileSync(path.join(folder, id + '.jsonl'), '');
+  const row = (key, turns, tokens) => key + '-1,2026-10-01 10:00,shop,task,1,' + turns + ',2.0,' + tokens + ',0,,,,,,full,test,';
+  fs.writeFileSync(path.join(dir, 'shop.csv'), [CSV_HEADER,
+    row(id, 1, 42), row(id.slice(0, 8), 2, 22)].join('\n'));
+  fs.writeFileSync(path.join(sub, 'agent-one.jsonl'), JSON.stringify({ type: 'assistant', timestamp: '2026-10-01T10:01:00Z',
+    message: { id: 'm', model: 'test', usage: { input_tokens: 31 } } }));
+  await runWriter({ indexThreads: true, dir, projects });
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8'))[id].agents[0].tokens, null);
+  await runWriter({ file: path.join(dir, 'shop.csv'), header: CSV_HEADER, projects,
+    key: id + '-1', row: row(id, 1, 42), transcript: path.join(folder, id + '.jsonl'),
+    workers: [{ id: 'one', started: '2026-10-01 10:00', turns: 1, tokens: 31, agentMinutes: 1 }] });
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8'))[id].agents[0].tokens, null);
+  fs.writeFileSync(path.join(folder, id.slice(0, -1) + '2.jsonl'), '');
+  fs.writeFileSync(path.join(dir, 'shop.csv'), [CSV_HEADER,
+    row(id, 1, 12), row(id.slice(0, 8), 3, 56), row(id, 4, 123).replace(',1,4,', ',oops,4,')].join('\n'));
+  await runWriter({ indexThreads: true, dir, projects });
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8'))[id].agents[0].tokens, null);
+});
+
+test('resume indexes old worker logs before the first live save, with or without a short key', async t => {
+  const dir = tempDir(t), projects = path.join(dir, 'projects'), folder = path.join(projects, 'shop');
+  const file = path.join(dir, 'shop.csv');
+  for (const prefix of ['12345678', '9abcdef0']) {
+    const id = prefix + '-1000-4000-8000-000000000001', key = id + '-1', legacyKey = prefix + '-1';
+    const sub = path.join(folder, id, 'subagents');
+    fs.mkdirSync(sub, { recursive: true });
+    fs.writeFileSync(path.join(folder, id + '.jsonl'), '');
+    const worker = path.join(sub, 'agent-one.jsonl');
+    const reply = { type: 'assistant', timestamp: '2026-10-01T10:01:00Z', message: { id: 'm', model: 'test', usage: { input_tokens: 11 } } };
+    fs.writeFileSync(worker, JSON.stringify(reply));
+    const short = prefix === '9abcdef0';
+    fs.writeFileSync(file, [CSV_HEADER, boardRow(short ? legacyKey : key).replace('same-title', 'Old\rtask')].join('\n'));
+    if (short) await runWriter({ indexThreads: true, dir, projects });
+    const result = JSON.parse(await runWriter({ read: true, claimLegacy: true, file, project: 'shop', key, legacyKey, projects }));
+    assert.equal(result.workers[0].tokens, 11);
+    if (short) await runWriter({ file, header: CSV_HEADER, key, projects, row: boardRow(key), workers: result.workers });
+    const next = { ...reply, message: { ...reply.message, id: 'm2', usage: { input_tokens: 22 } } };
+    fs.appendFileSync(worker, '\n' + JSON.stringify(next));
+    fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('100,0', '122,0')].join('\n'));
+    const resumed = JSON.parse(await runWriter({ read: true, claimLegacy: true, file, project: 'shop', key, legacyKey, projects }));
+    assert.equal(resumed.workers[0].tokens, 33);
+    await runWriter({ file, header: CSV_HEADER, key, projects, row: boardRow(key).replace(',1,5.0,100,', ',2,5.0,133,'), workers: resumed.workers });
+    await runWriter({ indexThreads: true, dir, projects });
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8'))[id].agents[0].tokens, 33);
+  }
+});
+
+test('resume preserves old worker usage and a new snapshot cannot inherit it from a missing transcript', async t => {
+  const dir = tempDir(t), projects = path.join(dir, 'projects'), folder = path.join(projects, 'shop');
+  const sub = path.join(folder, 'chat', 'subagents'), transcript = path.join(folder, 'chat.jsonl');
+  const file = path.join(dir, 'shop.csv'), index = path.join(dir, 'board-threads.json');
+  fs.mkdirSync(sub, { recursive: true });
+  fs.writeFileSync(transcript, '');
+  const reply = { type: 'assistant', timestamp: '2026-10-01T10:01:00Z', message: { id: 'm', model: 'test', usage: { input_tokens: 11 } } };
+  fs.writeFileSync(path.join(sub, 'agent-one.jsonl'), JSON.stringify(reply));
+  const row = boardRow('chat-1');
+  fs.writeFileSync(file, [CSV_HEADER, row].join('\n'));
+  const refresh = async () => {
+    await runWriter({ indexThreads: true, dir, projects });
+    return JSON.parse(fs.readFileSync(index, 'utf8')).chat.agents[0].tokens;
+  };
+  assert.equal(await refresh(), 11);
+  for (const counters of ['"8",0', '8,']) {
+    fs.writeFileSync(file, [CSV_HEADER, row.replace('100,0', counters)].join('\n'));
+    assert.equal(await refresh(), null);
+  }
+  fs.writeFileSync(file, [CSV_HEADER, row].join('\n'));
+  assert.equal(await refresh(), 11);
+  await runWriter({ file, header: CSV_HEADER, key: 'chat-1', row: row.replace(',1,5.0,', ',2,5.0,'), transcript, workers: [], projects });
+  assert.equal(await refresh(), 11);
+  fs.unlinkSync(transcript);
+  fs.appendFileSync(file, boardRow('chat-2').replace(',1,5.0,', ',3,5.0,') + '\n');
+  assert.equal(await refresh(), null);
+});
+
+test('origin and desktop IDs identify real chats, side sessions and worker counters independently of folder names', async t => {
+  const { indexThreads } = require('../hooks/band/threads');
+  const dir = tempDir(t), projects = path.join(dir, 'projects'), desktop = path.join(dir, 'desktop');
+  const logs = path.join(projects, 'same-folder'), app = path.join(desktop, 'account', 'workspace');
+  fs.mkdirSync(logs, { recursive: true });
+  fs.mkdirSync(app, { recursive: true });
+  const ids = ['main', 'side', 'job', 'unknown', 'linked', 'archived'];
+  fs.writeFileSync(path.join(dir, 'shop.csv'), [CSV_HEADER, ...ids.map(id => boardRow(id + '-1'))].join('\n'));
+  const save = (file, ...records) => fs.writeFileSync(file, records.map(r => JSON.stringify(r)).join('\n'));
+  for (const [id, turnOrigin] of [['main', 'human'], ['side', 'host_synthetic'], ['job', 'sdk'], ['unknown'], ['linked', 'sdk']]) {
+    save(path.join(logs, id + '.jsonl'), { type: 'user', isMeta: true, turnOrigin: 'human' },
+      { type: 'user', turnOrigin, entrypoint: 'claude-desktop', sessionId: id,
+        parentSessionId: id === 'linked' ? 'main' : undefined, message: { content: 'same prompt' } });
+  }
+  for (const id of ['main', 'side', 'archived']) {
+    const sessionId = 'desk-' + id;
+    save(path.join(app, sessionId + '.json'), { recordKind: id === 'main' ? undefined : 'ccd', sessionId, cliSessionId: id, title: 'Same title',
+      cwd: path.join(dir, 'real-project'), spawnedFrom: id === 'side' ? { sessionId: 'desk-main' } : undefined });
+  }
+  const unrelated = { sessionId: 'desk-unknown', cliSessionId: 'unknown', cwd: path.join(dir, 'wrong-project') };
+  save(path.join(app, 'desk-unknown.json'), { ...unrelated, recordKind: 'other' });
+  save(path.join(app, 'mismatched.json'), unrelated);
+  const sub = path.join(logs, 'main', 'subagents');
+  fs.mkdirSync(sub, { recursive: true });
+  const worker = { isSidechain: true, agentId: 'a', sessionId: 'main' };
+  const reply = { ...worker, type: 'assistant', timestamp: '2026-12-10T00:01:00Z',
+    message: { id: 'm', model: 'test', usage: { input_tokens: 4, output_tokens: 6 } } };
+  const prompt = { ...worker, type: 'user', timestamp: '2026-12-10T00:00:00Z' };
+  save(path.join(sub, 'agent-a.jsonl'), prompt, reply, reply, prompt, reply);
+  await indexThreads(dir, projects, undefined, desktop);
+  const data = JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8'));
+  assert.equal(data.main.kind, 'chat');
+  assert.equal(data.archived.kind, 'chat');
+  assert.equal(data.main.project, 'real-project');
+  assert.equal(data.side.kind, 'child');
+  assert.equal(data.side.parent, 'main');
+  assert.equal(data.linked.parent, 'main');
+  assert.equal(data.job.kind, 'automated');
+  assert.equal(data.unknown.kind, undefined);
+  const [a] = data.main.agents;
+  assert.deepEqual([a.id, a.tokens, a.agentMinutes, a.turns], ['a', 10, 1, 1]);
+  assert.ok(!JSON.stringify(data).includes('same prompt'));
+  const transcript = path.join(logs, 'unknown.jsonl');
+  fs.unlinkSync(transcript);
+  await indexThreads(dir, projects, { key: 'unknown-1', interactive: true, transcript }, desktop);
+  save(transcript, { type: 'user', timestamp: prompt.timestamp });
+  for (let i = 0; i < 2; i++) {
+    await indexThreads(dir, projects, undefined, desktop);
+    const { unknown } = JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8'));
+    assert.deepEqual([unknown.kind, unknown.firstTurn], ['chat', Date.parse(prompt.timestamp)]);
+  }
+});
+
+test('worktree copies keep the first origin, repository and each distinct worker reply on refresh', async t => {
+  const { indexThreads } = require('../hooks/band/threads');
+  const dir = tempDir(t), projects = path.join(dir, 'projects'), desktop = path.join(dir, 'desktop');
+  const repo = path.join(dir, 'shop'), cwd = path.join(repo, 'src');
+  fs.mkdirSync(cwd, { recursive: true });
+  require('node:child_process').execFileSync('git', ['init', '-q', repo]);
+  const app = path.join(desktop, 'account', 'workspace');
+  fs.mkdirSync(app, { recursive: true });
+  fs.writeFileSync(path.join(app, 'desk.json'), JSON.stringify({ sessionId: 'desk', cliSessionId: 'chat', cwd }));
+  const row = boardRow('chat-1');
+  fs.writeFileSync(path.join(dir, 'shop.csv'), [CSV_HEADER, row, boardRow('job-1'), boardRow('unknown-1')].join('\n'));
+  const timestamp = n => new Date(n * 1000).toISOString();
+  const prompt = (time, turnOrigin) => ({ type: 'user', timestamp: timestamp(time), turnOrigin });
+  const pair = n => [prompt(n), { type: 'assistant', timestamp: timestamp(n + 1),
+    message: { id: 'm' + n, model: 'test', usage: { input_tokens: n } } }];
+  for (const n of [10, 20]) {
+    const root = path.join(projects, String(n)), sub = path.join(root, 'chat', 'subagents');
+    fs.mkdirSync(sub, { recursive: true });
+    // Both unanswered prompts follow the saved worker replies.
+    fs.writeFileSync(path.join(root, 'chat.jsonl'), JSON.stringify(prompt(n + 20, n === 10 ? 'human' : 'sdk')));
+    fs.writeFileSync(path.join(root, 'job.jsonl'), JSON.stringify(prompt(n, n === 10 ? 'sdk' : 'human')));
+    fs.writeFileSync(path.join(root, 'unknown.jsonl'), JSON.stringify(prompt(30 - n, n === 10 ? 'sdk' : undefined)));
+    fs.writeFileSync(path.join(sub, 'agent-a.jsonl'), [...pair(2), ...pair(n)].map(r => JSON.stringify(r)).join('\n'));
+  }
+  // A worktree may have only the main log or only a worker with copied main replies.
+  const main = path.join(projects, 'main'), sub = path.join(projects, 'worker', 'chat', 'subagents');
+  fs.mkdirSync(main);
+  fs.mkdirSync(sub, { recursive: true });
+  fs.writeFileSync(path.join(main, 'chat.jsonl'), pair(4).map(r => JSON.stringify(r)).join('\n'));
+  fs.writeFileSync(path.join(sub, 'agent-b.jsonl'), [...pair(4), ...pair(7)].map(r => JSON.stringify(r)).join('\n'));
+  const transcript = path.join(projects, '20', 'chat.jsonl');
+  const resumed = { key: 'chat-1', row, transcript, workers: [{ id: 'a', turns: 1, tokens: 20 }] };
+  for (const live of [undefined, { key: 'chat-1', restore: true }, resumed, { ...resumed, agentId: 'a' }, resumed]) {
+    await indexThreads(dir, projects, live, desktop);
+    const { chat, job, unknown } = JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8'));
+    assert.equal(unknown.kind, undefined);
+    assert.deepEqual([chat.kind, chat.project, job.kind], ['chat', 'shop', 'automated']);
+    assert.deepEqual([chat.agents[0].tokens, chat.agents[0].turns], [32, 3]);
+    assert.deepEqual([chat.agents[1].tokens, chat.agents[1].turns], [7, 1]);
+  }
+});
