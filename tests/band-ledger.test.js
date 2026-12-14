@@ -568,20 +568,28 @@ test('a live save keeps historical worker details separate from new work', async
   const workers = JSON.parse(await runWriter(request)).workers;
   assert.deepEqual(workers, []);
   fs.appendFileSync(transcript, '\n' + turn('next', '04', '05', 33));
-  fs.writeFileSync(path.join(sub, 'agent-running.jsonl'), turn('new', '05', '06', 11));
+  fs.writeFileSync(path.join(sub, 'agent-running.jsonl'), [turn('prior', '01', '02', 31), turn('new', '05', '06', 11)].join('\n'));
   await runWriter({ file, key, projects, transcript, header: CSV_HEADER, workers, row: boardRow(key).replace(',1,5.0,100,', ',2,6.0,133,') });
   const read = () => JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8')).chat.agents;
   assert.equal(read().find(w => w.id === 'old').logUsage?.tokens, 31);
   await runWriter({ indexThreads: true, dir, projects });
   assert.deepEqual(read().filter(w => w.logUsage).map(w => [w.id, w.logUsage.tokens]), [['old', 31]]);
   assert.deepEqual(JSON.parse(await runWriter(request)).workers, []);
-  fs.unlinkSync(old);
-  await runWriter({ indexThreads: true, dir, projects });
-  assert.ok(read().every(w => !w.logUsage));
-  fs.writeFileSync(old, turn('prior', '01', '02', 31));
-  await runWriter({ indexThreads: true, dir, projects });
-  assert.deepEqual(read().filter(w => w.logUsage).map(w => [w.id, w.logUsage.tokens]), [['old', 31]]);
-  assert.deepEqual(JSON.parse(await runWriter(request)).workers, []);
+  const child = { id: 'running', started: '2026-10-01 10:05', turns: 1, tokens: 11, agentMinutes: 1 };
+  for (const completed of [false, true]) {
+    if (completed) {
+      fs.writeFileSync(path.join(sub, 'agent-running.meta.json'), JSON.stringify({ parentAgentId: 'old' }));
+      await runWriter({ file, key, projects, transcript, header: CSV_HEADER, workers: [child], agentId: child.id,
+        row: boardRow(key).replace(',1,5.0,100,', ',2,7.0,144,') });
+    }
+    fs.unlinkSync(old);
+    await runWriter({ indexThreads: true, dir, projects });
+    assert.ok(read().every(w => !w.logUsage));
+    fs.writeFileSync(old, turn('prior', '01', '02', 31));
+    await runWriter({ indexThreads: true, dir, projects });
+    assert.deepEqual(read().filter(w => w.logUsage).map(w => [w.id, w.logUsage.tokens]), [['old', 31]]);
+    assert.deepEqual(JSON.parse(await runWriter(request)).workers, completed ? [child] : []);
+  }
 });
 
 test('resume counts each main reply once before estimating older worker usage', async t => {

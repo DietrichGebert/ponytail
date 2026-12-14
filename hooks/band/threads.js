@@ -342,8 +342,12 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       if (w.whole) w.whole.depth = w.depth;
     }
     const byLength = (a, b) => a.messages.size - b.messages.size || a.turns.length - b.turns.length;
-    const order = (a, b) => Number(completed.has(b.agent)) - Number(completed.has(a.agent))
-      || a.depth - b.depth || byLength(a, b) || byLength(a.whole || a, b.whole || b) || a.agent.localeCompare(b.agent);
+    const order = (a, b) => {
+      const done = Number(completed.has(b.agent)) - Number(completed.has(a.agent));
+      const original = a.depth - b.depth || byLength(a, b) || byLength(a.whole || a, b.whole || b);
+      // A completed child can still carry its parent's replies in the raw log.
+      return (booked.logOnly ? original || done : done || original) || a.agent.localeCompare(b.agent);
+    };
     const history = workers.some(w => w.whole) && { claimed: new Map(booked.claimed), traces: booked.traces.slice() };
     function showLog(agent, detail) {
       if (!detail) return;
