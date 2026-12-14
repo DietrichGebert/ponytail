@@ -428,23 +428,29 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
           owner.borrowed = true;
         }
       }
+      // When all prompts are gone the receipt still identifies work, without creating a turn.
+      if (book.timed) for (const log of list) if (log.leading) {
+        for (const id of log.leading.anchors.keys()) {
+          if (!book.owners.has(id)) book.owners.set(id, { log, turn: log.leading, reserved: book.claimed.has(id) });
+        }
+      }
       // Only a tool result after the last copied reply proves separate work.
       if (book.timed) for (const log of list) for (const turn of log.leading ? [log.leading, ...log.turns] : log.turns) {
         if (!turn.tools) continue;
         let sharedEnd = -Infinity;
         for (const [id, at] of turn.anchors) {
           const owner = book.owners.get(id);
-          if (owner && owner.log !== log) sharedEnd = Math.max(sharedEnd, book.lastReply.get(id) ?? at);
+          if (owner.log !== log) sharedEnd = Math.max(sharedEnd, book.lastReply.get(id) ?? at);
         }
         for (const [id, from, to] of turn.tools) {
           const owner = book.owners.get(id);
-          if (!owner) continue;
           const agent = to <= sharedEnd ? owner.log.agent : log.agent;
           (owner.tools ??= []).push([from, to, agent]);
         }
       }
       if (book.best) for (const log of list) {
         // Make the whole copied prefix available before the owner checks for idle gaps.
+        if (log.leading) book.traces.push(log.leading.trace);
         for (const turn of log.turns) {
           if ([...turn.anchors.keys()].some(id => book.owners.get(id).log !== log)) book.traces.push(turn.trace);
         }

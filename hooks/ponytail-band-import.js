@@ -590,7 +590,8 @@ function savedToolTime(owner, ranges) {
   for (const [from, to] of ranges) interval(from, to);
   for (const span of owner.tools) interval(...span);
   let paid = 0, prev;
-  for (const [at, agent, change] of events.sort((a, b) => a[0] - b[0])) {
+  // Consecutive waits keep their place ahead of a descendant's copy.
+  for (const [at, agent, change] of events.sort((a, b) => a[0] - b[0] || b[2] - a[2])) {
     if (paid && at > prev) {
       const worker = !active.size || active.has(parent) ? parent : active.keys().next().value;
       appendRange(assigned, worker, prev, at);
@@ -625,7 +626,7 @@ function workerStats(worker, booked) {
       for (const id of turn.anchors.keys()) {
         const owner = booked.owners.get(id), ranges = booked.work.get(id);
         if (!ranges?.length || (borrowed.has(turn) && owner?.log !== worker)) continue;
-        if (turn === worker.leading && owner?.log === worker) continue;
+        if (turn === worker.leading && owner?.log === worker && owner.turn !== turn) continue;
         const saved = owner?.tools ? (owner.assigned ??= savedToolTime(owner, ranges)).get(agent)
           : (!owner || owner.log === worker) && ranges;
         for (const [from, to] of saved || []) intervals.push([id, from, to]);

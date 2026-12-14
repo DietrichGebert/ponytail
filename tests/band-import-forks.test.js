@@ -717,6 +717,7 @@ for (const [action, own, other, expected] of [
     [priced('02:10', 'child', 11), { ...toolResult, timestamp: at('02:20') }], [[48, 60], [11, 30]]],
   ['undated child update', [], [priced('01:50', 'shared', 41), priced('02:10', 'child', 11)], [[41, 50], [11, 20]]],
   ['lost child prompt during parent wait', [toolResult], [priced('01:50', 'child', 11)], [[31, 60], [11, 30]]],
+  ['lost child prompt before update', [priced('31:21', 'shared', 41)], [toolResult], [[41, 1821]]],
   ['tool before update', [{ ...toolResult, timestamp: at('16:20') }],
     [priced('31:25', 'shared', 41), priced('31:35', 'child', 11)], [[41, 1825], [11, 10]]],
   ...[25, 49, 50, 51].map(second => ['tool after update at 31:' + second, [priced('01:50', 'shared', 41)],
@@ -791,6 +792,46 @@ for (const [action, own, other, expected] of [
     }
   });
 }
+
+test('a saved tool interval stays with the child after both prompts disappear', async t => {
+  const { write, rows, board, dir } = fixture(t);
+  const source = write('aaaa', parent);
+  const owner = [prompt('01:00', 'Work'), priced('01:20', 'shared', 31)];
+  const child = [...owner, toolResult, priced('02:10', 'own', 11)];
+  write('aaaa/subagents/agent-owner', owner);
+  const copy = write('aaaa/subagents/agent-child', child);
+  fs.writeFileSync(copy.replace('.jsonl', '.meta.json'), JSON.stringify({ parentAgentId: 'owner' }));
+  run();
+  write('aaaa/subagents/agent-owner', owner.slice(1));
+  write('aaaa/subagents/agent-child', child.slice(1));
+  const projects = path.dirname(path.dirname(source));
+  const restored = await require('../hooks/band/threads').indexThreads(dir, projects, { key: rows()[0].key, restore: true });
+  for (const chat of [restored, (await board()).aaaa]) {
+    assert.deepEqual(chat.agents.map(w => [w.id, w.agentMinutes * 60, w.turns]).sort(), [['child', 50, 0], ['owner', 20, 0]]);
+  }
+});
+
+test('a copied wait stays with the middle worker across consecutive tool results', async t => {
+  const { write, rows, board, dir } = fixture(t);
+  const source = write('aaaa', parent);
+  const shared = [prompt('01:00', 'Work'), priced('01:20', 'shared', 31)];
+  const last = { ...toolResult, timestamp: at('16:40') };
+  write('aaaa/subagents/agent-owner', shared);
+  const middle = write('aaaa/subagents/agent-middle', [...shared, { ...toolResult, timestamp: at('01:40') }, last]);
+  const child = write('aaaa/subagents/agent-child', [...shared, last, priced('16:50', 'own', 11)]);
+  fs.writeFileSync(middle.replace('.jsonl', '.meta.json'), JSON.stringify({ parentAgentId: 'owner' }));
+  fs.writeFileSync(child.replace('.jsonl', '.meta.json'), JSON.stringify({ parentAgentId: 'middle' }));
+  run();
+  const [row] = rows();
+  const projects = path.dirname(path.dirname(source));
+  const restored = await require('../hooks/band/threads').indexThreads(dir, projects, { key: row.key, restore: true });
+  const current = (await board()).aaaa;
+  fs.unlinkSync(path.join(dir, 'import-usage', row.import_usage.slice(3) + '.json'));
+  for (const chat of [restored, current, (await board()).aaaa]) {
+    assert.deepEqual(chat.agents.map(w => [w.id, (w.logUsage || w).agentMinutes * 60]).sort(),
+      [['child', 10], ['middle', 920], ['owner', 20]]);
+  }
+});
 
 test('a reply without a prompt keeps its verified time and date without inventing a turn', async t => {
   const { write, rows, board } = fixture(t);
