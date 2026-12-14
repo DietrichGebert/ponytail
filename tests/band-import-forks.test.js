@@ -33,6 +33,12 @@ function fixture(t) {
     return file;
   }
   const csv = (project = 'shop') => fs.readFileSync(path.join(dir, project + '.csv'), 'utf8');
+  function tokensOnly(minutes) {
+    const [{ import_usage, agent_minutes }] = rows();
+    const receipt = JSON.parse(fs.readFileSync(path.join(dir, 'import-usage', import_usage.slice(3) + '.json')));
+    const legacy = 'v1.' + Buffer.from(JSON.stringify(receipt.slice(0, 2))).toString('base64url');
+    fs.writeFileSync(path.join(dir, 'shop.csv'), csv().replace(import_usage, legacy).replace(',' + agent_minutes + ',', ',' + minutes + ','));
+  }
   function rows(project) {
     const header = CSV_HEADER.split(',');
     return csv(project).trimEnd().split('\n').slice(1).map(row =>
@@ -52,7 +58,7 @@ function fixture(t) {
     snapshots.push(await restore());
     return snapshots;
   }
-  return { write, rows, csv, dir, board, workerSnapshots };
+  return { write, rows, csv, dir, board, workerSnapshots, tokensOnly };
 }
 
 test('subagent work adds 300 seconds to one main turn, including across transcript copies', async t => {
@@ -1428,7 +1434,7 @@ test('a receipt keeps a zero-token turn past the idle limit', async t => {
 });
 
 for (const mode of ['reply', 'error', 'both']) test('a token-only receipt keeps unverified time on the board for ' + mode, async t => {
-  const { write, rows, csv, dir, board } = fixture(t);
+  const { write, rows, tokensOnly, dir, board } = fixture(t);
   const source = write('aaaa', [prompt('00:00', 'Delegate'), priced('01:00', 'main', 11)]);
   const log = [prompt('00:10', 'Work')];
   if (mode !== 'error') log.push(priced('01:12', 'worker', 31));
@@ -1436,17 +1442,50 @@ for (const mode of ['reply', 'error', 'both']) test('a token-only receipt keeps 
     timestamp: at(mode === 'both' ? '02:10' : '01:10'), message: { model: '<synthetic>' } });
   write('aaaa/subagents/agent-worker', log);
   run();
-  const [{ key, import_usage, agent_minutes }] = rows();
-  const receipt = JSON.parse(fs.readFileSync(path.join(dir, 'import-usage', import_usage.slice(3) + '.json')));
-  const legacy = 'v1.' + Buffer.from(JSON.stringify(receipt.slice(0, 2))).toString('base64url');
+  const [{ key }] = rows();
   // The old importer saved only the main minute. A 62-second reply rounds to the same value.
-  fs.writeFileSync(path.join(dir, 'shop.csv'), csv().replace(import_usage, legacy).replace(',' + agent_minutes + ',', ',1.0,'));
+  tokensOnly('1.0');
   const [worker] = (await board()).aaaa.agents;
   assert.deepEqual([worker.logUsage?.turns, worker.logUsage?.tokens, worker.logUsage?.agentMinutes],
     [1, mode === 'error' ? 0 : 31, mode === 'both' ? 2 : mode === 'error' ? 1 : 62 / 60]);
   const projects = path.dirname(path.dirname(source));
   const restored = await require('../hooks/band/threads').indexThreads(dir, projects, { key, restore: true });
   assert.ok(!restored.agents[0].started);
+});
+
+for (const missing of [true, false]) test('token-only receipts share reply time and check each zero, missing ' + missing, async t => {
+  const { write, tokensOnly, board } = fixture(t);
+  write('aaaa', parent);
+  const prefix = [prompt('01:00', 'Work'), priced('01:20', 'shared', 31)].map(r => ({ ...r, agentId: 'owner' }));
+  write('aaaa/subagents/agent-owner', prefix);
+  const last = priced('02:20', 'last', 0);
+  if (missing) delete last.message.usage;
+  const copy = write('aaaa/subagents/agent-child', [...prefix, { ...priced('01:50', 'shared', 31), agentId: 'owner' },
+    priced('02:00', 'own', 11), toolResult, last]);
+  fs.writeFileSync(copy.replace('.jsonl', '.meta.json'), JSON.stringify({ parentAgentId: 'owner' }));
+  run();
+  tokensOnly('0.2');
+  const usage = (await board()).aaaa.agents.map(w => [w.id, w.logUsage?.tokens, w.logUsage?.agentMinutes * 60]);
+  assert.deepEqual(usage.sort(), [['child', missing ? null : 11, 30], ['owner', 31, 50]]);
+});
+
+test('a worker found only in another worktree stays outside the import and resume totals', async t => {
+  const { write, rows, tokensOnly, csv, dir, board } = fixture(t);
+  const source = write('aaaa', [prompt('00:00', 'Main'), priced('03:00', 'main', 11)]);
+  write('aaaa/subagents/agent-worker', [prompt('01:00', 'Work'), priced('02:00', 'worker', 31)], 'tree');
+  run();
+  const [{ key, tokens_total, agent_minutes }] = rows();
+  assert.deepEqual([tokens_total, agent_minutes], ['11', '3.0']);
+  const projects = path.dirname(path.dirname(source));
+  for (const old of [false, true]) {
+    if (old) tokensOnly('3.0');
+    const before = csv();
+    const [w] = (await board()).aaaa.agents;
+    assert.deepEqual([w.logUsage?.turns, w.logUsage?.tokens, w.logUsage?.agentMinutes], [1, 31, 1]);
+    const restored = await require('../hooks/band/threads').indexThreads(dir, projects, { key, restore: true });
+    assert.ok(!restored.agents[0].started);
+    assert.equal(csv(), before);
+  }
 });
 
 test('a missing import receipt leaves worker logs visible only on the board', async t => {

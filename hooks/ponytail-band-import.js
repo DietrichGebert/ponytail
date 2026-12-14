@@ -682,7 +682,7 @@ function workerRecords(copies, agent, booked, source) {
     let prior;
     for (const r of work) {
       if (r.type === 'assistant') prior = reply(r) && r.message.id;
-      else if (!booked.tokens && turn.anchors.get(prior) === -Infinity && Number.isFinite(ms(r))) updates.push([prior, ms(r), true]);
+      else if (!booked.timed && turn.anchors.get(prior) === -Infinity && Number.isFinite(ms(r))) updates.push([prior, ms(r), true]);
     }
     for (const [id, from, to, toolAgent] of turn.intervals) {
       if (!booked.timed && (!toolAgent || toolAgent === agent)) continue;
@@ -702,7 +702,7 @@ function workerRecords(copies, agent, booked, source) {
   }
   // Only tool results before a shared reply prove activity in its copied prefix.
   let nextReply;
-  if (!booked.tokens) for (let i = records.length - 1; i >= 0; i--) {
+  if (!booked.timed) for (let i = records.length - 1; i >= 0; i--) {
     const r = records[i];
     if (startsTurn(r)) nextReply = undefined;
     else if (reply(r)) nextReply = r.message.id;
@@ -741,6 +741,7 @@ function savedToolTime(owner, ranges) {
 
 function workerStats(worker, booked) {
   const { agent, turns, messages } = worker;
+  const eligible = id => booked.excluded ? !booked.excluded.has(id) : !booked.tokens || booked.tokens.has(id);
   // A selected child copy can supply the saved count and time while the parent keeps the turn.
   const usage = id => booked.original ? booked.sample?.get(id) || messages.get(id) : (booked.best || messages).get(id);
   // A copied prompt can prove timing for the parent without creating a turn in its log.
@@ -783,7 +784,7 @@ function workerStats(worker, booked) {
       if (id && from < to) spans = [[id, from, to], ...spans];
     }
     for (let [id, from, to, toolAgent] of spans) {
-      if (booked.tokens && messages.has(id) && !booked.tokens.has(id)) continue;
+      if (messages.has(id) && !eligible(id)) continue;
       if (toolAgent && toolAgent !== agent && !borrowed.has(turn)) continue;
       const owner = booked.owners.get(id);
       if (to < through) checkpoints.push(to);
@@ -836,7 +837,7 @@ function workerStats(worker, booked) {
   for (const id of messages.keys()) {
     const owner = booked.owners.get(id);
     const own = owner ? owner.log === worker && !owner.reserved : !booked.claimed.has(id);
-    if (own && (!booked.tokens || booked.tokens.has(id))) billable.set(id, usage(id));
+    if (own && eligible(id)) billable.set(id, usage(id));
   }
   const owned = new Set([...earned.keys(), ...billable.keys()]);
   const active = turns.filter(turn => [...turn.anchors.keys()].some(id => owned.has(id)));
@@ -879,7 +880,8 @@ function workerStats(worker, booked) {
     add(turn.anchors.keys(), turn.trace);
   }
   // Import receipts also store zero for a reply with no token fields.
-  if (booked.tokens && !tokens && [...billable.keys()].some(id => !booked.measuredZero(id))) tokens = null;
+  if (booked.tokens && (booked.logOnly || !tokens) &&
+      [...billable.keys()].some(id => booked.tokens.get(id) === 0 && !booked.measuredZero(id))) tokens = null;
   if (!Number.isFinite(start) || (tokens === null && !agentMs && !count)) return;
   for (const id of owned) booked.claimed.set(id, (booked.claimed.get(id) || []).concat(earned.get(id) || []));
   for (const turn of active) booked.traces.push(turn.trace);
@@ -911,7 +913,11 @@ function workerReceipt({ raw: row, turns, level }, dir, sources, session, liveSa
   const logOnly = saved ? !timed : liveSave || level === 'import' || !!importUsageRef(row);
   const tokens = saved ? new Map() : undefined, main = new Map(), traces = [];
   const legacyCopies = [];
-  for (const item of saved?.items || []) if (Array.isArray(item)) tokens.set(item[0], item[1]);
+  const listed = saved && new Set(saved.agentWork.keys());
+  for (const item of saved?.items || []) {
+    listed.add(Array.isArray(item) ? item[0] : item);
+    if (Array.isArray(item)) tokens.set(item[0], item[1]);
+  }
   // The final reply can come after the last active interval when an idle gap was excluded.
   const lastReply = new Map(), counts = new Map();
   function measuredZero(id) {
@@ -1025,7 +1031,7 @@ function workerReceipt({ raw: row, turns, level }, dir, sources, session, liveSa
       if (message?.usage) mainTokens += tokenCount(message.usage);
     }
   }
-  return { tokens, mainTokens, mainMs, cutoffMs, logOnly, timeline: saved || logOnly ? undefined : [],
+  return { tokens, listed, mainTokens, mainMs, cutoffMs, logOnly, timeline: saved || logOnly ? undefined : [],
     savedError, claimed: main, traces, work: saved?.agentWork, timed, lastReply, counts, measuredZero };
 }
 

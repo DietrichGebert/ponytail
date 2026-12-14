@@ -409,7 +409,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
         || Number(log.agent === prefer) - Number(prior.agent === prefer)
         || version * (a.anchors.size - b.anchors.size)
         || bySize(prior, log) || version * (a.end - b.end || a.tokens - b.tokens);
-      if (!book.tokens && list.length > 1) book.best ??= combinedMessages(list);
+      if (!book.timed && list.length > 1) book.best ??= combinedMessages(list);
       book.owners = new Map();
       for (const log of list) for (const turn of log.turns) for (const id of turn.anchors.keys()) {
         const old = book.owners.get(id);
@@ -480,6 +480,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     const main = booked?.timeline && (workers.length > 1 || workers[0]?.versions || workers[0]?.revisions)
       && booked.mainTokens <= task.tokens && csvMinutes(booked.mainMs) <= task.agentMinutes
       && { claimed: new Map(booked.claimed), traces: booked.traces.slice() };
+    const unlisted = [];
     for (const worker of ordered(workers, booked)) {
       const saved = completed.get(worker.agent);
       const entry = agents.get(worker.agent);
@@ -495,10 +496,18 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       delete entry.logUsage;
       if (saved && (!stats || stats.tokens < saved.tokens || stats.turns < saved.turns)) missingOwner = true;
       if (!history && (!booked.timed || stats?.tokens === null)) showLog(worker.agent, stats);
+      if (!stats && booked.tokens && !saved && ((!liveSave && task.level === 'import') ||
+          prior?.some(w => w.id === worker.agent && w.logUsage !== undefined))) unlisted.push(worker);
       if (stats || booked.tokens || booked.logOnly) {
         const measured = !booked.logOnly && stats?.tokens != null && (booked.tokens || stats.tokens || stats.agentMinutes);
         Object.assign(entry, measured ? stats : unknownUsage);
       }
+    }
+    // The importer only sees workers beside a main file. Other worktrees can hold additional logs.
+    if (unlisted.length && !missingOwner) {
+      const display = { ...booked, timed: false, tokens: undefined, best: booked.best || combinedMessages(workers),
+        excluded: booked.listed };
+      for (const worker of unlisted) showLog(worker.agent, workerStats(worker, display));
     }
     const shared = new Set(), copies = new Map(), spans = new Map();
     let reuse, ceiling;
