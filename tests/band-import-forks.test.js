@@ -707,27 +707,36 @@ for (const [original, copy] of [['a', 'b'], ['z', 'a']]) {
   });
 }
 
-test('a child keeps its own time while the parent waits for a tool after their shared reply', async t => {
-  const { write, rows, board, dir } = fixture(t);
-  const source = write('aaaa', parent);
-  const shared = [prompt('01:00', 'Work'), priced('01:20', 'shared', 31)];
-  const result = { type: 'user', timestamp: at('02:00'), message: { content: [{ type: 'tool_result' }] } };
-  const last = priced('02:20', 'last', 11);
-  assert.equal(sessionStats(parent, [[...shared, result, last], [...shared, last]]).agentMs, 90000);
-  write('aaaa/subagents/agent-owner', [...shared, result]);
-  const copy = write('aaaa/subagents/agent-child', [...shared, priced('01:50', 'own', 11)]);
-  fs.writeFileSync(copy.replace('.jsonl', '.meta.json'), JSON.stringify({ parentAgentId: 'owner' }));
-  run();
-  const [row] = rows();
-  assert.equal(row.agent_minutes, '1.7');
-  const restored = await require('../hooks/band/threads').indexThreads(dir, path.dirname(path.dirname(source)), { key: row.key, restore: true });
-  const current = (await board()).aaaa;
-  fs.unlinkSync(path.join(dir, 'import-usage', row.import_usage.slice(3) + '.json'));
-  for (const chat of [restored, current, (await board()).aaaa]) {
-    const stats = chat.agents.map(w => w.logUsage || w);
-    assert.deepEqual(stats.map(w => [w.tokens, w.agentMinutes * 60]).sort(), [[11, 30], [31, 60]]);
-  }
-});
+for (const updated of [false, true]) {
+  test(updated ? 'a later shared reply update extends the common time once' : 'a parent tool wait leaves child time intact', async t => {
+    const { write, rows, board, dir } = fixture(t);
+    const source = write('aaaa', parent);
+    const shared = [prompt('01:00', 'Work'), priced('01:20', 'shared', 31)];
+    const result = { type: 'user', timestamp: at('02:00'), message: { content: [{ type: 'tool_result' }] } };
+    const owner = [...shared, updated ? priced('02:10', 'own', 7) : result];
+    const child = updated ? [...shared, priced('01:50', 'shared', 40), priced('02:00', 'child', 11)]
+      : [...shared, priced('01:50', 'child', 11)];
+    const last = priced('02:20', 'last', 11);
+    assert.equal(sessionStats(parent, [[...shared, result, last], [...shared, last]]).agentMs, 90000);
+    for (const log of updated ? [child, [shared[0], ...child.slice(2)]] : [child]) {
+      for (const order of [[owner, log], [log, owner]]) assert.equal(sessionStats(parent, order).agentMs, updated ? 90000 : 100000);
+    }
+    write('aaaa/subagents/agent-owner', owner);
+    const copy = write('aaaa/subagents/agent-child', child);
+    fs.writeFileSync(copy.replace('.jsonl', '.meta.json'), JSON.stringify({ parentAgentId: 'owner' }));
+    run();
+    const [row] = rows();
+    assert.equal(row.agent_minutes, updated ? '1.5' : '1.7');
+    const projects = path.dirname(path.dirname(source));
+    const restored = await require('../hooks/band/threads').indexThreads(dir, projects, { key: row.key, restore: true });
+    const current = (await board()).aaaa;
+    fs.unlinkSync(path.join(dir, 'import-usage', row.import_usage.slice(3) + '.json'));
+    for (const chat of [restored, current, (await board()).aaaa]) {
+      const stats = chat.agents.map(w => w.logUsage || w);
+      assert.deepEqual(stats.map(w => [w.tokens, w.agentMinutes * 60]).sort(), updated ? [[11, 10], [47, 70]] : [[11, 30], [31, 60]]);
+    }
+  });
+}
 
 test('a reply without a prompt keeps its verified time and date without inventing a turn', async t => {
   const { write, rows, board } = fixture(t);
