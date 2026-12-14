@@ -220,12 +220,15 @@ function liveWorkers(info, previous, task, live) {
     workers.set(w.id, { ...measured, id: w.id, started, turns, tokens, agentMinutes, completed: true });
   }
   info.agents = [...workers.values()];
-  const completedOnly = !imported && info.liveKey === key;
+  fitWorkers(info.agents, task, imported, !imported && info.liveKey === key);
+}
+
+function fitWorkers(agents, task, imported, completedOnly) {
   let tokens = task.tokens - (task.mainTokens || 0);
   let usedMs = task.mainMs || 0;
   // If the history has gaps, prefer a match to both counters, then the earliest finish.
   const priority = w => w.completed ? 2 : Number(!imported && w.tokens === tokens && csvMinutes(usedMs + duration(w)) === task.agentMinutes);
-  const order = info.agents.slice().sort((a, b) => priority(b) - priority(a) || (imported ? 0 : (a.end ?? Infinity) - (b.end ?? Infinity)));
+  const order = agents.slice().sort((a, b) => priority(b) - priority(a) || (imported ? 0 : (a.end ?? Infinity) - (b.end ?? Infinity)));
   for (const w of order) {
     delete w.end;
     if (completedOnly || imported) delete w.logUsage;
@@ -328,29 +331,35 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     }
     const order = (a, b) => Number(completed.has(b.agent)) - Number(completed.has(a.agent))
       || a.depth - b.depth || a.messages.size - b.messages.size || a.turns.length - b.turns.length || a.agent.localeCompare(b.agent);
+    const history = workers.some(w => w.whole) && { claimed: new Map(booked.claimed), traces: booked.traces.slice() };
     function showLog(agent, detail) {
       if (!detail) return;
       const { started, turns, tokens, agentMinutes } = detail;
       const entry = agents.get(agent);
-      const prior = entry.logUsage;
-      entry.logUsage = prior ? {
-        started: prior.started < started ? prior.started : started,
-        turns: prior.turns + turns, tokens: prior.tokens + tokens,
-        agentMinutes: (duration(prior) + duration(detail)) / 60000,
-      } : { started, turns, tokens, agentMinutes };
+      entry.logUsage = { started, turns, tokens, agentMinutes };
       entry.model ??= detail.model;
     }
     for (const worker of workers.sort(order)) {
       const stats = missingOwner && !completed.has(worker.agent) ? undefined : workerStats(worker, booked);
       const saved = completed.get(worker.agent);
       if (saved && (!stats || stats.tokens < saved.tokens || stats.turns < saved.turns)) missingOwner = true;
-      if (!booked.tokens) showLog(worker.agent, stats);
+      if (!booked.tokens && !history) showLog(worker.agent, stats);
       if (stats || booked.tokens || logOnly) Object.assign(agents.get(worker.agent), logOnly ? unknownUsage : stats || unknownUsage);
     }
     if (!logOnly && booked.timeline?.length) matchSavedTurns(agents, booked.timeline, task);
-    // Reserve saved replies first. A cutoff can hide the shared prefix, so order full logs again.
-    const extended = workers.filter(w => w.whole).map(w => w.whole);
-    for (const log of extended.sort(order)) showLog(log.agent, workerStats(log, booked));
+    if (history) {
+      // Only saved turns own their replies. Measure all other workers once in full-log order.
+      fitWorkers([...agents.values()], task, false, false);
+      for (const { agent, stats, claims, trace } of booked.timeline) {
+        const saved = agents.get(agent);
+        if (!saved.started || stats.turns > saved.turns) continue;
+        for (const [id, ranges] of claims) history.claimed.set(id, (history.claimed.get(id) || []).concat(ranges));
+        if (trace) history.traces.push(trace);
+      }
+      for (const log of workers.map(w => w.whole || w).sort(order)) {
+        if (!agents.get(log.agent).started) showLog(log.agent, workerStats(log, history));
+      }
+    }
     if (agents.size) info.agents = [...agents.values()];
     found.set(id, info);
   }

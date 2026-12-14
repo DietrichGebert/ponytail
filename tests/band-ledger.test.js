@@ -485,14 +485,22 @@ test('the board can show a worker log without adding it to an older save or rest
   write(copies[1], [...main, prompt('00:10'), reply('00:20', 'early', 11), ...worker.slice(2)]);
   const mixed = (await refresh()).projects[0].children[0].children[0];
   assert.deepEqual(mixed.rows.map(r => [r.turns, r.tokens, r.agentMinutes * 60]), [[2, 42, 376]]);
-  write(copies[1], worker);
+  write(path.join(root, 'chat.jsonl'), [...main, prompt('05:00')]);
+  write(copies[0], [prompt('01:00'), reply('02:00', 'review', 31)]);
+  write(copies[1], [reply('02:00', 'review', 31), reply('08:00', 'review', 42)]);
+  const updatedWorker = (await refresh()).projects[0].children[0].children[0];
+  assert.deepEqual(updatedWorker.rows.map(r => [r.turns, r.tokens]), [[1, 42]]);
+  for (const log of copies) write(log, worker);
   for (const id of ['a', 'z']) {
     const copy = path.join(path.dirname(copies[0]), 'agent-' + id + '.jsonl');
     write(copy, [...worker, prompt('08:00'), reply('08:10', 'extra', 11)]);
-    const details = (await refresh()).projects[0].children[0].children;
-    const usage = name => details.find(n => n.label === 'Subagent ' + name).rows.map(r => [r.tokens, r.turns, r.agentMinutes * 60]);
-    assert.deepEqual(usage('review'), [[31, 1, 366]]);
-    assert.deepEqual(usage(id), [[11, 1, 10]]);
+    for (const cutoff of ['00:30', '07:30']) {
+      write(path.join(root, 'chat.jsonl'), [...main, prompt(cutoff)]);
+      const details = (await refresh()).projects[0].children[0].children;
+      const usage = name => details.find(n => n.label === 'Subagent ' + name).rows.map(r => [r.tokens, r.turns, r.agentMinutes * 60]);
+      assert.deepEqual(usage('review'), [[31, 1, 366]]);
+      assert.deepEqual(usage(id), [[11, 1, 10]]);
+    }
     fs.unlinkSync(copy);
   }
   for (const [level, later] of [['full', false], ['full', true], ['import', false]]) {

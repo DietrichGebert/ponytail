@@ -506,9 +506,11 @@ function workerStats({ agent, turns, messages }, booked) {
   for (const turn of active) for (const id of turn.anchors.keys()) leading.delete(id);
   let tokens = 0, agentMs = 0, model, start = Infinity, end = -Infinity, count = 0;
   const snapshot = () => ({ started: stamp(start), end, agentMinutes: agentMs / 60000, turns: count, tokens, model });
-  function add(ids) {
+  function add(ids, trace) {
+    const claims = Number.isFinite(booked.cutoffMs) ? [] : undefined;
     for (const id of ids) {
       if (!pending.delete(id)) continue;
+      claims?.push([id, earned.get(id) || []]);
       for (const [from, to] of earned.get(id) || []) {
         agentMs += to - from;
         start = Math.min(start, from);
@@ -521,13 +523,13 @@ function workerStats({ agent, turns, messages }, booked) {
       end = Math.max(end, message.lastMs);
       model ??= message.model;
     }
-    if (!booked.tokens && Number.isFinite(start) && (tokens || agentMs)) booked.timeline.push({ agent, stats: snapshot() });
+    if (!booked.tokens && Number.isFinite(start) && (tokens || agentMs)) booked.timeline?.push({ agent, stats: snapshot(), claims, trace });
   }
   if (leading.size) add(leading);
   for (const turn of active) {
     count++;
     if (Number.isFinite(turn.start)) start = Math.min(start, turn.start);
-    add(turn.anchors.keys());
+    add(turn.anchors.keys(), turn.trace);
   }
   if (!Number.isFinite(start) || (!tokens && !agentMs)) return;
   for (const id of owned) booked.claimed.set(id, (booked.claimed.get(id) || []).concat(earned.get(id) || []));
