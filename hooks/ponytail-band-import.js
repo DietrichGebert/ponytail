@@ -467,7 +467,9 @@ function workerLog(files, agent, booked, paidTokens) {
     for (const [i, r] of copy.entries()) {
       if (!reply(r) || !r.message.id) continue;
       if (seen.has(r.message.id)) {
-        (worker.revisions ??= []).push({ at: ms(r), read: main => workerRecords([copy.slice(0, i)], agent, main, source) });
+        const at = ms(r);
+        if (copy !== saved[0] || !Number.isFinite(at) || at < worker.revisions?.at(-1).at) worker.unordered = true;
+        (worker.revisions ??= []).push({ at, read: main => workerRecords([copy.slice(0, i)], agent, main, source) });
       }
       seen.add(r.message.id);
     }
@@ -483,7 +485,7 @@ function workerLog(files, agent, booked, paidTokens) {
     if (count === 0) booked.measuredZero.add(id);
     else if (ranges?.length) {
       const tail = times?.seen.has(ms(r)) && ranges.every(([from]) => from >= times.first);
-      const covered = count === null ? tail && paidTokens(id) > 0 : tail || paidTokens(id) >= count;
+      const covered = count === null ? paidTokens(id) > 0 : tail || paidTokens(id) >= count;
       if (covered) booked.measuredZero.add(id);
     }
   }

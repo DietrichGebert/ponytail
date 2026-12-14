@@ -356,6 +356,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
           || b.turns.length - a.turns.length || right.turns.length - left.turns.length
           || done || a.agent.localeCompare(b.agent);
       });
+      if (book.reuse) list = list.filter(log => !book.reuse.has(log));
       // Choose the most complete turn for each reply. A missing prompt affects only that turn.
       const version = book.original ? -1 : 1;
       const compare = (a, b, log, prior, prefer) => a.start - b.start
@@ -421,28 +422,39 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
         Object.assign(entry, measured ? stats : unknownUsage);
       }
     }
-    function canReachTotal() {
-      let total = task.mainTokens;
-      for (const [id, message] of booked.best || workers[0].messages) {
+    let reuse, ceiling;
+    function workerTokens(messages) {
+      let total = 0;
+      for (const [id, message] of messages) {
         if (!main.claimed.has(id)) total += tokenCount(message.usage || {});
       }
-      if (total < task.tokens) return false;
+      return total;
+    }
+    function canReachTotal() {
+      ceiling = task.mainTokens + workerTokens(booked.best || workers[0].messages);
+      if (ceiling < task.tokens) return false;
       // An earlier prefix of an independent turn cannot exceed its full span, even with no idle gaps.
       let ms = task.mainMs;
       for (const w of workers) {
         if (w.versions) return true;
+        for (const [id, m] of w.messages) if (main.claimed.has(id) || (booked.best && booked.best.get(id) !== m)) return true;
         for (const turn of w.turns) {
           let end = Math.max(turn.end, turn.intervals.at(-1)?.[2] ?? -Infinity);
           for (const id of turn.anchors.keys()) {
             const message = w.messages.get(id);
-            if (!message || (booked.best && booked.best.get(id) !== message)) return true;
+            if (!message) return true;
             end = Math.max(end, message.lastMs);
           }
           if (!Number.isFinite(turn.start)) return true;
           ms += Math.max(0, end - turn.start);
         }
       }
-      return csvMinutes(ms) >= task.agentMinutes;
+      if (csvMinutes(ms) < task.agentMinutes) return false;
+      // Independent workers keep their counters while another log is shortened.
+      reuse = new WeakMap(workers.map(w => [w, []]));
+      const byAgent = new Map(workers.map(w => [w.agent, reuse.get(w)]));
+      for (const step of booked.timeline) byAgent.get(step.agent).push(step);
+      return true;
     }
     // Test the cumulative counters of each competing log, including earlier worktree copies.
     if (booked?.timeline && !matchSavedTurns(agents, booked.timeline, task) && main && canReachTotal()) {
@@ -471,22 +483,33 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       const groups = [...worktrees.values(), earliest].filter(group => group.size > 1);
       function* snapshots() {
         yield* groups;
-        yield new Map();
+        if (!reuse) yield new Map();
         yield* candidates;
         // Walk updates backwards. Keep one prefix per worker and stop at the first exact match.
-        const changes = workers.flatMap(w => (w.revisions || []).map(r => ({ ...r, w })));
+        const changes = workers.flatMap(w => (w.revisions || []).map(r => ({ ...r, w })).reverse());
+        const decreasing = reuse && !workers.some(w => w.unordered);
         const earlier = new Map();
         for (const { w, read } of changes.sort((a, b) => b.at - a.at)) {
-          earlier.set(w.agent, { ...read(main), parents: w.parents, whole: w.whole || w });
+          const prefix = { ...read(main), parents: w.parents, whole: w.whole || w };
+          if (decreasing) {
+            ceiling += workerTokens(prefix.messages) - workerTokens((earlier.get(w.agent) || w).messages);
+            if (ceiling < task.tokens) break;
+          }
+          earlier.set(w.agent, prefix);
           yield earlier;
         }
       }
       for (const group of snapshots()) {
         const prefer = group.size === 1 ? group.keys().next().value : undefined;
-        const original = { original: true, prefer, claimed: new Map(main.claimed),
+        const original = { original: true, prefer, reuse, claimed: new Map(main.claimed),
           traces: main.traces.slice(), timeline: [], best: booked.best };
         const versions = workers.map(w => group.get(w.agent) || w);
-        for (const w of ordered(versions, original)) workerStats(w, original);
+        for (const w of ordered(versions, original)) {
+          const start = original.timeline.length;
+          workerStats(w, original);
+          reuse?.set(w, original.timeline.slice(start));
+        }
+        if (reuse) original.timeline = versions.flatMap(w => reuse.get(w));
         if (!matchSavedTurns(agents, original.timeline, task)) continue;
         booked.timeline = original.timeline;
         // A matching save can predate other workers. Show their full logs after reserving that save.
