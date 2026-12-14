@@ -22,6 +22,7 @@ import {
   isCode,
   isSource,
   isTestCommand,
+  ledgerFile,
   legacyTaskKey,
   mainModel,
   markdown,
@@ -164,7 +165,6 @@ async function ledgerDir($: EngineInterface) {
   return `${(await $.env.get('XDG_CONFIG_HOME')) ?? `${await home($)}/.config`}/ponytail/band`
 }
 
-const ledgerFile = (dir: string, project: string) => `${dir}/${project.replace(/[^\w.-]/g, '_')}.csv`
 export function ledgerWriterPath(moduleUrl: string) {
   const { hostname, pathname } = new URL('./ledger.js', moduleUrl)
   const file = decodeURIComponent(pathname)
@@ -184,7 +184,8 @@ async function record($: EngineInterface, b: Band, options: Options, send: (post
   let boardWarning: string | undefined
   if (saveLedger) {
     const dir = await ledgerDir($)
-    const file = ledgerFile(dir, b.project)
+    const root = (await $.session.repo().catch(() => null))?.root ?? (await $.session.cwd())
+    const file = ledgerFile(dir, b.project, root)
     // The engine's fs has no exclusive create. The shared Node writer takes the same
     // lock as the other band adapters and replaces the ledger atomically.
     const transcript = agentId && b.ledgerKey ? await sessionTranscript($, b.session, b.transcript) : b.transcript
@@ -250,8 +251,8 @@ async function openBoard($: EngineInterface) {
   await $.process.run(windows ? ['cmd', '/c', 'start', '', file] : [mac ? 'open' : 'xdg-open', file])
 }
 
-async function taskToResume($: EngineInterface, dir: string, project: string, key: string, claimLegacy: boolean) {
-  const file = ledgerFile(dir, project)
+async function taskToResume($: EngineInterface, dir: string, project: string, root: string, key: string, claimLegacy: boolean) {
+  const file = ledgerFile(dir, project, root)
   const legacyKey = legacyTaskKey(key)
   const csv = await $.fs.read(file).catch(() => undefined)
   if (claimLegacy) {
@@ -291,7 +292,7 @@ async function start($: EngineInterface, options: Options): Promise<Map<string, 
   let workers: Band['workers'] = []
   try {
     if (!usage) throw new Error('session start time unavailable')
-    const restored = await taskToResume($, await ledgerDir($), project, key, options.ledger !== false)
+    const restored = await taskToResume($, await ledgerDir($), project, root, key, options.ledger !== false)
     csv = restored.csv
     if ('workers' in restored && Array.isArray(restored.workers)) {
       workers = restored.workers.filter(w => typeof w?.id === 'string' && typeof w.started === 'string'
