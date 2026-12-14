@@ -749,6 +749,13 @@ test('the board can show a worker log without adding it to an older save or rest
     }
     fs.unlinkSync(longer);
     fs.unlinkSync(longer.replace('.jsonl', '.meta.json'));
+    for (const time of ['02:45', '03:00', '03:30']) {
+      write(longer, [prompt('01:00'), reply('01:30', 'separate', 8), reply(time, 'separate', 18)]);
+      fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '2.2,170')].join('\n'));
+      const restored = JSON.parse(await runWriter(request)).workers;
+      assert.deepEqual(restored.map(w => [w.id, w.tokens, w.agentMinutes]).sort(), [['a', 8, 0.5], [id, 42, 1.5]], time);
+    }
+    fs.unlinkSync(longer);
     fs.unlinkSync(meta);
     fs.unlinkSync(path.join(dir, 'board-threads.json'));
   }

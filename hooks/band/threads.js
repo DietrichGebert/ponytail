@@ -213,7 +213,7 @@ function tiedTurns(timeline, at, task, alternatives) {
 }
 
 // An older CSV only gives the total. Keep the finished turns up to that total.
-function matchSavedTurns(agents, timeline, task) {
+function matchSavedTurns(timeline, task) {
   let saved = new Map(), tokens = task.mainTokens, ms = task.mainMs, tiedAt;
   timeline.sort((a, b) => a.stats.end - b.stats.end);
   for (const [i, { agent, stats }] of timeline.entries()) {
@@ -231,9 +231,7 @@ function matchSavedTurns(agents, timeline, task) {
     if (tiedAt === undefined) return;
     saved = tiedTurns(timeline, tiedAt, task)?.saved;
   }
-  if (!saved?.size) return;
-  for (const w of agents.values()) Object.assign(w, saved.get(w.id) || unknownUsage);
-  return true;
+  if (saved?.size) return saved;
 }
 
 // A log can contain the next turn. Prefer counters from completed live saves over estimates.
@@ -470,7 +468,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
         Object.assign(entry, measured ? stats : unknownUsage);
       }
     }
-    const shared = new Set();
+    const shared = new Set(), copies = new Map();
     let reuse, ceiling;
     function workerTokens(messages, source, group) {
       let total = 0;
@@ -490,35 +488,43 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       }
       return total;
     }
+    // Include the latest copy of each reply, even if a different worker owns it.
+    function fullSpan(w, turns) {
+      let ms = 0;
+      for (const turn of turns) {
+        // A complete copy of the main turn neither adds time nor links two workers.
+        if ([...turn.anchors.keys()].every(id => main.claimed.has(id)) &&
+            turn.intervals.every(([id, from, to]) => main.claimed.get(id)?.some(([a, b]) => a <= from && b >= to))) continue;
+        let end = Math.max(turn.end, turn.intervals.at(-1)?.[2] ?? -Infinity);
+        for (const id of turn.anchors.keys()) {
+          const message = w.messages.get(id);
+          if (!message) {
+            // Local errors have a clock but no token record.
+            const owner = booked.owners.get(id)?.log;
+            if (owner && owner !== w) shared.add(w.agent).add(owner.agent);
+          } else {
+            if (booked.best && booked.best.get(id) !== message) shared.add(w.agent);
+            end = Math.max(end, (booked.best?.get(id) || message).lastMs);
+          }
+        }
+        ms += Number.isFinite(turn.start) ? Math.max(0, end - turn.start) : Infinity;
+      }
+      return ms;
+    }
     function canReachTotal() {
       ceiling = task.mainTokens + workerTokens(booked.best || workers[0].messages);
       if (ceiling < task.tokens) return false;
-      // Include the latest copy of each reply, even if a different worker owns it.
       let ms = task.mainMs;
       for (const w of workers) {
-        // Copies can change the time bound without sharing any replies with another worker.
-        if (w.versions) ms = Infinity;
         if (booked.best) for (const [id, m] of w.messages) {
-          if (booked.best.get(id) !== m && !main.claimed.has(id)) shared.add(w.agent);
+          if (booked.best.get(id) === m || main.claimed.has(id)) continue;
+          shared.add(w.agent);
+          if (!copies.has(id)) copies.set(id, []);
+          copies.get(id).push(m);
         }
-        for (const turn of w.turns) {
-          // A complete copy of the main turn neither adds time nor links two workers.
-          if ([...turn.anchors.keys()].every(id => main.claimed.has(id)) &&
-              turn.intervals.every(([id, from, to]) => main.claimed.get(id)?.some(([a, b]) => a <= from && b >= to))) continue;
-          let end = Math.max(turn.end, turn.intervals.at(-1)?.[2] ?? -Infinity);
-          for (const id of turn.anchors.keys()) {
-            const message = w.messages.get(id);
-            if (!message) {
-              // Local errors have a clock but no token record.
-              const owner = booked.owners.get(id)?.log;
-              if (owner && owner !== w) shared.add(w.agent).add(owner.agent);
-            } else {
-              if (booked.best && booked.best.get(id) !== message) shared.add(w.agent);
-              end = Math.max(end, (booked.best?.get(id) || message).lastMs);
-            }
-          }
-          ms += Number.isFinite(turn.start) ? Math.max(0, end - turn.start) : Infinity;
-        }
+        let span = fullSpan(w, w.turns);
+        for (const v of w.versions || []) span = Math.max(span, fullSpan(w, v.turns));
+        ms += span;
       }
       if (csvMinutes(ms) < task.agentMinutes) return false;
       // Independent workers keep their counters while another log is shortened.
@@ -527,8 +533,23 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       for (const step of booked.timeline) byAgent.get(step.agent)?.push(step);
       return true;
     }
+    let match;
+    function matches(timeline) {
+      const saved = matchSavedTurns(timeline, task);
+      if (!saved) return false;
+      if (!match || saved.size > match.saved.size) match = { saved, timeline };
+      // An exact sum can still skip an earlier reply hidden by a later update. Keep it as a fallback.
+      let until = -Infinity;
+      for (const stats of saved.values()) until = Math.max(until, stats.end);
+      for (const w of workers) if (w.revisions && !saved.has(w.agent)) {
+        for (const [id, m] of w.messages) {
+          if (m.firstMs < until && m.lastMs >= until && booked.best?.get(id) === m && !main?.claimed.has(id)) return false;
+        }
+      }
+      return true;
+    }
     // Test the cumulative counters of each competing log, including earlier worktree copies.
-    if (booked?.timeline && !matchSavedTurns(agents, booked.timeline, task) && main && canReachTotal()) {
+    if (booked?.timeline && !matches(booked.timeline) && main && canReachTotal()) {
       const worktrees = new Map(), earliest = new Map(), candidates = [];
       for (const w of workers) {
         if (w.versions) for (const v of w.versions) {
@@ -552,9 +573,10 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       }
       // Check workers from the same snapshot together before mixing copies.
       const groups = [...worktrees.values(), earliest].filter(group => group.size > 1);
+      const previous = new Map();
       function measure(group, combine = false) {
         const prefer = group.size === 1 ? group.keys().next().value : undefined;
-        const sample = combine ? undefined : group.get(prefer)?.messages;
+        const sample = combine ? undefined : previous.size ? previous : group.get(prefer)?.messages;
         const original = { original: !combine, prefer, sample, reuse, claimed: new Map(main.claimed),
           traces: main.traces.slice(), timeline: [], best: combine ? undefined : booked.best };
         const versions = workers.map(w => group.get(w.agent) || w);
@@ -586,16 +608,30 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
         yield* candidates;
         // Walk updates backwards. Keep one prefix per worker and stop at the first exact match.
         const changes = workers.flatMap(w => (w.revisions || []).map(r => ({ ...r, w })).reverse());
+        // A shared reply can change between files without either file containing two versions.
+        const count = m => tokenCount(m.usage || {});
+        for (const [id, messages] of copies) {
+          messages.sort((a, b) => b.lastMs - a.lastMs || count(b) - count(a));
+          for (let i = 1; i < messages.length; i++) {
+            const newer = messages[i - 1], older = messages[i];
+            if (newer.lastMs !== older.lastMs || count(newer) !== count(older)) changes.push({ at: newer.lastMs, id, older });
+          }
+        }
         const earlier = new Map();
-        changes.sort((a, b) => b.at - a.at);
+        changes.sort((a, b) => b.at - a.at || Number(!!b.older) - Number(!!a.older));
         let tied, before, options;
-        for (const [i, { w, read, at }] of changes.entries()) {
+        for (const [i, { w, read, at, id, older }] of changes.entries()) {
           const sameTime = i > 0 && at === changes[i - 1].at;
           if (!sameTime) {
             if (ceiling < task.tokens) break;
             tied = at === changes[i + 1]?.at ? new Map(earlier) : null;
             options = tied && new Map();
             before = ceiling;
+          }
+          if (older) {
+            previous.set(id, older);
+            yield earlier;
+            continue;
           }
           const prefix = { ...read(main), parents: w.parents, whole: w.whole || w };
           // An out-of-order worker keeps its full upper bound. Independent workers can still shrink theirs.
@@ -616,18 +652,18 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
         }
       }
       for (const group of snapshots()) {
-        let timeline = measure(group);
-        if (!matchSavedTurns(agents, timeline, task)) {
-          // A child can hold the only surviving update of its parent's saved reply.
-          if (!shared.size || !group.size) continue;
-          timeline = measure(group, true);
-          if (!matchSavedTurns(agents, timeline, task)) continue;
-        }
-        booked.timeline = timeline;
+        if (matches(measure(group))) break;
+        // A child can hold the only surviving update of its parent's saved reply.
+        if (shared.size && group.size && matches(measure(group, true))) break;
+      }
+    }
+    if (match) {
+      for (const w of agents.values()) Object.assign(w, match.saved.get(w.id) || unknownUsage);
+      if (match.timeline !== booked.timeline) {
+        booked.timeline = match.timeline;
         // A matching save can predate other workers. Show their full logs after reserving that save.
         history = main;
         for (const entry of agents.values()) delete entry.logUsage;
-        break;
       }
     }
     if (history) {
