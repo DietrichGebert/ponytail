@@ -67,12 +67,20 @@ function replyCost(model, u) {
 const human = r => r.type === 'user' && (r.turnOrigin === 'human' || (r.origin && r.origin.kind === 'human'));
 const hasOrigin = r => r.type === 'user' && Boolean(r.turnOrigin || r.origin?.kind);
 const fromSdk = r => typeof r.entrypoint === 'string' && r.entrypoint.startsWith('sdk');
+const readableTitle = text => text && !text.startsWith('<') && !text.startsWith('/');
 const promptText = r => {
   const c = r.message && r.message.content;
-  const t = typeof c === 'string' ? c : Array.isArray(c) ? (c.find(b => b && b.type === 'text') || {}).text || '' : '';
-  return t.trim();
+  if (typeof c === 'string') return c.trim();
+  if (!Array.isArray(c)) return '';
+  let fallback = '';
+  for (const b of c) {
+    if (!b || b.type !== 'text' || typeof b.text !== 'string') continue;
+    const t = b.text.trim();
+    if (readableTitle(t)) return t;
+    if (!fallback && t) fallback = t;
+  }
+  return fallback;
 };
-const readableTitle = text => text && !text.startsWith('<') && !text.startsWith('/');
 const ms = r => (r.timestamp ? Date.parse(r.timestamp) : NaN);
 const toolResult = r => (r.toolResult !== undefined ? r.toolResult
   : Array.isArray(r.message && r.message.content) && r.message.content.some(b => b && b.type === 'tool_result'));
@@ -93,8 +101,12 @@ function slim(r) {
   const m = r.message || {};
   const timingIdentity = startsTurn(r) || (r.type === 'assistant' && !(reply(r) && m.id));
   const c = human(r) || (!hasOrigin(r) && legacyPrompt(r)) ? m.content : undefined;
-  const text = typeof c === 'string' ? c.slice(0, 500)
-    : Array.isArray(c) ? c.filter(b => b && b.type === 'text').slice(0, 1).map(b => ({ type: 'text', text: String(b.text).slice(0, 500) })) : undefined;
+  let text;
+  if (typeof c === 'string') text = c.slice(0, 500);
+  else if (Array.isArray(c)) {
+    const t = promptText(r);
+    text = t ? [{ type: 'text', text: t.slice(0, 500) }] : [];
+  }
   return {
     type: r.type, uuid: timingIdentity ? r.uuid : undefined, agentId: r.agentId,
     timestamp: r.timestamp, turnOrigin: r.turnOrigin, origin: r.origin && { kind: r.origin.kind },
