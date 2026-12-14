@@ -458,39 +458,20 @@ function workerLog(files, agent, booked) {
     const versions = saved.map(copy => workerRecords([copy], agent, booked, source));
     if (versions.some(v => !isDeepStrictEqual(v, worker))) {
       worker.versions = versions.map((v, i) => ({ ...v, folder: path.dirname(files[i]) }));
-      // Roll each copy back at its first replacement, including an increase at the same timestamp.
-      const updates = new Map();
-      for (const copy of saved) for (const r of copy) {
-        if (!reply(r) || !r.message.id || !Number.isFinite(ms(r))) continue;
-        const { id, usage } = r.message;
-        if (!updates.has(id)) updates.set(id, []);
-        updates.get(id).push([ms(r), tokenCount(usage || {})]);
-      }
-      for (const version of versions) {
-        let at = Infinity;
-        for (const [id, message] of version.messages) {
-          for (const [time, count] of updates.get(id) || []) {
-            if (time > message.lastMs || (time === message.lastMs && count > tokenCount(message.usage || {}))) at = Math.min(at, time);
-          }
-        }
-        if (Number.isFinite(at)) {
-          worker.unordered = true;
-          (worker.revisions ??= []).push({ at, read: () => version });
-        }
-      }
     }
   }
-  // An older save can end between updates of one reply in the same file.
-  const longest = saved.reduce((a, b) => a.length >= b.length ? a : b);
-  if (booked.timeline) for (const copy of saved) {
-    if (copy !== longest && isDeepStrictEqual(copy, longest.slice(0, copy.length))) continue;
+  // An update in one worktree can belong to a prompt that survives only in another.
+  if (booked.timeline) {
+    const longest = saved.reduce((a, b) => a.length >= b.length ? a : b);
+    const complete = saved.every(copy => copy === longest || isDeepStrictEqual(copy, longest.slice(0, copy.length)));
+    const history = complete ? longest : mergeAgentCopies(saved, true);
     const seen = new Set();
-    for (const [i, r] of copy.entries()) {
+    for (const [i, r] of history.entries()) {
       if (!reply(r) || !r.message.id) continue;
       if (seen.has(r.message.id)) {
         const at = ms(r);
-        if (copy !== longest || !Number.isFinite(at) || at < worker.revisions?.at(-1).at) worker.unordered = true;
-        (worker.revisions ??= []).push({ at, read: main => workerRecords([copy.slice(0, i)], agent, main, source) });
+        if (!Number.isFinite(at) || at < worker.revisions?.at(-1).at) worker.unordered = true;
+        (worker.revisions ??= []).push({ at, read: main => workerRecords([history.slice(0, i)], agent, main, source) });
       }
       seen.add(r.message.id);
     }
@@ -918,14 +899,22 @@ function readSession(id, copies) {
 
 // Shared events anchor partial copies. Between anchors take the earlier head of the two
 // remaining streams. Sorting a single stream would turn out-of-order replies into active time.
-function mergeAgentCopies(copies) {
+function mergeAgentCopies(copies, keepUpdates = false) {
+  const updates = keepUpdates && new Map();
   let merged = new Map();
   for (const records of copies) {
     const incoming = new Map();
     for (const r of records) {
       const kind = startsTurn(r) ? 'prompt' : r.type === 'assistant' ? 'reply' : toolResult(r) ? 'tool' : '';
       if (!kind) continue;
-      incoming.set(JSON.stringify([r.timestamp, kind, r.message?.id]), r);
+      const key = JSON.stringify([r.timestamp, kind, r.message?.id]);
+      incoming.set(key, r);
+      // Copies of a streamed reply can carry different counts at the same timestamp.
+      if (updates && reply(r) && r.message.id) {
+        if (!updates.has(key)) updates.set(key, new Map());
+        const { usage } = r.message;
+        updates.get(key).set(hasTokenCount(usage) ? tokenCount(usage) : -1, r);
+      }
     }
     const next = new Map();
     const left = merged.entries(), right = incoming.entries();
@@ -947,7 +936,11 @@ function mergeAgentCopies(copies) {
     }
     merged = next;
   }
-  return [...merged.values()];
+  if (!updates) return [...merged.values()];
+  return [...merged].flatMap(([key, r]) => {
+    const versions = updates.get(key);
+    return versions ? [...versions].sort(([a], [b]) => a - b).map(([, event]) => event) : r;
+  });
 }
 
 // Only reply IDs and usage survive the scan. Reread main transcripts for timing only when a fork lost replies.
