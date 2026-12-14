@@ -543,6 +543,17 @@ test('the board can show a worker log without adding it to an older save or rest
   const third = path.join(path.dirname(copies[0]), 'agent-z.jsonl');
   const firstTurn = [prompt('00:15'), reply('00:45', 'first', 11)];
   const siblings = copies.map(log => path.join(path.dirname(log), 'agent-a.jsonl'));
+  const missingTime = reply('02:00', 'first', 20);
+  delete missingTime.timestamp;
+  write(copies[0], [prompt('01:00'), reply('01:30', 'first', 10), missingTime]);
+  for (const tail of [[], [reply('02:10', 'other', 31)]]) {
+    write(siblings[0], [prompt('01:00'), reply('01:40', 'other', 11), reply('01:50', 'other', 21), ...tail]);
+    for (const [totals, first, second] of [['1.5,151', 10, 21], ['1.3,151', 20, 11]]) {
+      fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', totals)].join('\n'));
+      const saved = JSON.parse(await runWriter(request)).workers;
+      assert.deepEqual(saved.map(w => [w.id, w.tokens]).sort(), [['a', second], ['review', first]]);
+    }
+  }
   // A small clock correction cannot put a longer prefix back after a shorter one.
   write(siblings[0], [prompt('01:00'), reply('01:40', 'other', 11), reply('02:10', 'other', 31)]);
   fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '1.3,141')].join('\n'));

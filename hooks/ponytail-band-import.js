@@ -465,24 +465,33 @@ function workerLog(files, agent, booked) {
     const longest = saved.reduce((a, b) => a.length >= b.length ? a : b);
     const complete = saved.every(copy => copy === longest || isDeepStrictEqual(copy, longest.slice(0, copy.length)));
     const history = complete ? longest : mergeAgentCopies(saved, true);
-    const seen = new Map();
+    const seen = new Map(), pending = [];
     let latest = -Infinity, tokens = 0, answered = false;
     for (const [i, r] of history.entries()) {
-      if (startsTurn(r)) answered = false;
-      if (r.type !== 'assistant' && !toolResult(r)) continue;
+      const prompt = startsTurn(r);
+      if (!prompt && r.type !== 'assistant' && !toolResult(r)) continue;
       const at = ms(r), until = latest;
-      if (Number.isFinite(at)) latest = Math.max(latest, at);
+      if (Number.isFinite(at)) {
+        latest = Math.max(latest, at);
+        // The next dated event proves when the preceding token counts were already present.
+        while (pending.length) pending.pop().order = latest;
+      }
+      if (prompt) { answered = false; continue; }
       const id = reply(r) && r.message.id;
+      const order = Number.isFinite(at) ? latest : Infinity;
       // A save can fall between distinct replies or before a tool result in the same turn.
       if (answered || seen.has(id)) {
         // Keep file order even if the clock moves back. Only the search uses this time.
-        (worker.revisions ??= []).push({ at: latest, until, tokens,
-          read: main => workerRecords([history.slice(0, i)], agent, main, source) });
+        const revision = { at: latest, order, until, tokens, read: main => workerRecords([history.slice(0, i)], agent, main, source) };
+        if (!Number.isFinite(at)) pending.push(revision);
+        (worker.revisions ??= []).push(revision);
       }
       if (r.type === 'assistant') answered = true;
       if (!id || booked.claimed?.has(id)) continue;
       const prior = seen.get(id) || 0, next = Math.max(prior, tokenCount(r.message.usage || {}));
-      if (Number.isFinite(at)) (worker.changes ??= []).push({ id, at, order: latest, tokens: next });
+      const change = { id, at, order, tokens: next };
+      if (!Number.isFinite(at)) pending.push(change);
+      (worker.changes ??= []).push(change);
       tokens += next - prior;
       seen.set(id, next);
     }

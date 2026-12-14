@@ -575,8 +575,8 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       }
       if (!match || claimed.size > match.count) match = { saved, timeline, count: claimed.size };
       // An old copy can claim the right reply ID and still miss an update before the save.
-      for (const w of workers) for (const { id, at, tokens } of w.changes || []) {
-        if (at >= until) continue;
+      for (const w of workers) for (const { id, at, order, tokens } of w.changes || []) {
+        if (order >= until) continue;
         const selected = claimed.get(id);
         if (!selected || at > selected.lastMs || tokens > tokenCount(selected.usage || {})) return false;
       }
@@ -673,6 +673,14 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
             if (newer.lastMs !== older.lastMs || count(newer) !== count(older)) changes.push({ at: newer.lastMs, id, older });
           }
         }
+        // An undated update can fall on either side of another worker's save.
+        if (workers.length > 1 && changes.some(r => r.order > r.at)) {
+          yield* rewind(changes.map(r => r.order > r.at ? { ...r, at: r.order } : r), ceiling);
+          previous.clear();
+        }
+        yield* rewind(changes, ceiling);
+      }
+      function* rewind(changes, ceiling) {
         const earlier = new Map();
         changes.sort((a, b) => b.at - a.at || Number(!!b.older) - Number(!!a.older));
         let tied, before, options;
