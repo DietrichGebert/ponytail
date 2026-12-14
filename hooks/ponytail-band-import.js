@@ -460,38 +460,48 @@ function unpaidAgentTime(turns, booked = new Map(), savedTraces = [], idleMs = I
 
 const rangeMs = ranges => ranges.reduce((sum, [from, to]) => sum + to - from, 0);
 
+function workerFiles(files) {
+  const paths = [], copies = [];
+  for (const file of files) {
+    try { copies.push(readRecords(file)); paths.push(file); }
+    catch { /* Another worktree can still contain a usable copy. */ }
+  }
+  return { paths, copies };
+}
+
 // Only mixed logs need to wait for the other workers to confirm their copied replies.
 function workerLogs(logs, booked, parents) {
   const workers = [], mixed = new Map(), present = new Map();
-  function add(agent, copies, originals) {
+  function add(agent, readable, originals) {
     try {
-      const w = workerLog(logs.get(agent), agent, booked, copies, originals, parents);
+      const w = workerLog(logs.get(agent), agent, booked, readable, originals, parents);
       workers.push(w);
       if (!originals) present.set(agent, (w.whole || w).messages);
     } catch { /* An unreadable worker cannot block the rest of the board. */ }
   }
   for (const [agent, files] of logs) {
-    let copies;
-    try { copies = files.map(file => readRecords(file)); }
-    catch { continue; } // A missing worker file still has a label.
+    const readable = workerFiles(files), { copies } = readable;
+    if (!copies.length) continue;
     if (copies.some(copy => copy.some(r => r.agentId && r.agentId !== agent))) {
-      mixed.set(agent, copies);
+      mixed.set(agent, readable);
       const ids = new Set();
       for (const copy of copies) for (const r of copy) {
         if ((!r.agentId || r.agentId === agent) && reply(r) && r.message.id) ids.add(r.message.id);
       }
       present.set(agent, ids);
-    } else add(agent, copies);
+    } else add(agent, readable);
   }
-  for (const [agent, copies] of mixed) add(agent, copies, present);
+  for (const [agent, readable] of mixed) add(agent, readable, present);
   return workers;
 }
 
 // A worker's usage is a drill-down into its owner's counters. Its transcript has no separate bill.
-function workerLog(files, agent, booked, copies, present, links) {
-  const source = path.basename(files[0]), parents = new Set();
+function workerLog(files, agent, booked, { paths, copies } = workerFiles(files), present, links) {
+  if (!copies.length) return;
+  const source = path.basename(paths[0]), parents = new Set();
   for (let p = links?.get(agent); p && !parents.has(p); p = links.get(p)) parents.add(p);
-  if (!copies) copies = files.map(file => readRecords(file).filter(r => !r.agentId || r.agentId === agent));
+  if (!links) copies = copies.map(records => records.filter(r => !r.agentId || r.agentId === agent));
+  const recorded = present && new Set(parents);
   if (present) copies = copies.map(records => {
     // A copied reply can keep its parent's ID. It still starts the child's next tool wait.
     const shared = new Set();
@@ -501,7 +511,7 @@ function workerLog(files, agent, booked, copies, present, links) {
       if (r.type === 'assistant') {
         last = undefined;
         if (!r.agentId || r.agentId === agent || !reply(r) || !r.message.id) continue;
-        if (!present.get(r.agentId)?.has(r.message.id) && r.agentId !== links.get(agent)) continue;
+        if (!present.get(r.agentId)?.has(r.message.id) && !recorded.has(r.agentId)) continue;
         last = r.agentId;
         parents.add(last);
         if (prompt?.agentId === last) shared.add(prompt);
@@ -521,7 +531,7 @@ function workerLog(files, agent, booked, copies, present, links) {
   if (booked.timeline && saved.length > 1) {
     const versions = saved.map(copy => workerRecords([copy], agent, booked, source));
     if (versions.some(v => !isDeepStrictEqual(v, worker))) {
-      worker.versions = versions.map((v, i) => ({ ...v, folder: path.dirname(files[i]) }));
+      worker.versions = versions.map((v, i) => ({ ...v, folder: path.dirname(paths[i]) }));
     }
   }
   // An update in one worktree can belong to a prompt that survives only in another.

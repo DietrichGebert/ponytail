@@ -866,20 +866,28 @@ for (const tagged of [false, true]) test('a copied wait stays with the middle wo
     for (const r of shared) r.agentId = 'owner';
     last.agentId = 'middle';
   }
-  write('aaaa/subagents/agent-owner', shared);
+  const owner = write('aaaa/subagents/agent-owner', shared);
   const middle = write('aaaa/subagents/agent-middle', [...shared, { ...toolResult, timestamp: at('01:40') }, last]);
-  const child = write('aaaa/subagents/agent-child', [...shared, last, priced('16:50', 'own', 11)]);
+  const child = write('aaaa/subagents/agent-child', [...shared, last,
+    { ...toolResult, timestamp: at('17:00'), agentId: 'child' }, priced('17:10', 'own', 11)]);
   fs.writeFileSync(middle.replace('.jsonl', '.meta.json'), JSON.stringify({ parentAgentId: 'owner' }));
   fs.writeFileSync(child.replace('.jsonl', '.meta.json'), JSON.stringify({ parentAgentId: 'middle' }));
   run();
   const [row] = rows();
   const projects = path.dirname(path.dirname(source));
-  const restored = await require('../hooks/band/threads').indexThreads(dir, projects, { key: row.key, restore: true });
-  const current = (await board()).aaaa;
+  const restore = () => require('../hooks/band/threads').indexThreads(dir, projects, { key: row.key, restore: true });
+  const snapshots = [await restore(), (await board()).aaaa];
+  if (tagged) {
+    fs.unlinkSync(owner);
+    snapshots.push(await restore());
+  }
   fs.unlinkSync(path.join(dir, 'import-usage', row.import_usage.slice(3) + '.json'));
-  for (const chat of [restored, current, (await board()).aaaa]) {
-    assert.deepEqual(chat.agents.map(w => [w.id, (w.logUsage || w).agentMinutes * 60]).sort(),
-      [['child', 10], ['middle', 920], ['owner', 20]]);
+  for (const [i, chat] of [...snapshots, (await board()).aaaa].entries()) {
+    const active = chat.agents.filter(w => w.started || w.logUsage);
+    assert.deepEqual(active.map(w => [w.id, (w.logUsage || w).agentMinutes * 60]).sort(),
+      [['child', 30], ['middle', 920], ['owner', 20]].slice(0, tagged && i >= 2 ? 2 : 3));
+    const child = chat.agents.find(w => w.id === 'child');
+    assert.equal((child.logUsage || child).turns, 1);
   }
 });
 
@@ -899,6 +907,30 @@ test('a later reply preserves an older save starting with a tool wait and no pro
       const [w] = chat.agents;
       assert.deepEqual([w.tokens, w.agentMinutes * 60, w.turns], [11, 30, 0]);
     }
+  }
+});
+
+test('one unreadable worktree copy leaves the readable worker available', async t => {
+  const { write, rows, board, dir } = fixture(t);
+  const source = write('aaaa', parent);
+  write('aaaa', parent, 'tree');
+  const worker = [prompt('01:00', 'Work'), priced('01:20', 'shared', 31)];
+  const unreadable = write('aaaa/subagents/agent-worker', worker);
+  write('aaaa/subagents/agent-worker', worker, 'tree');
+  const open = fs.openSync;
+  t.mock.method(fs, 'openSync', (file, ...args) => {
+    if (file === unreadable) throw new Error('unreadable copy');
+    return open(file, ...args);
+  });
+  run();
+  const [row] = rows();
+  const projects = path.dirname(path.dirname(source));
+  const restored = await require('../hooks/band/threads').indexThreads(dir, projects, { key: row.key, restore: true });
+  const indexed = (await board()).aaaa;
+  fs.unlinkSync(path.join(dir, 'import-usage', row.import_usage.slice(3) + '.json'));
+  for (const chat of [restored, indexed, (await board()).aaaa]) {
+    const [w] = chat.agents, u = w.logUsage || w;
+    assert.deepEqual([u.tokens, u.agentMinutes * 60, u.turns], [31, 20, 1]);
   }
 });
 
