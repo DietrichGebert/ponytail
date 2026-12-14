@@ -954,6 +954,13 @@ test('a missing import receipt leaves worker logs visible only on the board', as
     assert.deepEqual(worker.rows.map(r => [r.turns, r.agentMinutes, r.tokens]), [[1, minutes, tokens]]);
     assert.ok(!chat.agents[0].started);
   }
+  for (const [left, right, expected] of [[{}, {}, null], [{}, { input_tokens: 0 }, 0], [{ input_tokens: 0 }, {}, 0]]) {
+    const record = usage => ({ ...log[1], message: { ...log[1].message, usage } });
+    write('aaaa/subagents/agent-worker', [log[0], record(left)]);
+    const other = write('aaaa/subagents/agent-worker', [log[0], record(right)], 'tree');
+    assert.equal((await board()).aaaa.agents[0].logUsage.tokens, expected);
+    fs.unlinkSync(other);
+  }
   write('aaaa/subagents/agent-worker', log);
   const { indexThreads } = require('../hooks/band/threads'), projects = path.dirname(path.dirname(source));
   const restored = await indexThreads(dir, projects, { key, restore: true });

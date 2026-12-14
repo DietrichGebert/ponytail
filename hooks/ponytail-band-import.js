@@ -160,12 +160,15 @@ function readRecords(file, source) {
 
 const reply = r => r.type === 'assistant' && r.message && r.message.model && r.message.model !== '<synthetic>';
 const tokenCount = u => (u.input_tokens || 0) + (u.output_tokens || 0) + (u.cache_read_input_tokens || 0) + cacheWrites(u);
+const hasTokenCount = u => [u?.input_tokens, u?.output_tokens, u?.cache_read_input_tokens, u?.cache_creation_input_tokens,
+  u?.cache_creation?.ephemeral_5m_input_tokens, u?.cache_creation?.ephemeral_1h_input_tokens].some(Number.isFinite);
 
 // Keep one token snapshot per reply. Billing details can appear in either copy independently.
 function combineUsage(a, b) {
   // A tie on total tokens prefers the more advanced output counter, then the cache counters.
   const newer = tokenCount(b) - tokenCount(a) || (b.output_tokens || 0) - (a.output_tokens || 0)
-    || cacheWrites(b) - cacheWrites(a) || (b.cache_read_input_tokens || 0) - (a.cache_read_input_tokens || 0);
+    || cacheWrites(b) - cacheWrites(a) || (b.cache_read_input_tokens || 0) - (a.cache_read_input_tokens || 0)
+    || Number(hasTokenCount(b)) - Number(hasTokenCount(a));
   const [best, other] = newer > 0 ? [b, a] : [a, b];
   const usage = { ...best };
   if (other.speed === 'fast') usage.speed = 'fast';
@@ -450,7 +453,8 @@ function workerLog(files, agent, booked) {
     });
   });
   const worker = workerRecords(saved, agent, booked, source);
-  if (booked.timeline && saved.length > 1) worker.versions = saved.map(copy => workerRecords([copy], agent, booked, source));
+  if (booked.timeline && saved.length > 1) worker.versions = saved.map((copy, i) =>
+    ({ ...workerRecords([copy], agent, booked, source), folder: path.dirname(files[i]) }));
   if (saved.some((rows, i) => rows.length !== copies[i].length)) worker.whole = workerRecords(copies, agent, booked, source);
   return worker;
 }
@@ -579,8 +583,7 @@ function workerStats(worker, booked) {
       if (!message) continue;
       const u = message.usage;
       if (booked.tokens) tokens += booked.tokens.get(id);
-      else if (![u?.input_tokens, u?.output_tokens, u?.cache_read_input_tokens, u?.cache_creation_input_tokens,
-        u?.cache_creation?.ephemeral_5m_input_tokens, u?.cache_creation?.ephemeral_1h_input_tokens].some(Number.isFinite)) tokens = null;
+      else if (!hasTokenCount(u)) tokens = null;
       else if (tokens !== null) tokens += tokenCount(u);
       start = Math.min(start, message.firstMs);
       end = Math.max(end, message.lastMs);

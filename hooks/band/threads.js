@@ -420,15 +420,24 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     }
     // Test the cumulative counters of each competing log, including earlier worktree copies.
     if (booked?.timeline && !matchSavedTurns(agents, booked.timeline, task) && main) {
-      const candidates = [undefined];
+      const worktrees = new Map(), candidates = [];
       for (const w of workers) {
-        if (w.versions) for (const v of w.versions) candidates.push({ ...v, parents: w.parents, whole: w.whole || w });
-        else if ([...w.messages].some(([id, m]) => !main.claimed.has(id) && booked.best.get(id) !== m)) candidates.push(w);
+        if (w.versions) for (const v of w.versions) {
+          const log = { ...v, parents: w.parents, whole: w.whole || w };
+          if (!worktrees.has(v.folder)) worktrees.set(v.folder, new Map());
+          worktrees.get(v.folder).set(w.agent, log);
+          candidates.push(new Map([[w.agent, log]]));
+        } else if ([...w.messages].some(([id, m]) => !main.claimed.has(id) && booked.best.get(id) !== m)) {
+          candidates.push(new Map([[w.agent, w]]));
+        }
       }
-      for (const candidate of candidates) {
-        const original = { original: true, prefer: candidate?.agent, claimed: new Map(main.claimed),
+      // Check workers from the same snapshot together before mixing copies.
+      const groups = [...worktrees.values()].filter(group => group.size > 1);
+      for (const group of [...groups, new Map(), ...candidates]) {
+        const prefer = group.size === 1 ? group.keys().next().value : undefined;
+        const original = { original: true, prefer, claimed: new Map(main.claimed),
           traces: main.traces.slice(), timeline: [], cutoffMs: booked.cutoffMs, best: booked.best };
-        const versions = workers.map(w => w.agent === original.prefer ? candidate : w);
+        const versions = workers.map(w => group.get(w.agent) || w);
         const details = new Map();
         for (const w of ordered(versions, original)) details.set(w.agent, workerStats(w, original));
         if (!matchSavedTurns(agents, original.timeline, task)) continue;
