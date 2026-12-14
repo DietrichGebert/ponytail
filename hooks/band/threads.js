@@ -380,9 +380,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     const workers = workerLogs(logs, booked, parents);
     const present = new Map(workers.map(w => [w.agent, w]));
     for (const w of workers) {
-      if (parents.get(w.agent)) w.parents.add(parents.get(w.agent));
       for (const p of w.parents) {
-        if (parents.get(p)) w.parents.add(parents.get(p));
         for (const ancestor of present.get(p)?.parents || []) w.parents.add(ancestor);
       }
       w.parents.delete(w.agent);
@@ -450,7 +448,11 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
           const owner = book.owners.get(id);
           const agent = to <= sharedEnd ? owner.log.agent : toolAgent || log.agent;
           if (book.timed) (owner.tools ??= []).push([from, to, agent]);
-          else if (agent !== log.agent && agent === owner.log.agent) (owner.copiedTools ??= []).push([id, from, to]);
+          else if (agent !== log.agent) {
+            const tools = owner.copiedTools ??= new Map();
+            if (!tools.has(agent)) tools.set(agent, []);
+            tools.get(agent).push([id, from, to]);
+          }
         }
       }
       if (book.best) for (const log of list) {
@@ -518,7 +520,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       return total;
     }
     // Copies can extend a reply's clock, but cannot earn the same interval twice.
-    function fullSpan(w, turns) {
+    function fullSpan(w, { leading, turns } = w) {
       function include(id, from, to) {
         const range = spans.get(id);
         if (!range) spans.set(id, { from, to, sources: new Set([w.agent]) });
@@ -529,11 +531,12 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
         }
       }
       let ms = 0;
-      for (const turn of turns) {
+      for (const turn of leading ? [leading, ...turns] : turns) {
         // A complete copy of the main turn neither adds time nor links two workers.
         if ([...turn.anchors.keys()].every(id => main.claimed.has(id)) &&
             turn.intervals.every(([id, from, to]) => main.claimed.get(id)?.some(([a, b]) => a <= from && b >= to))) continue;
-        let end = Math.max(turn.end, turn.intervals.at(-1)?.[2] ?? -Infinity);
+        const start = turn.start ?? turn.intervals[0]?.[1];
+        let end = Math.max(turn.end ?? -Infinity, turn.intervals.at(-1)?.[2] ?? -Infinity);
         for (const [id, from, to] of turn.intervals) include(id, from, to);
         for (const [id, at] of turn.anchors) {
           const message = w.messages.get(id);
@@ -548,7 +551,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
             end = Math.max(end, last);
           }
         }
-        ms += Number.isFinite(turn.start) ? Math.max(0, end - turn.start) : Infinity;
+        ms += Number.isFinite(start) ? Math.max(0, end - start) : Infinity;
       }
       return ms;
     }
@@ -573,8 +576,8 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
           if (!copies.has(id)) copies.set(id, []);
           copies.get(id).push(m);
         }
-        let span = fullSpan(w, w.turns);
-        for (const v of w.versions || []) span = Math.max(span, fullSpan(w, v.turns));
+        let span = fullSpan(w);
+        for (const v of w.versions || []) span = Math.max(span, fullSpan(w, v));
         ms += span;
       }
       if (csvMinutes(ms) < task.agentMinutes || !enoughTime()) return false;

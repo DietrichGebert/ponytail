@@ -857,11 +857,15 @@ for (const [name, tail, receipt] of [
   }
 });
 
-test('a copied wait stays with the middle worker across consecutive tool results', async t => {
+for (const tagged of [false, true]) test('a copied wait stays with the middle worker, tagged ' + tagged, async t => {
   const { write, rows, board, dir } = fixture(t);
   const source = write('aaaa', parent);
   const shared = [prompt('01:00', 'Work'), priced('01:20', 'shared', 31)];
   const last = { ...toolResult, timestamp: at('16:40') };
+  if (tagged) {
+    for (const r of shared) r.agentId = 'owner';
+    last.agentId = 'middle';
+  }
   write('aaaa/subagents/agent-owner', shared);
   const middle = write('aaaa/subagents/agent-middle', [...shared, { ...toolResult, timestamp: at('01:40') }, last]);
   const child = write('aaaa/subagents/agent-child', [...shared, last, priced('16:50', 'own', 11)]);
@@ -876,6 +880,25 @@ test('a copied wait stays with the middle worker across consecutive tool results
   for (const chat of [restored, current, (await board()).aaaa]) {
     assert.deepEqual(chat.agents.map(w => [w.id, (w.logUsage || w).agentMinutes * 60]).sort(),
       [['child', 10], ['middle', 920], ['owner', 20]]);
+  }
+});
+
+test('a later reply preserves an older save starting with a tool wait and no prompt', async t => {
+  const { write, rows, board, dir, csv } = fixture(t);
+  const source = write('aaaa', parent);
+  const log = [priced('01:10', 'first', 11), { ...toolResult, timestamp: at('01:40') }];
+  write('aaaa/subagents/agent-worker', [prompt('01:10', 'Work'), ...log]);
+  run();
+  const [row] = rows();
+  fs.writeFileSync(path.join(dir, 'shop.csv'), csv().replace(row.import_usage, '').replace(',import,', ',full,'));
+  const projects = path.dirname(path.dirname(source));
+  for (const tail of [[], [priced('01:50', 'later', 15)]]) {
+    write('aaaa/subagents/agent-worker', [...log, ...tail]);
+    const restored = await require('../hooks/band/threads').indexThreads(dir, projects, { key: row.key, restore: true });
+    for (const chat of [restored, (await board()).aaaa]) {
+      const [w] = chat.agents;
+      assert.deepEqual([w.tokens, w.agentMinutes * 60, w.turns], [11, 30, 0]);
+    }
   }
 });
 

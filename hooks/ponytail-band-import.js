@@ -465,7 +465,7 @@ function workerLogs(logs, booked, parents) {
   const workers = [], mixed = new Map(), present = new Map();
   function add(agent, copies, originals) {
     try {
-      const w = workerLog(logs.get(agent), agent, booked, copies, originals, parents.get(agent));
+      const w = workerLog(logs.get(agent), agent, booked, copies, originals, parents);
       workers.push(w);
       if (!originals) present.set(agent, (w.whole || w).messages);
     } catch { /* An unreadable worker cannot block the rest of the board. */ }
@@ -488,8 +488,9 @@ function workerLogs(logs, booked, parents) {
 }
 
 // A worker's usage is a drill-down into its owner's counters. Its transcript has no separate bill.
-function workerLog(files, agent, booked, copies, present, parent) {
+function workerLog(files, agent, booked, copies, present, links) {
   const source = path.basename(files[0]), parents = new Set();
+  for (let p = links?.get(agent); p && !parents.has(p); p = links.get(p)) parents.add(p);
   if (!copies) copies = files.map(file => readRecords(file).filter(r => !r.agentId || r.agentId === agent));
   if (present) copies = copies.map(records => {
     // A copied reply can keep its parent's ID. It still starts the child's next tool wait.
@@ -500,12 +501,12 @@ function workerLog(files, agent, booked, copies, present, parent) {
       if (r.type === 'assistant') {
         last = undefined;
         if (!r.agentId || r.agentId === agent || !reply(r) || !r.message.id) continue;
-        if (!present.get(r.agentId)?.has(r.message.id) && r.agentId !== parent) continue;
+        if (!present.get(r.agentId)?.has(r.message.id) && r.agentId !== links.get(agent)) continue;
         last = r.agentId;
         parents.add(last);
         if (prompt?.agentId === last) shared.add(prompt);
         shared.add(r);
-      } else if (last && r.agentId === last && toolResult(r)) shared.add(r);
+      } else if (last && parents.has(r.agentId) && toolResult(r)) shared.add(r);
     }
     return records.filter(r => !r.agentId || r.agentId === agent || shared.has(r));
   });
@@ -747,7 +748,8 @@ function workerStats(worker, booked) {
   });
   if (!booked.timed) for (const id of messages.keys()) {
     const owner = booked.owners.get(id);
-    if (owner?.log === worker && owner.copiedTools) timing.push({ ...owner.turn, intervals: owner.copiedTools });
+    const intervals = owner?.copiedTools?.get(agent);
+    if (intervals) timing.push({ ...owner.turn, intervals });
   }
   // A saved error can lose its original prompt and still have a receipt under its event ID.
   if (booked.timed) for (const [id, message] of messages) {
