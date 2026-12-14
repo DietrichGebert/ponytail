@@ -849,7 +849,7 @@ for (const error of [false, true]) test('copying a tagged worker keeps tool and 
   }
 });
 
-for (const mode of ['copied error', 'untagged error', 'shared update', 'own wait']) test('a missing prompt preserves time for ' + mode, async t => {
+for (const mode of ['copied error', 'parent error', 'untagged error', 'shared update', 'own wait']) test('a missing prompt preserves time for ' + mode, async t => {
   const { write, workerSnapshots } = fixture(t);
   write('aaaa', parent);
   const prefix = [prompt('01:00', 'Work'), priced('01:20', 'shared', 31)].map(r => ({ ...r, agentId: 'owner' }));
@@ -875,14 +875,17 @@ for (const mode of ['copied error', 'untagged error', 'shared update', 'own wait
   const copy = write('aaaa/subagents/agent-middle', middle);
   fs.writeFileSync(copy.replace('.jsonl', '.meta.json'), JSON.stringify({ parentAgentId: 'owner' }));
   run();
-  if (mode === 'shared update') write('aaaa/subagents/agent-owner', owner.slice(1));
+  if (mode === 'shared update' || mode === 'parent error') write('aaaa/subagents/agent-owner', owner.slice(1));
   else write('aaaa/subagents/agent-middle', middle.slice(1));
   for (const chat of await workerSnapshots()) {
     const active = chat.agents.filter(w => w.started || w.logUsage);
     assert.deepEqual(active.map(w => [w.id, (w.logUsage || w).agentMinutes * 60]).sort(),
       mode === 'shared update' ? [['owner', 90]] : mode === 'untagged error' ? [['owner', 60]]
-        : mode === 'copied error' ? [['middle', 10], ['owner', 60]]
-        : [['child', 40], ['middle', 60], ['owner', 60]]);
+        : mode.endsWith('error') ? [['middle', 10], ['owner', 60]] : [['child', 40], ['middle', 60], ['owner', 60]]);
+    if (mode === 'parent error') {
+      const owner = active.find(w => w.id === 'owner');
+      assert.equal((owner.logUsage || owner).turns, 0);
+    }
   }
 });
 
@@ -1422,6 +1425,22 @@ test('a receipt keeps a zero-token turn past the idle limit', async t => {
   const log = await partial();
   assert.ok(!log.started);
   assert.deepEqual([log.logUsage?.turns, log.logUsage?.tokens, log.logUsage?.agentMinutes], [0, 0, 0]);
+});
+
+test('a token-only receipt keeps worker time beyond the saved total on the board only', async t => {
+  const { write, rows, csv, dir, board } = fixture(t);
+  const source = write('aaaa', parent);
+  write('aaaa/subagents/agent-worker', [prompt('01:00', 'Work'), priced('02:00', 'worker', 31)]);
+  run();
+  const [{ key, import_usage }] = rows();
+  const receipt = JSON.parse(fs.readFileSync(path.join(dir, 'import-usage', import_usage.slice(3) + '.json')));
+  const legacy = 'v1.' + Buffer.from(JSON.stringify(receipt.slice(0, 2))).toString('base64url');
+  fs.writeFileSync(path.join(dir, 'shop.csv'), csv().replace(import_usage, legacy).replace(',1.2,', ',0.2,'));
+  const [worker] = (await board()).aaaa.agents;
+  assert.deepEqual([worker.logUsage?.turns, worker.logUsage?.tokens, worker.logUsage?.agentMinutes], [1, 31, 1]);
+  const projects = path.dirname(path.dirname(source));
+  const restored = await require('../hooks/band/threads').indexThreads(dir, projects, { key, restore: true });
+  assert.ok(!restored.agents[0].started);
 });
 
 test('a missing import receipt leaves worker logs visible only on the board', async t => {

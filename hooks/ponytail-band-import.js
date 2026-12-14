@@ -746,7 +746,7 @@ function workerStats(worker, booked) {
   const usage = id => booked.original ? booked.sample?.get(id) || messages.get(id) : (booked.best || messages).get(id);
   // A copied prompt can prove timing for the parent without creating a turn in its log.
   const borrowed = new Set();
-  for (const id of messages.keys()) {
+  if (worker.leading) for (const id of worker.leading.anchors.keys()) {
     const owner = booked.owners.get(id);
     if (owner?.borrowed && owner.log === worker) borrowed.add(owner.turn);
   }

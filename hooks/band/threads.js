@@ -420,18 +420,15 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
           book.owners.set(id, { log, turn, start: turn.start, reserved: book.claimed.has(id) });
         }
       }
-      // The child's copy can supply a missing prompt, but the parent's reply still belongs to it.
-      for (const log of list) for (const id of log.messages.keys()) {
-        const owner = book.owners.get(id);
-        if (owner?.log.parents.has(log.agent) && log.parents.size < owner.log.parents.size) {
-          owner.log = log;
-          owner.borrowed = true;
-        }
-      }
-      // Copies of a reply still have one owner when every prompt is gone.
+      // Borrow the child's prompt for replies and errors that survived in the parent log.
       for (const log of list) if (log.leading) {
         for (const id of log.leading.anchors.keys()) {
-          if (!book.owners.has(id)) book.owners.set(id, { log, turn: log.leading, reserved: book.claimed.has(id) });
+          const owner = book.owners.get(id);
+          if (!owner) book.owners.set(id, { log, turn: log.leading, reserved: book.claimed.has(id) });
+          else if (owner.log.parents.has(log.agent) && log.parents.size < owner.log.parents.size) {
+            owner.log = log;
+            owner.borrowed = true;
+          }
         }
       }
       // A missing parent's reply still bounds its child's work without transferring the parent's usage.
@@ -497,7 +494,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       // A fresh check can show that the entire cached turn belongs to a different worker.
       delete entry.logUsage;
       if (saved && (!stats || stats.tokens < saved.tokens || stats.turns < saved.turns)) missingOwner = true;
-      if (!history && (!booked.tokens || stats?.tokens === null)) showLog(worker.agent, stats);
+      if (!history && (!booked.timed || stats?.tokens === null)) showLog(worker.agent, stats);
       if (stats || booked.tokens || booked.logOnly) {
         const measured = !booked.logOnly && stats?.tokens != null && (booked.tokens || stats.tokens || stats.agentMinutes);
         Object.assign(entry, measured ? stats : unknownUsage);
