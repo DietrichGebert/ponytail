@@ -967,6 +967,16 @@ test('a live save keeps historical worker details separate from new work', async
   await runWriter({ indexThreads: true, dir, projects });
   assert.deepEqual(read().filter(w => w.logUsage).map(w => [w.id, w.logUsage.tokens]), [['old', 42]]);
   assert.deepEqual(JSON.parse(await runWriter(request)).workers, []);
+  const open = fs.openSync;
+  const blocked = t.mock.method(fs, 'openSync', (file, ...args) => {
+    if (file === old) throw new Error('unreadable worker');
+    return open(file, ...args);
+  });
+  await require('../hooks/band/threads').indexThreads(dir, projects);
+  blocked.mock.restore();
+  assert.ok(read().every(w => !w.logUsage));
+  await runWriter({ indexThreads: true, dir, projects });
+  assert.deepEqual(read().filter(w => w.logUsage).map(w => [w.id, w.logUsage.tokens]), [['old', 42]]);
   const child = { id: 'running', started: '2026-10-01 10:05', turns: 1, tokens: 11, agentMinutes: 1 };
   for (const completed of [false, true]) {
     if (completed) {

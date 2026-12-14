@@ -382,6 +382,8 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     for (const w of agents.values()) if (w.parentAgentId) parents.set(w.id, w.parentAgentId);
     const workers = workerLogs(logs, booked, parents);
     const present = new Map(workers.map(w => [w.agent, w]));
+    // A file that failed to open must lose its cached counters just like a missing file.
+    if (scanAll && liveSave) for (const w of agents.values()) if (!present.has(w.id)) delete w.logUsage;
     for (const w of workers) {
       for (const p of w.parents) {
         for (const ancestor of present.get(p)?.parents || []) w.parents.add(ancestor);
