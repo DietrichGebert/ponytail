@@ -331,9 +331,15 @@ describe('metrics', () => {
   test('recognises test runs and their counts', () => {
     expect(isTestCommand('npm test')).toBe(true)
     expect(isTestCommand('cd api && python -m pytest -q')).toBe(true)
+    expect(isTestCommand('npx playwright test')).toBe(true)
+    expect(isTestCommand('pnpm exec playwright test tests/login.spec.ts')).toBe(true)
+    expect(isTestCommand('python -m unittest discover')).toBe(true)
+    expect(isTestCommand('python3 -m unittest tests.test_login')).toBe(true)
+    expect(isTestCommand('playwright install')).toBe(false)
     expect(isTestCommand('npm install')).toBe(false)
     expect(testCounts('===== 14 passed, 1 failed in 0.31s =====')).toEqual({ passed: 14, failed: 1 })
     expect(testCounts('ℹ pass 141\nℹ fail 1')).toEqual({ passed: 141, failed: 1 })
+    expect(testCounts('  1 failed\n  5 passed (3.2s)')).toEqual({ passed: 5, failed: 1 })
     expect(testCounts('ok')).toEqual({ passed: undefined, failed: undefined })
   })
 
