@@ -426,7 +426,23 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       for (const [id, message] of booked.best || workers[0].messages) {
         if (!main.claimed.has(id)) total += tokenCount(message.usage || {});
       }
-      return total >= task.tokens;
+      if (total < task.tokens) return false;
+      // An earlier prefix of an independent turn cannot exceed its full span, even with no idle gaps.
+      let ms = task.mainMs;
+      for (const w of workers) {
+        if (w.versions) return true;
+        for (const turn of w.turns) {
+          let end = Math.max(turn.end, turn.intervals.at(-1)?.[2] ?? -Infinity);
+          for (const id of turn.anchors.keys()) {
+            const message = w.messages.get(id);
+            if (!message || (booked.best && booked.best.get(id) !== message)) return true;
+            end = Math.max(end, message.lastMs);
+          }
+          if (!Number.isFinite(turn.start)) return true;
+          ms += Math.max(0, end - turn.start);
+        }
+      }
+      return csvMinutes(ms) >= task.agentMinutes;
     }
     // Test the cumulative counters of each competing log, including earlier worktree copies.
     if (booked?.timeline && !matchSavedTurns(agents, booked.timeline, task) && main && canReachTotal()) {

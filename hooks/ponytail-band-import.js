@@ -476,13 +476,16 @@ function workerLog(files, agent, booked, paidTokens) {
   if (booked.tokens) for (const copy of saved) for (const r of copy) {
     if (!reply(r) || booked.tokens.get(r.message.id) !== 0) continue;
     const { id, usage } = r.message;
-    if (!hasTokenCount(usage)) continue;
     // A fork may retain only the last update of a reply paid for in the parent.
     const ranges = booked.timed && booked.work.get(id);
     const times = booked.replyTimes.get(id);
-    const count = tokenCount(usage);
-    const tail = times?.seen.has(ms(r)) && ranges?.every(([from]) => from >= times.first);
-    if (count === 0 || (ranges?.length && (tail || paidTokens(id) >= count))) booked.measuredZero.add(id);
+    const count = hasTokenCount(usage) ? tokenCount(usage) : null;
+    if (count === 0) booked.measuredZero.add(id);
+    else if (ranges?.length) {
+      const tail = times?.seen.has(ms(r)) && ranges.every(([from]) => from >= times.first);
+      const covered = count === null ? tail && paidTokens(id) > 0 : tail || paidTokens(id) >= count;
+      if (covered) booked.measuredZero.add(id);
+    }
   }
   if (saved.some((rows, i) => rows.length !== copies[i].length)) worker.whole = workerRecords(copies, agent, booked, source);
   return worker;
