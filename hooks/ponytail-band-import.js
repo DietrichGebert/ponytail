@@ -465,17 +465,24 @@ function workerLog(files, agent, booked) {
     const longest = saved.reduce((a, b) => a.length >= b.length ? a : b);
     const complete = saved.every(copy => copy === longest || isDeepStrictEqual(copy, longest.slice(0, copy.length)));
     const history = complete ? longest : mergeAgentCopies(saved, true);
-    const seen = new Set();
-    let latest = -Infinity;
+    const seen = new Map();
+    let latest = -Infinity, tokens = 0, answered = false;
     for (const [i, r] of history.entries()) {
       const at = ms(r), until = latest;
       if (Number.isFinite(at)) latest = Math.max(latest, at);
-      if (!reply(r) || !r.message.id) continue;
-      if (seen.has(r.message.id)) {
+      if (startsTurn(r)) answered = false;
+      if (r.type !== 'assistant' && !toolResult(r)) continue;
+      const id = reply(r) && r.message.id;
+      // A save can fall between distinct replies or before a tool result in the same turn.
+      if (answered || seen.has(id)) {
         if (!Number.isFinite(at) || at < worker.revisions?.at(-1).at) worker.unordered = true;
-        (worker.revisions ??= []).push({ at, until, read: main => workerRecords([history.slice(0, i)], agent, main, source) });
+        (worker.revisions ??= []).push({ at, until, tokens, read: main => workerRecords([history.slice(0, i)], agent, main, source) });
       }
-      seen.add(r.message.id);
+      if (r.type === 'assistant') answered = true;
+      if (!id || booked.claimed?.has(id)) continue;
+      const prior = seen.get(id) || 0, next = Math.max(prior, tokenCount(r.message.usage || {}));
+      tokens += next - prior;
+      seen.set(id, next);
     }
   }
   // Later updates to the same reply can replace the original zero in the merged log.

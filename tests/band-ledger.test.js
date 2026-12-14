@@ -525,11 +525,13 @@ test('the board can show a worker log without adding it to an older save or rest
   const complete = [...shorter, reply('02:30', 'second', 11)];
   const revision = [...shorter, reply('02:30', 'review', 42)];
   fs.unlinkSync(copies[1]);
-  write(copies[0], [...revision, reply('03:00', 'review', 50)]);
-  for (const [totals, tokens, minutes] of [['1.2,151', 31, 1], ['1.7,162', 42, 1.5], ['2.2,170', 50, 2]]) {
-    fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', totals)].join('\n'));
-    const restored = JSON.parse(await runWriter(request)).workers;
-    assert.deepEqual(restored.map(w => [w.id, w.tokens, w.agentMinutes]), [['review', tokens, minutes]]);
+  for (const [last, total] of [[reply('03:00', 'review', 50), 50], [reply('03:00', 'second', 11), 53]]) {
+    write(copies[0], [...revision, last]);
+    for (const [totals, tokens, minutes] of [['1.2,151', 31, 1], ['1.7,162', 42, 1.5], ['2.2,' + (120 + total), total, 2]]) {
+      fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', totals)].join('\n'));
+      const restored = JSON.parse(await runWriter(request)).workers;
+      assert.deepEqual(restored.map(w => [w.id, w.tokens, w.agentMinutes]), [['review', tokens, minutes]]);
+    }
   }
   const nextReply = [...shorter, reply('03:00', 'second', 11)];
   const third = path.join(path.dirname(copies[0]), 'agent-z.jsonl');
@@ -591,6 +593,7 @@ test('the board can show a worker log without adding it to an older save or rest
       assert.deepEqual(restored.map(w => [w.id, w.tokens, w.agentMinutes]), [['review', 42, 1.5]]);
     }
     assert.equal(prefix.revisions.length, 1);
+    assert.equal(prefix.revisions[0].tokens, 31);
     assert.equal(prefix.revisions[0].until, Date.parse(shorter[1].timestamp));
     assert.ok(!prefix.unordered);
     write(copies[i], [...shorter, final]);

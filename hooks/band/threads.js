@@ -635,7 +635,13 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
         if (shared.size) yield new Map();
         yield* candidates;
         // Walk updates backwards. Keep one prefix per worker and stop at the first exact match.
-        const changes = workers.flatMap(w => (w.revisions || []).map(r => ({ ...r, w })).reverse());
+        const changes = workers.flatMap(w => {
+          let updates = w.revisions || [];
+          // Skip impossible prefixes before rebuilding timing. Other workers can fill a shortfall.
+          if (!w.unordered) updates = updates.filter(r => workers.length === 1
+            ? task.mainTokens + r.tokens === task.tokens : task.mainTokens + r.tokens <= task.tokens);
+          return updates.map(r => ({ ...r, w })).reverse();
+        });
         // A shared reply can change between files without either file containing two versions.
         const count = m => tokenCount(m.usage || {});
         for (const [id, messages] of copies) {
