@@ -20,6 +20,7 @@ import {
   hits,
   inProject,
   isCode,
+  isScratch,
   isSource,
   isTestCommand,
   legacyTaskKey,
@@ -172,6 +173,10 @@ export function ledgerWriterPath(moduleUrl: string) {
 }
 const ledgerWriter = ledgerWriterPath(import.meta.url)
 
+// A session in a temp dir, such as a tool running `claude -p` in `mktemp -d`, is no project: import skips these too.
+const inTemp = async ($: EngineInterface) =>
+  isScratch((await $.session.repo().catch(() => null))?.root ?? (await $.session.cwd()), [await $.env.get('TMPDIR'), await $.env.get('TMP'), await $.env.get('TEMP')])
+
 // After every turn: the task's row in a CSV per project, and the same row to a webhook if one is set.
 async function record($: EngineInterface, b: Band, options: Options, send: (post: () => Promise<void>) => void, turnDurationMs?: number, agentId?: string) {
   const current = await load($)
@@ -180,7 +185,7 @@ async function record($: EngineInterface, b: Band, options: Options, send: (post
   const row = snapshot(b, startedAt)
   // Failed health probes can run every minute without ever reaching a model.
   const hasUsage = b.spent !== 0 || totalTokens(b.tokens) !== 0
-  const saveLedger = hasUsage && options.ledger !== false && b.project !== ''
+  const saveLedger = hasUsage && options.ledger !== false && b.project !== '' && !(await inTemp($))
   let boardWarning: string | undefined
   if (saveLedger) {
     const dir = await ledgerDir($)
