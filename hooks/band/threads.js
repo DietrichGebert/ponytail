@@ -464,7 +464,8 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
         for (const turn of log.turns) {
           if ([...turn.anchors.keys()].some(id => book.owners.get(id).log !== log)) book.traces.push(turn.trace);
         }
-        for (const [id, time] of log.updates) {
+        for (const [id, time, undated] of log.updates) {
+          if (undated && !(book.best.get(id)?.lastMs >= time)) continue;
           const owner = book.owners.get(id);
           if (owner && (owner.borrowed || owner.log !== log)) (owner.checkpoints ??= []).push(time);
         }

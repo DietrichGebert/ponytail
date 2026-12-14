@@ -482,22 +482,30 @@ function workerLogs(logs, booked, parents) {
   const workers = [], mixed = new Map(), present = new Map();
   function add(agent, readable, originals) {
     try {
-      const w = workerLog(logs.get(agent), agent, booked, readable, originals, parents);
-      workers.push(w);
-      if (!originals) present.set(agent, (w.whole || w).messages);
+      workers.push(workerLog(logs.get(agent), agent, booked, readable, originals, parents));
     } catch { /* An unreadable worker cannot block the rest of the board. */ }
   }
   for (const [agent, files] of logs) {
-    const readable = workerFiles(files), { copies } = readable;
-    if (!copies.length) continue;
-    if (copies.some(copy => copy.some(r => r.agentId && r.agentId !== agent))) {
-      mixed.set(agent, readable);
-      const ids = new Set();
-      for (const copy of copies) for (const r of copy) {
-        if ((!r.agentId || r.agentId === agent) && reply(r) && r.message.id) ids.add(r.message.id);
+    const readable = workerFiles(files);
+    if (!readable.copies.length) continue;
+    const ids = new Set(), tools = new Set();
+    for (const copy of readable.copies) {
+      let last;
+      for (const r of copy) {
+        const foreign = r.agentId && r.agentId !== agent;
+        if (foreign) mixed.set(agent, readable);
+        if (startsTurn(r)) last = undefined;
+        else if (r.type === 'assistant') {
+          last = reply(r) && r.message.id;
+          if (last && !foreign) ids.add(last);
+        } else if (last && !foreign && toolResult(r)) {
+          const at = ms(r);
+          if (Number.isFinite(at)) tools.add(JSON.stringify([last, at]));
+        }
       }
-      present.set(agent, ids);
-    } else add(agent, readable);
+    }
+    present.set(agent, { ids, tools });
+    if (!mixed.has(agent)) add(agent, readable);
   }
   for (const [agent, readable] of mixed) add(agent, readable, present);
   return workers;
@@ -518,13 +526,19 @@ function workerLog(files, agent, booked, { paths, copies } = workerFiles(files),
       if (startsTurn(r)) { prompt = r; last = undefined; }
       if (r.type === 'assistant') {
         last = undefined;
-        if (!r.agentId || r.agentId === agent || !reply(r) || !r.message.id) continue;
-        if (!present.get(r.agentId)?.has(r.message.id) && !recorded.has(r.agentId)) continue;
-        last = r.agentId;
-        parents.add(last);
-        if (prompt?.agentId === last) shared.add(prompt);
+        if (!reply(r) || !r.message.id) continue;
+        if (!r.agentId || r.agentId === agent) { last = r; continue; }
+        if (!present.get(r.agentId)?.ids.has(r.message.id) && !recorded.has(r.agentId)) continue;
+        last = r;
+        parents.add(r.agentId);
+        if (prompt?.agentId === r.agentId) shared.add(prompt);
         shared.add(r);
-      } else if (last && parents.has(r.agentId) && toolResult(r)) shared.add(r);
+      } else if (last && r.agentId && r.agentId !== agent && toolResult(r)) {
+        if (last.agentId !== r.agentId && !recorded.has(r.agentId) &&
+            !present.get(r.agentId)?.tools.has(JSON.stringify([last.message.id, ms(r)]))) continue;
+        parents.add(r.agentId);
+        shared.add(r);
+      }
     }
     return records.filter(r => !r.agentId || r.agentId === agent || shared.has(r));
   });
@@ -610,7 +624,7 @@ function workerRecords(copies, agent, booked, source) {
       }
     }
   }
-  const turns = [], missing = {};
+  const turns = [], updates = [], missing = {};
   let leading;
   for (const { prompt, work } of transcriptTurns(records, startsTurn, missing)) {
     const turn = clockTurn(prompt, work, source, undefined, booked.claimed);
@@ -627,8 +641,11 @@ function workerRecords(copies, agent, booked, source) {
         }
       }
     }
+    let prior;
     for (const r of work) {
       if (r.agentId && r.agentId !== agent && reply(r)) (turn.copied ??= new Map()).set(r.message.id, r.agentId);
+      if (r.type === 'assistant') prior = reply(r) && r.message.id;
+      else if (!booked.tokens && turn.anchors.get(prior) === -Infinity && Number.isFinite(ms(r))) updates.push([prior, ms(r), true]);
     }
     if (booked.timed || turn.copied) {
       for (const [id, from, to, toolAgent] of turn.intervals) {
@@ -649,7 +666,6 @@ function workerRecords(copies, agent, booked, source) {
     turns.push({ ...turn, start: ms(prompt), end, tokens });
   }
   // Only tool results before a shared reply prove activity in its copied prefix.
-  const updates = [];
   let nextReply;
   if (!booked.tokens) for (let i = records.length - 1; i >= 0; i--) {
     const r = records[i];

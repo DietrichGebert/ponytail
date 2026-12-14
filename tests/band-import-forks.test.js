@@ -733,8 +733,10 @@ for (const [action, own, other, expected] of [
   ['undated parent update', [priced('01:50', 'shared', 41), priced('02:00', 'own', 7)],
     [priced('02:10', 'child', 11), { ...toolResult, timestamp: at('02:20') }], [[48, 60], [11, 30]]],
   ['undated child update', [], [priced('01:50', 'shared', 41), priced('02:10', 'child', 11)], [[41, 50], [11, 20]]],
-  ...[['31:59', 1859], ['32:00', 1860], ['32:01', 60]].map(([time, seconds]) =>
-    ['undated reply before update at ' + time, [toolResult], [priced(time, 'shared', 42)], [[42, seconds]]]),
+  ...[['31:59', 1859], ['32:00', 1860], ['32:01', 60]].flatMap(([time, seconds]) => [
+    ['undated reply before child update at ' + time, [toolResult], [priced(time, 'shared', 42)], [[42, seconds]]],
+    ['undated reply before parent update at ' + time, [priced(time, 'shared', 42)], [toolResult], [[42, seconds]]],
+  ]),
   ['lost child prompt during parent wait', [toolResult], [priced('01:50', 'child', 11)], [[31, 60], [11, 30]]],
   ['lost child prompt before update', [priced('31:21', 'shared', 41)], [toolResult], [[41, 1821]]],
   ['tool before update', [{ ...toolResult, timestamp: at('16:20') }],
@@ -873,7 +875,7 @@ for (const [name, tail, receipt] of [
   }
 });
 
-for (const tagged of [false, true]) test('a copied wait stays with the middle worker, tagged ' + tagged, async t => {
+for (const tagged of [false, true, 'unlinked']) test('a copied wait stays with the middle worker, tagged ' + tagged, async t => {
   const { write, rows, board, dir } = fixture(t);
   const source = write('aaaa', parent);
   const shared = [prompt('01:00', 'Work'), priced('01:20', 'shared', 31)];
@@ -884,16 +886,16 @@ for (const tagged of [false, true]) test('a copied wait stays with the middle wo
   }
   const owner = write('aaaa/subagents/agent-owner', shared);
   const middle = write('aaaa/subagents/agent-middle', [...shared, { ...toolResult, timestamp: at('01:40') }, last]);
-  const child = write('aaaa/subagents/agent-child', [...shared, last,
-    { ...toolResult, timestamp: at('17:00'), agentId: 'child' }, priced('17:10', 'own', 11)]);
+  const extra = tagged === 'unlinked' ? [] : [{ ...toolResult, timestamp: at('17:00'), agentId: 'child' }];
+  const child = write('aaaa/subagents/agent-child', [...shared, last, ...extra, priced('17:10', 'own', 11)]);
   fs.writeFileSync(middle.replace('.jsonl', '.meta.json'), JSON.stringify({ parentAgentId: 'owner' }));
-  fs.writeFileSync(child.replace('.jsonl', '.meta.json'), JSON.stringify({ parentAgentId: 'middle' }));
+  if (tagged !== 'unlinked') fs.writeFileSync(child.replace('.jsonl', '.meta.json'), JSON.stringify({ parentAgentId: 'middle' }));
   run();
   const [row] = rows();
   const projects = path.dirname(path.dirname(source));
   const restore = () => require('../hooks/band/threads').indexThreads(dir, projects, { key: row.key, restore: true });
   const snapshots = [await restore(), (await board()).aaaa];
-  if (tagged) {
+  if (tagged === true) {
     fs.unlinkSync(owner);
     snapshots.push(await restore());
   }
@@ -901,7 +903,7 @@ for (const tagged of [false, true]) test('a copied wait stays with the middle wo
   for (const [i, chat] of [...snapshots, (await board()).aaaa].entries()) {
     const active = chat.agents.filter(w => w.started || w.logUsage);
     assert.deepEqual(active.map(w => [w.id, (w.logUsage || w).agentMinutes * 60]).sort(),
-      [['child', 30], ['middle', 920], ['owner', 20]].slice(0, tagged && i >= 2 ? 2 : 3));
+      [['child', 30], ['middle', 920], ['owner', 20]].slice(0, tagged === true && i >= 2 ? 2 : 3));
     const child = chat.agents.find(w => w.id === 'child');
     assert.equal((child.logUsage || child).turns, 1);
   }
