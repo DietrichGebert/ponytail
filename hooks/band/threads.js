@@ -488,15 +488,24 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       }
       return total;
     }
-    // Include the latest copy of each reply, even if a different worker owns it.
-    function fullSpan(w, turns) {
+    // Copies can extend a reply's clock, but cannot earn the same interval twice.
+    function fullSpan(w, turns, spans) {
+      function include(id, from, to) {
+        const range = spans.get(id);
+        if (!range) spans.set(id, [from, to]);
+        else {
+          range[0] = Math.min(range[0], from);
+          range[1] = Math.max(range[1], to);
+        }
+      }
       let ms = 0;
       for (const turn of turns) {
         // A complete copy of the main turn neither adds time nor links two workers.
         if ([...turn.anchors.keys()].every(id => main.claimed.has(id)) &&
             turn.intervals.every(([id, from, to]) => main.claimed.get(id)?.some(([a, b]) => a <= from && b >= to))) continue;
         let end = Math.max(turn.end, turn.intervals.at(-1)?.[2] ?? -Infinity);
-        for (const id of turn.anchors.keys()) {
+        for (const [id, from, to] of turn.intervals) include(id, from, to);
+        for (const [id, at] of turn.anchors) {
           const message = w.messages.get(id);
           if (!message) {
             // Local errors have a clock but no token record.
@@ -504,7 +513,9 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
             if (owner && owner !== w) shared.add(w.agent).add(owner.agent);
           } else {
             if (booked.best && booked.best.get(id) !== message) shared.add(w.agent);
-            end = Math.max(end, (booked.best?.get(id) || message).lastMs);
+            const last = (booked.best?.get(id) || message).lastMs;
+            if (last > at) include(id, at, last);
+            end = Math.max(end, last);
           }
         }
         ms += Number.isFinite(turn.start) ? Math.max(0, end - turn.start) : Infinity;
@@ -514,6 +525,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     function canReachTotal() {
       ceiling = task.mainTokens + workerTokens(booked.best || workers[0].messages);
       if (ceiling < task.tokens) return false;
+      const spans = new Map();
       let ms = task.mainMs;
       for (const w of workers) {
         if (booked.best) for (const [id, m] of w.messages) {
@@ -522,11 +534,13 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
           if (!copies.has(id)) copies.set(id, []);
           copies.get(id).push(m);
         }
-        let span = fullSpan(w, w.turns);
-        for (const v of w.versions || []) span = Math.max(span, fullSpan(w, v.turns));
+        let span = fullSpan(w, w.turns, spans);
+        for (const v of w.versions || []) span = Math.max(span, fullSpan(w, v.turns, spans));
         ms += span;
       }
-      if (csvMinutes(ms) < task.agentMinutes) return false;
+      let distinct = task.mainMs;
+      for (const [from, to] of spans.values()) distinct += to - from;
+      if (csvMinutes(Math.min(ms, distinct)) < task.agentMinutes) return false;
       // Independent workers keep their counters while another log is shortened.
       reuse = new WeakMap(workers.filter(w => !shared.has(w.agent)).map(w => [w, []]));
       const byAgent = new Map(workers.map(w => [w.agent, reuse.get(w)]));
@@ -541,10 +555,10 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       // An exact sum can still skip an earlier reply hidden by a later update. Keep it as a fallback.
       let until = -Infinity;
       for (const stats of saved.values()) until = Math.max(until, stats.end);
-      for (const w of workers) if (w.revisions && !saved.has(w.agent)) {
-        for (const [id, m] of w.messages) {
-          if (m.firstMs < until && m.lastMs >= until && booked.best?.get(id) === m && !main?.claimed.has(id)) return false;
-        }
+      for (const [id, m] of booked.best || []) {
+        if (m.firstMs >= until || m.lastMs < until || main?.claimed.has(id)) continue;
+        const owner = booked.owners.get(id);
+        if (owner && !saved.has(owner.log.agent)) return false;
       }
       return true;
     }

@@ -755,6 +755,12 @@ test('the board can show a worker log without adding it to an older save or rest
       const restored = JSON.parse(await runWriter(request)).workers;
       assert.deepEqual(restored.map(w => [w.id, w.tokens, w.agentMinutes]).sort(), [['a', 8, 0.5], [id, 42, 1.5]], time);
     }
+    write(owner, [prompt('01:00'), reply('01:30', 'shared', 10)]);
+    write(child, [prompt('01:00'), reply('03:00', 'shared', 29)]);
+    write(longer, [prompt('01:00'), reply('02:00', 'x', 9), reply('02:30', 'x', 19)]);
+    fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '1.7,139')].join('\n'));
+    const restored = JSON.parse(await runWriter(request)).workers;
+    assert.deepEqual(restored.map(w => [w.id, w.tokens, w.agentMinutes]).sort(), [['a', 9, 1], [id, 10, 0.5]]);
     fs.unlinkSync(longer);
     fs.unlinkSync(meta);
     fs.unlinkSync(path.join(dir, 'board-threads.json'));
