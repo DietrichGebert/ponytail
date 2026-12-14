@@ -577,12 +577,16 @@ function workerStats(worker, booked) {
       }
       const message = billable.get(id);
       if (!message) continue;
-      tokens += booked.tokens ? booked.tokens.get(id) : message.usage ? tokenCount(message.usage) : 0;
+      const u = message.usage;
+      if (booked.tokens) tokens += booked.tokens.get(id);
+      else if (![u?.input_tokens, u?.output_tokens, u?.cache_read_input_tokens, u?.cache_creation_input_tokens,
+        u?.cache_creation?.ephemeral_5m_input_tokens, u?.cache_creation?.ephemeral_1h_input_tokens].some(Number.isFinite)) tokens = null;
+      else if (tokens !== null) tokens += tokenCount(u);
       start = Math.min(start, message.firstMs);
       end = Math.max(end, message.lastMs);
       model ??= message.model;
     }
-    if (Number.isFinite(start) && (tokens || agentMs)) booked.timeline?.push({ agent, stats: snapshot(), claims, trace });
+    if (tokens !== null && Number.isFinite(start) && (tokens || agentMs)) booked.timeline?.push({ agent, stats: snapshot(), claims, trace });
   }
   if (leading.size) add(leading);
   for (const turn of active) {

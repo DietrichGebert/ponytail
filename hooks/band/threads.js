@@ -356,7 +356,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       });
       // Choose the most complete turn for each reply. A missing prompt affects only that turn.
       const version = book.original ? -1 : 1;
-      const compare = (a, b, log, prior) => a.start - b.start || a.anchors.size - b.anchors.size
+      const compare = (a, b, log, prior) => a.start - b.start || version * (a.anchors.size - b.anchors.size)
         || bySize(prior, log) || version * (a.end - b.end || a.tokens - b.tokens);
       if (!book.tokens && list.length > 1) book.best ??= combinedMessages(list);
       book.owners = new Map();
@@ -411,7 +411,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       const stats = workerStats(worker, booked);
       if (saved && (!stats || stats.tokens < saved.tokens || stats.turns < saved.turns)) missingOwner = true;
       if (!booked.tokens && !history) showLog(worker.agent, stats);
-      if (stats || booked.tokens || booked.logOnly) Object.assign(entry, booked.logOnly ? unknownUsage : stats || unknownUsage);
+      if (stats || booked.tokens || booked.logOnly) Object.assign(entry, !booked.logOnly && stats?.tokens != null ? stats : unknownUsage);
     }
     // An older save can match the owner's log before a copy updated its last reply.
     if (booked?.timeline?.length && !matchSavedTurns(agents, booked.timeline, task) && original) {

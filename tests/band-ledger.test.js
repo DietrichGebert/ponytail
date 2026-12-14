@@ -524,13 +524,16 @@ test('the board can show a worker log without adding it to an older save or rest
   const revision = [...shorter, reply('02:30', 'review', 42)];
   const nextReply = [...shorter, reply('03:00', 'second', 11)];
   fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '1.2,151')].join('\n'));
-  for (const [log, fragment, name] of [[shorter, revision, 'review'], [revision, shorter, 'a']]) {
+  for (const [log, fragment, name] of [[shorter, revision, 'review'], [revision, shorter, 'a'], [shorter, complete, 'review'], [complete, shorter, 'a']]) {
     for (const copy of copies) write(copy, log);
     write(longer, fragment);
     const restored = JSON.parse(await runWriter(request)).workers;
     assert.deepEqual(restored.map(w => [w.id, w.tokens, w.agentMinutes]), [[name, 31, 1]]);
     const nodes = (await refresh()).projects[0].children[0].children;
-    assert.deepEqual(nodes.flatMap(n => n.rows.map(r => [r.tokens, r.agentMinutes])), [[31, 1]]);
+    const saved = nodes.find(n => n.label === 'Subagent ' + name);
+    assert.deepEqual(saved.rows.map(r => [r.tokens, r.agentMinutes]), [[31, 1]]);
+    const other = nodes.filter(n => n !== saved).flatMap(n => n.rows.map(r => [r.tokens, r.agentMinutes]));
+    assert.deepEqual(other, [log, fragment].includes(complete) ? [[11, 0.5]] : []);
   }
   for (const [log, fragment, tokens, minutes, saved, owner = 'review'] of [
     [shorter, [reply('22:00', 'review', 36), reply('42:00', 'review', 42)], 42, 41, '41.2,162'],

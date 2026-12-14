@@ -942,6 +942,18 @@ test('a missing import receipt leaves worker logs visible only on the board', as
   const [detail] = (await board()).aaaa.agents;
   assert.equal(detail.tokens, null);
   assert.deepEqual([detail.logUsage?.turns, detail.logUsage?.tokens, detail.logUsage?.agentMinutes], [1, 31, 1]);
+  const { navigation } = await import('../hooks/band/navigation.mjs');
+  for (const tokens of [null, 0]) {
+    const record = priced('02:00', 'worker', tokens);
+    if (tokens === null) delete record.message.usage;
+    write('aaaa/subagents/agent-worker', [log[0], record]);
+    const chat = (await board()).aaaa;
+    const tree = navigation([{ ...chat, id: 'aaaa', project: 'shop', started: rows()[0].started }]);
+    const worker = tree.projects[0].children[0].children[0];
+    assert.ok(worker.fromLog);
+    assert.deepEqual(worker.rows.map(r => [r.turns, r.agentMinutes, r.tokens]), [[1, 1, tokens]]);
+  }
+  write('aaaa/subagents/agent-worker', log);
   const { indexThreads } = require('../hooks/band/threads'), projects = path.dirname(path.dirname(source));
   const restored = await indexThreads(dir, projects, { key, restore: true });
   assert.ok(restored.agents.every(w => !w.started));
