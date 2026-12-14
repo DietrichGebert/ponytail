@@ -8,6 +8,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { createHash } = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
 const { StringDecoder } = require('string_decoder');
 const { getClaudeDir } = require('./ponytail-config');
 const { atomicWrite, updateLedger, ledgerRows, rowKey, csvField, importUsageRef } = require('./band/ledger');
@@ -160,12 +161,15 @@ function readRecords(file, source) {
 
 const reply = r => r.type === 'assistant' && r.message && r.message.model && r.message.model !== '<synthetic>';
 const tokenCount = u => (u.input_tokens || 0) + (u.output_tokens || 0) + (u.cache_read_input_tokens || 0) + cacheWrites(u);
+const hasTokenCount = u => [u?.input_tokens, u?.output_tokens, u?.cache_read_input_tokens, u?.cache_creation_input_tokens,
+  u?.cache_creation?.ephemeral_5m_input_tokens, u?.cache_creation?.ephemeral_1h_input_tokens].some(Number.isFinite);
 
 // Keep one token snapshot per reply. Billing details can appear in either copy independently.
 function combineUsage(a, b) {
   // A tie on total tokens prefers the more advanced output counter, then the cache counters.
   const newer = tokenCount(b) - tokenCount(a) || (b.output_tokens || 0) - (a.output_tokens || 0)
-    || cacheWrites(b) - cacheWrites(a) || (b.cache_read_input_tokens || 0) - (a.cache_read_input_tokens || 0);
+    || cacheWrites(b) - cacheWrites(a) || (b.cache_read_input_tokens || 0) - (a.cache_read_input_tokens || 0)
+    || Number(hasTokenCount(b)) - Number(hasTokenCount(a));
   const [best, other] = newer > 0 ? [b, a] : [a, b];
   const usage = { ...best };
   if (other.speed === 'fast') usage.speed = 'fast';
@@ -181,17 +185,23 @@ function combineUsage(a, b) {
   return usage;
 }
 
+function mergeMessage(a, b, model = b.model) {
+  if (!a) return b;
+  return {
+    model,
+    usage: a.usage && b.usage ? combineUsage(a.usage, b.usage) : a.usage || b.usage,
+    firstMs: Math.min(a.firstMs, b.firstMs),
+    lastMs: Math.max(a.lastMs, b.lastMs),
+  };
+}
+
 function collectUsage(messages, records) {
   for (const r of records) {
     if (!reply(r) || !r.message.id) continue;
     const { id, model, usage } = r.message;
-    const prior = messages.get(id);
     const t = ms(r);
-    messages.set(id, {
-      model, usage: prior?.usage && usage ? combineUsage(prior.usage, usage) : usage || prior?.usage,
-      firstMs: Math.min(prior?.firstMs ?? Infinity, Number.isFinite(t) ? t : Infinity),
-      lastMs: Math.max(prior?.lastMs ?? -Infinity, Number.isFinite(t) ? t : -Infinity),
-    });
+    messages.set(id, mergeMessage(messages.get(id), { model, usage,
+      firstMs: Number.isFinite(t) ? t : Infinity, lastMs: Number.isFinite(t) ? t : -Infinity }));
   }
 }
 
@@ -231,7 +241,7 @@ function* workIntervals(prompt, work, identify) {
       owner = identify(r);
     }
     if (!Number.isFinite(t)) continue;
-    if (Number.isFinite(prev) && t > prev) yield [owner, prev, t];
+    if (Number.isFinite(prev) && t > prev) yield [owner, prev, t, r.type === 'user' ? r.agentId : undefined];
     prev = Math.max(Number.isFinite(prev) ? prev : t, t);
   }
 }
@@ -314,31 +324,35 @@ function partialError(r, firstReply) {
 
 // A sidechain's own prompts start its clock. A local error also ends work, even when
 // Claude records no billable reply. Its event identity is used only for timing.
-function clockTurn(prompt, work, source, dropped, main) {
+function clockTurn(prompt, work, source, dropped, main, agent, savedErrors) {
   const firstModel = work.find(r => reply(r) && r.message.id);
   const identify = r => {
     if (reply(r) && r.message.id) return r.message.id;
-    const partial = main && partialError(r, firstModel?.message.id);
-    if (partial && main.has(partial)) return partial;
+    if (savedErrors?.has(r)) return savedErrors.get(r);
+    const partial = main && partialError(r, r.agentId || firstModel?.message.id);
+    // A worker copy can lose its prompt without changing the error's ID and time.
+    if (partial && (eventId(r) || r.agentId || main.has(partial))) return partial;
     const scope = eventId(r) || prompt.uuid || r.agentId || prompt.agentId || firstModel?.message.id || source;
     return JSON.stringify(['agent-event', scope, prompt.timestamp, r.timestamp]);
   };
   const anchors = new Map();
+  let copied;
   for (const r of work) if (r.type === 'assistant') {
     const t = ms(r);
     const id = identify(r);
+    if (agent && r.agentId && r.agentId !== agent) (copied ??= new Map()).set(id, r.agentId);
     anchors.set(id, Math.max(anchors.get(id) ?? -Infinity, Number.isFinite(t) ? t : -Infinity));
   }
   if (!anchors.size) return;
   const intervals = [], times = new Set();
   const first = anchors.keys().next().value;
-  for (const [owner, start, end] of workIntervals(prompt, work, identify)) {
+  for (const [owner, start, end, toolAgent] of workIntervals(prompt, work, identify)) {
     const id = owner ?? first;
-    if (!dropped?.has(id)) intervals.push([id, start, end]);
+    if (!dropped?.has(id)) intervals.push([id, start, end, toolAgent]);
     times.add(start);
     times.add(end);
   }
-  return { anchors, intervals, trace: { anchors: [...anchors].filter(([, t]) => Number.isFinite(t)), times: [...times] } };
+  return { anchors, intervals, copied, trace: { anchors: [...anchors].filter(([, t]) => Number.isFinite(t)), times: [...times] } };
 }
 
 function collectAgentTurns(turns, records, source) {
@@ -356,9 +370,22 @@ function appendRange(ranges, id, start, end) {
   else list.push([start, end]);
 }
 
+// Another copy of a reply may omit the tool result immediately before it.
+function collectToolWaits(waits, turn) {
+  let previous;
+  for (const [id, from] of turn.intervals) {
+    if (previous && previous !== id && from > turn.anchors.get(previous)) {
+      if (!waits.has(id)) waits.set(id, new Map());
+      const prior = waits.get(id);
+      prior.set(previous, Math.max(prior.get(previous) ?? -Infinity, from));
+    }
+    previous = id;
+  }
+}
+
 // Overlap counts for independent agents. Within copies of a turn, subtract the time
 // already seen for its replies, even if a partial copy attributes a whole gap to one ID.
-function unpaidAgentTime(turns, booked = new Map(), savedTraces = [], idleMs = IDLE_MS) {
+function unpaidAgentTime(turns, booked = new Map(), savedTraces = [], idleMs = IDLE_MS, sharedWaits) {
   const history = new Map(), earned = new Map();
   if (!turns.length) return { earned, history };
   const claimed = new Map();
@@ -377,22 +404,53 @@ function unpaidAgentTime(turns, booked = new Map(), savedTraces = [], idleMs = I
     }
   }
   for (const trace of savedTraces) remember(trace);
-  for (const turn of turns) remember(turn.trace);
-  for (const { anchors, intervals } of turns.sort((a, b) => b.anchors.size - a.anchors.size || b.intervals.length - a.intervals.length)) {
-    const covered = [], prefixes = new Map();
-    for (const [id, end] of anchors) {
-      for (const range of claimed.get(id) || []) covered.push(range);
-      for (const old of history.get(id) || []) {
-        const until = Math.min(end, old.end);
-        prefixes.set(old.trace, Math.max(prefixes.get(old.trace) ?? -Infinity, until));
+  const updates = new Map(), undated = new Map(), waits = new Map();
+  for (const turn of turns) {
+    remember(turn.trace);
+    if (turns.length > 1) collectToolWaits(waits, turn);
+    if (turns.length > 1) for (const [id, from, to] of turn.intervals) {
+      if (to <= turn.anchors.get(id)) appendRange(updates, id, from, to);
+      // An undated reply still has tool checkpoints for the copy that saw its final update.
+      else if (turn.anchors.get(id) === -Infinity) {
+        if (!undated.has(id)) undated.set(id, new Set());
+        undated.get(id).add(from).add(to);
       }
     }
-    const boundaries = new Set();
+  }
+  for (const { anchors, intervals, checkpoints } of turns.sort((a, b) => b.anchors.size - a.anchors.size || b.intervals.length - a.intervals.length)) {
+    const covered = [], prefixes = new Map();
+    // Copies can retain different updates of a reply. Only the last update ends the shared work.
+    let sharedEnd = -Infinity;
+    for (const [id, end] of anchors) {
+      // Reserve the rest of a streamed reply for the copy that saw it, even if it runs last.
+      for (const [from, to] of updates.get(id) || []) {
+        if (to > end) covered.push([Math.max(from, end), to]);
+      }
+      let latest = end;
+      for (const old of history.get(id) || []) {
+        latest = Math.max(latest, old.end);
+        prefixes.set(old.trace, Math.max(prefixes.get(old.trace) ?? -Infinity, end, old.end));
+      }
+      if (claimed.has(id)) sharedEnd = Math.max(sharedEnd, latest);
+    }
+    // A copied reply can share tool work, but another agent's longer wait cannot cover our next reply.
+    const through = new Map();
+    for (const [id, , to] of intervals) through.set(id, Math.max(through.get(id) ?? sharedEnd, to));
+    function cover(id, until) {
+      for (const [from, to] of claimed.get(id) || []) if (from < until) covered.push([from, Math.min(to, until)]);
+    }
+    for (const id of anchors.keys()) {
+      cover(id, through.get(id) ?? sharedEnd);
+      // On the board, only subtract a copied wait already charged to another worker.
+      for (const [prior, until] of sharedWaits?.get(id) || []) if (anchors.has(prior)) cover(prior, until);
+    }
+    const boundaries = new Set(checkpoints);
+    for (const [id, end] of anchors) for (const at of undated.get(id) || []) {
+      if (at <= end) boundaries.add(at);
+    }
     for (const [trace, until] of prefixes) {
       for (const t of trace.times) if (t <= until) boundaries.add(t);
-      for (const [id] of trace.anchors) for (const [from, to] of claimed.get(id) || []) {
-        if (from < until) covered.push([from, Math.min(to, until)]);
-      }
+      for (const [id] of trace.anchors) if (!anchors.has(id)) cover(id, until);
     }
     covered.sort((a, b) => a[0] - b[0]);
     const times = [...boundaries].sort((a, b) => a - b);
@@ -416,7 +474,10 @@ function unpaidAgentTime(turns, booked = new Map(), savedTraces = [], idleMs = I
     for (const [id, start, end] of intervals) {
       // A gap looks idle in a partial transcript until another copy supplies a checkpoint.
       let prev = start;
-      if (end - start > idleMs) {
+      for (const [prior, until] of waits.get(id) || []) {
+        if (anchors.get(prior) <= start && until <= end) prev = Math.max(prev, until);
+      }
+      if (end - prev > idleMs) {
         while (j < times.length && times[j] < end) {
           const t = times[j++];
           if (t <= prev) continue;
@@ -432,66 +493,380 @@ function unpaidAgentTime(turns, booked = new Map(), savedTraces = [], idleMs = I
 
 const rangeMs = ranges => ranges.reduce((sum, [from, to]) => sum + to - from, 0);
 
+function workerFiles(files) {
+  const paths = [], copies = [];
+  for (const file of files) {
+    try { copies.push(readRecords(file)); paths.push(file); }
+    catch { /* Another worktree can still contain a usable copy. */ }
+  }
+  return { paths, copies };
+}
+
+// Local errors have no model reply ID. Confirm both the event and its timestamp.
+const workerEvent = r => reply(r) ? r.message.id : partialError(r, r.agentId);
+
+function workerParents(agent, links) {
+  const parents = new Set();
+  for (let p = links?.get(agent); p && p !== agent && !parents.has(p); p = links.get(p)) parents.add(p);
+  return parents;
+}
+
+// Only mixed logs and their recorded parents need to wait for the other files.
+function workerLogs(logs, booked, parents) {
+  const workers = [], mixed = new Map(), present = new Map();
+  const linked = new Set(parents.values()), pending = new Map();
+  function add(agent, readable, originals) {
+    try {
+      workers.push(workerLog(logs.get(agent), agent, booked, readable, originals, parents));
+    } catch { /* An unreadable worker cannot block the rest of the board. */ }
+  }
+  for (const [agent, files] of logs) {
+    const readable = workerFiles(files);
+    if (!readable.copies.length) continue;
+    const ids = new Map(), tools = new Set();
+    for (const [index, copy] of readable.copies.entries()) {
+      let last;
+      for (const r of copy) {
+        const foreign = r.agentId && r.agentId !== agent;
+        if (foreign) mixed.set(agent, readable);
+        if (startsTurn(r)) last = undefined;
+        else if (r.type === 'assistant') {
+          last = workerEvent(r);
+          if (last && !foreign) ids.set(last, index);
+        } else if (last && !foreign && toolResult(r)) {
+          const at = ms(r);
+          if (Number.isFinite(at)) tools.add(JSON.stringify([last, at]));
+        }
+      }
+    }
+    present.set(agent, { ids, tools });
+    if (mixed.has(agent) || linked.has(agent)) pending.set(agent, readable);
+    else add(agent, readable);
+  }
+  // A child can retain the rest of a parent's turn after the newest worktree disappears.
+  for (const [agent, { copies }] of mixed) for (const parent of workerParents(agent, parents)) {
+    const target = pending.get(parent);
+    if (!target) continue;
+    const known = present.get(parent).ids;
+    for (const copy of copies) {
+      const extra = new Map();
+      for (const { work } of transcriptTurns(copy, startsTurn, {})) {
+        const inherited = work.filter(r => r.agentId === parent);
+        const ids = inherited.filter(r => r.type === 'assistant').map(workerEvent).filter(Boolean);
+        const index = known.get(ids.find(id => known.has(id)));
+        if (index === undefined || ids.every(id => known.has(id))) continue;
+        if (!extra.has(index)) extra.set(index, []);
+        for (const r of inherited) extra.get(index).push(r);
+      }
+      for (const [i, rows] of extra) target.copies[i] = mergeAgentCopies([target.copies[i], rows], true);
+    }
+  }
+  for (const [agent, readable] of pending) add(agent, readable, mixed.has(agent) ? present : undefined);
+  return workers;
+}
+
 // A worker's usage is a drill-down into its owner's counters. Its transcript has no separate bill.
-function workerLog(files, agent, booked) {
-  const messages = new Map();
-  const copies = files.map(file => {
+function workerLog(files, agent, booked, { paths, copies } = workerFiles(files), present, links) {
+  if (!copies.length) return;
+  const source = path.basename(paths[0]), parents = workerParents(agent, links);
+  if (!links) copies = copies.map(records => records.filter(r => !r.agentId || r.agentId === agent));
+  const recorded = present && new Set(parents);
+  if (present) copies = copies.map(records => {
+    // A copied reply can keep its parent's ID. It still starts the child's next tool wait.
+    const shared = new Set();
+    let prompt, last;
+    for (const r of records) {
+      if (startsTurn(r)) { prompt = r; last = undefined; }
+      if (r.type === 'assistant') {
+        last = undefined;
+        const id = workerEvent(r);
+        if (!id) continue;
+        if (!r.agentId || r.agentId === agent) { last = r; continue; }
+        if (!present.get(r.agentId)?.ids.has(id) && !recorded.has(r.agentId)) continue;
+        last = r;
+        parents.add(r.agentId);
+        if (prompt?.agentId === r.agentId) shared.add(prompt);
+        shared.add(r);
+      } else if (last && r.agentId && r.agentId !== agent && toolResult(r)) {
+        if (last.agentId !== r.agentId && !recorded.has(r.agentId) &&
+            !present.get(r.agentId)?.tools.has(JSON.stringify([workerEvent(last), ms(r)]))) continue;
+        parents.add(r.agentId);
+        shared.add(r);
+      }
+    }
+    return records.filter(r => !r.agentId || r.agentId === agent || shared.has(r));
+  });
+  const saved = !Number.isFinite(booked.cutoffMs) ? copies : copies.map(copy => {
     let start;
-    const records = readRecords(file).filter(r => {
-      if (r.agentId && r.agentId !== agent) return false;
-      if (!Number.isFinite(booked.cutoffMs)) return true;
+    return copy.filter(r => {
       if (startsTurn(r)) start = ms(r);
       return (Number.isFinite(start) ? start : ms(r)) < booked.cutoffMs;
     });
-    collectUsage(messages, records);
-    return records;
   });
+  const worker = workerRecords(saved, agent, booked, source);
+  if (booked.local) {
+    worker.local = new Set();
+    for (const [i, copy] of copies.entries()) if (booked.local.has(path.dirname(paths[i]))) {
+      for (const r of copy) if (reply(r) && r.message.id) worker.local.add(r.message.id);
+    }
+  }
+  if (booked.timeline && saved.length > 1) {
+    const versions = saved.map(copy => workerRecords([copy], agent, booked, source));
+    if (versions.some(v => !isDeepStrictEqual(v, worker))) {
+      worker.versions = versions.map((v, i) => ({ ...v, folder: path.dirname(paths[i]) }));
+    }
+  }
+  // An update in one worktree can belong to a prompt that survives only in another.
+  if (booked.timeline) {
+    const longest = saved.reduce((a, b) => a.length >= b.length ? a : b);
+    const complete = saved.every(copy => copy === longest || isDeepStrictEqual(copy, longest.slice(0, copy.length)));
+    const history = complete ? longest : mergeAgentCopies(saved, true);
+    const seen = new Map(), pending = [];
+    let latest = -Infinity, tokens = 0, answered = false;
+    for (const [i, r] of history.entries()) {
+      const prompt = startsTurn(r);
+      if (!prompt && r.type !== 'assistant' && !toolResult(r)) continue;
+      const at = ms(r), until = latest;
+      if (Number.isFinite(at)) {
+        latest = Math.max(latest, at);
+        // The next dated event proves when the preceding token counts were already present.
+        while (pending.length) pending.pop().order = latest;
+      }
+      if (prompt) continue;
+      const id = reply(r) && r.message.id;
+      const order = Number.isFinite(at) ? latest : Infinity;
+      // The next prompt may already be saved while its first reply is still pending.
+      if (answered || (id && !Number.isFinite(at))) {
+        // Keep file order even if the clock moves back. Only the search uses this time.
+        const revision = { at: latest, order, until, tokens, read: main => workerRecords([history.slice(0, i)], agent, main, source) };
+        if (!Number.isFinite(at)) pending.push(revision);
+        (worker.revisions ??= []).push(revision);
+      }
+      if (r.type === 'assistant') answered = true;
+      if (!id || booked.claimed?.has(id)) continue;
+      const prior = seen.get(id) || 0, next = Math.max(prior, tokenCount(r.message.usage || {}));
+      tokens += next - prior;
+      const change = { id, at, order, tokens: next, total: tokens };
+      if (!Number.isFinite(at)) pending.push(change);
+      (worker.changes ??= []).push(change);
+      seen.set(id, next);
+    }
+  }
+  // Later updates to the same reply can replace the original zero in the merged log.
+  if (booked.tokens) for (const copy of saved) for (const r of copy) {
+    if (!reply(r) || booked.tokens.get(r.message.id) !== 0) continue;
+    const { id, usage } = r.message;
+    // A later update cannot establish the count at the time of the save.
+    const ranges = booked.timed && booked.work.get(id), time = ms(r);
+    const end = booked.lastReply.get(id);
+    const later = end === undefined ? ranges?.length && ranges.every(([, to]) => time > to) : time > end;
+    if (!later && hasTokenCount(usage)) {
+      booked.counts.set(id, Math.max(booked.counts.get(id) ?? 0, tokenCount(usage)));
+    }
+  }
+  if (saved.some((rows, i) => rows.length !== copies[i].length)) worker.whole = workerRecords(copies, agent, booked, source);
+  worker.parents = parents;
+  return worker;
+}
+
+function workerRecords(copies, agent, booked, source) {
+  const messages = new Map();
+  for (const copy of copies) collectUsage(messages, copy);
   const records = mergeAgentCopies(copies);
+  const savedErrors = new Map();
   if (booked.timed) {
     let firstModel;
     for (const r of records) {
       if (startsTurn(r)) firstModel = undefined;
       else if (reply(r)) firstModel ??= r.message.id;
       else if (r.type === 'assistant') {
-        const id = booked.savedError(r, firstModel, records, path.basename(files[0]));
-        if (id) messages.set(id, { lastMs: ms(r) });
+        const id = booked.savedError(r, firstModel, records, source);
+        if (id) {
+          savedErrors.set(r, id);
+          messages.set(id, { lastMs: ms(r) });
+        }
       }
     }
   }
-  const turns = [];
-  for (const { prompt, work } of transcriptTurns(records, startsTurn)) {
-    const turn = clockTurn(prompt, work, path.basename(files[0]), undefined, booked.claimed);
+  const turns = [], updates = [], missing = {};
+  let leading;
+  for (const { prompt, work } of transcriptTurns(records, startsTurn, missing)) {
+    const turn = clockTurn(prompt, work, source, undefined, booked.claimed, agent, savedErrors);
     if (!turn) continue;
-    if (booked?.timed) {
-      // A receipt can contain a tool result that only survived in a fork.
-      turn.intervals = [];
-      for (const id of turn.anchors.keys()) {
-        for (const [from, to] of booked.work.get(id) || []) turn.intervals.push([id, from, to]);
+    // A copy can date the reply immediately before the first surviving timestamp.
+    if (!Number.isFinite(ms(prompt))) {
+      const first = work.findIndex(r => Number.isFinite(ms(r)));
+      if (first > 0) {
+        const id = work[first - 1].message?.id, to = ms(work[first]);
+        if (turn.anchors.get(id) === -Infinity) {
+          const tool = toolResult(work[first]);
+          const range = tool && booked.work?.get(id)?.find(([a, b]) => a < to && b >= to);
+          if (range) turn.intervals.unshift([id, range[0], to, work[first].agentId]);
+          else if (tool || reply(work[first])) turn.wait = [id, to, tool ? id : work[first].message.id];
+        }
       }
-    } else if (booked.tokens) turn.intervals = turn.intervals.filter(([id]) => booked.tokens.has(id));
-    turns.push({ ...turn, start: ms(prompt) });
+    }
+    let prior;
+    for (const r of work) {
+      if (r.type === 'assistant') prior = reply(r) && r.message.id;
+      else if (!booked.timed && turn.anchors.get(prior) === -Infinity && Number.isFinite(ms(r))) updates.push([prior, ms(r), true]);
+    }
+    for (const [id, from, to, toolAgent] of turn.intervals) {
+      if (!booked.timed && (!toolAgent || toolAgent === agent)) continue;
+      if (to <= turn.anchors.get(id)) continue;
+      const start = Math.max(from, booked.lastReply?.get(id) ?? from);
+      if (to > start && to - start <= IDLE_MS) (turn.tools ??= []).push([id, start, to, toolAgent]);
+    }
+    // The first surviving replies can prove time without proving a prompt.
+    if (prompt === missing) { leading = turn; continue; }
+    // A streamed reply can gain time and tokens without adding another reply ID.
+    let end = -Infinity, tokens = 0;
+    for (const [id, at] of turn.anchors) {
+      end = Math.max(end, at);
+      tokens += tokenCount(messages.get(id)?.usage || {});
+    }
+    turns.push({ ...turn, start: ms(prompt), end, tokens });
   }
-  return { agent, turns, messages };
+  // Only tool results before a shared reply prove activity in its copied prefix.
+  let nextReply;
+  if (!booked.timed) for (let i = records.length - 1; i >= 0; i--) {
+    const r = records[i];
+    if (startsTurn(r)) nextReply = undefined;
+    else if (reply(r)) nextReply = r.message.id;
+    else if (!toolResult(r)) continue;
+    const time = ms(r);
+    if (nextReply && Number.isFinite(time)) updates.push([nextReply, time]);
+  }
+  return { agent, turns, messages, updates, leading };
 }
 
-function workerStats({ agent, turns, messages }, booked) {
-  if (booked.tokens && !booked.work) return;
-  const timing = turns.slice();
-  if (booked.timed) {
-    // A surviving reply can prove time without proving a turn. Exclude work already claimed as usual.
-    const seen = new Set(turns.flatMap(t => [...t.anchors.keys()]));
-    for (const [id, message] of messages) {
-      const ranges = booked.work.get(id);
-      if (seen.has(id) || !ranges?.length) continue;
-      timing.push({ anchors: new Map([[id, message.lastMs]]), intervals: ranges.map(([from, to]) => [id, from, to]),
-        trace: { anchors: [], times: [] } });
+// A receipt groups work by reply. Give each paid interval to one worker, leaving gaps and copies with the owner.
+function savedToolTime(owner, ranges) {
+  const parent = owner.log.agent, events = [], active = new Map(), assigned = new Map();
+  function interval(from, to, agent) {
+    events.push([from, agent, 1], [to, agent, -1]);
+  }
+  for (const [from, to] of ranges) interval(from, to);
+  for (const span of owner.tools) interval(...span);
+  let paid = 0, prev;
+  // Consecutive waits keep their place ahead of a descendant's copy.
+  for (const [at, agent, change] of events.sort((a, b) => a[0] - b[0] || b[2] - a[2])) {
+    if (paid && at > prev) {
+      const worker = !active.size || active.has(parent) ? parent : active.keys().next().value;
+      appendRange(assigned, worker, prev, at);
     }
+    if (agent === undefined) paid += change;
+    else {
+      const count = (active.get(agent) || 0) + change;
+      if (count) active.set(agent, count);
+      else active.delete(agent);
+    }
+    prev = at;
+  }
+  return assigned;
+}
+
+function workerStats(worker, booked, includeLogs = false) {
+  const { agent, turns, messages } = worker;
+  const eligible = id => !booked.tokens || booked.tokens.has(id) ||
+    (includeLogs && !booked.copied.has(id) && !booked.work.has(id));
+  // A selected child copy can supply the saved count and time while the parent keeps the turn.
+  const usage = id => booked.original ? booked.sample?.get(id) || messages.get(id) : (booked.best || messages).get(id);
+  // A copied prompt can prove timing for the parent without creating a turn in its log.
+  const borrowed = new Set();
+  if (worker.leading) for (const id of worker.leading.anchors.keys()) {
+    const owner = booked.owners.get(id);
+    if (owner?.borrowed && owner.log === worker) borrowed.add(owner.turn);
+  }
+  // The prompt and replies stay together. A copy can still own tool work after a shared reply.
+  const sources = [...turns, ...borrowed];
+  if (worker.leading) sources.push(worker.leading);
+  const timing = sources.map(turn => {
+    const intervals = [];
+    if (booked.timed) {
+      for (const id of turn.anchors.keys()) {
+        const owner = booked.owners.get(id), ranges = booked.work.get(id);
+        if (!ranges?.length || (borrowed.has(turn) && owner?.log !== worker)) continue;
+        if (turn === worker.leading && owner?.log === worker && owner.turn !== turn) continue;
+        const saved = owner?.tools ? (owner.assigned ??= savedToolTime(owner, ranges)).get(agent)
+          : (!owner || owner.log === worker) && ranges;
+        for (const [from, to] of saved || []) intervals.push([id, from, to]);
+      }
+      return { ...turn, intervals };
+    }
+    const checkpoints = [];
+    let through = -Infinity;
+    function extend(id, from) {
+      const last = usage(id)?.lastMs;
+      if (last > from) {
+        intervals.push([id, from, last]);
+        through = last;
+        booked.traces.push({ anchors: [[id, last]], times: [last] });
+      }
+    }
+    let spans = turn.intervals;
+    if (turn.wait) {
+      const [prior, to, id] = turn.wait;
+      const last = booked.best?.get(prior)?.lastMs;
+      const from = Number.isFinite(last) ? last : booked.owners.get(prior)?.start;
+      if (id && from < to) spans = [[id, from, to], ...spans];
+    }
+    for (let [id, from, to, toolAgent] of spans) {
+      if (messages.has(id) && !eligible(id)) continue;
+      if (toolAgent && toolAgent !== agent && !borrowed.has(turn)) continue;
+      const owner = booked.owners.get(id);
+      if (to < through) checkpoints.push(to);
+      from = Math.max(from, through);
+      if (owner?.start > from) from = owner.start;
+      if (borrowed.has(turn) && owner?.log !== worker) continue;
+      if (borrowed.has(turn)) {
+        if (toolAgent !== agent) to = Math.min(to, usage(id)?.lastMs ?? turn.anchors.get(id));
+      } else if (owner && owner.log !== worker) {
+        const last = booked.best?.get(id)?.lastMs ?? owner.turn.anchors.get(id);
+        from = Math.max(from, last);
+      } else if (booked.sample) {
+        const last = booked.sample.get(id)?.lastMs;
+        if (Number.isFinite(last) && last < turn.anchors.get(id)) to = Math.min(to, last);
+      }
+      if (from < to) intervals.push([id, from, to]);
+      // Another copy can extend this reply into the next interval in our own log.
+      if (booked.best && owner?.log === worker && owner.turn === turn && !owner.reserved && to === turn.anchors.get(id)) {
+        extend(id, Math.max(from, to));
+      }
+    }
+    // A copy can contain the final update without the prompt that started its clock.
+    const until = borrowed.has(turn)
+      ? intervals.at(-1)?.[2] ?? turn.start
+      : turn.intervals.at(-1)?.[2] ?? Math.max(turn.end, turn.start);
+    if (booked.best) for (const id of turn.anchors.keys()) {
+      const owner = booked.owners.get(id);
+      if (owner?.turn !== turn || owner.log !== worker || owner.reserved) continue;
+      for (const at of owner.checkpoints || []) checkpoints.push(at);
+      const from = turn === worker.leading && !turn.intervals.length ? usage(id)?.firstMs : until;
+      if (Number.isFinite(from)) extend(id, Math.max(through, from));
+    }
+    return { ...turn, intervals, checkpoints };
+  });
+  if (!booked.timed) for (const id of messages.keys()) {
+    const owner = booked.owners.get(id);
+    const intervals = owner?.copiedTools?.get(agent);
+    if (intervals) timing.push({ ...owner.turn, intervals });
+  }
+  // A saved error can lose its original prompt and still have a receipt under its event ID.
+  if (booked.timed) for (const [id, message] of messages) {
+    const ranges = booked.work.get(id);
+    if (booked.owners.has(id) || worker.leading?.anchors.has(id) || !ranges?.length) continue;
+    timing.push({ anchors: new Map([[id, message.lastMs]]), intervals: ranges.map(([from, to]) => [id, from, to]),
+      trace: { anchors: [], times: [] } });
   }
   // Receipt ranges already passed the idle check, sometimes with checkpoints from other copies.
-  const { earned } = unpaidAgentTime(timing, booked.claimed, booked.traces, booked.timed ? Infinity : IDLE_MS);
+  const { earned } = unpaidAgentTime(timing, booked.claimed, booked.traces, booked.timed ? Infinity : IDLE_MS,
+    booked.timed ? undefined : booked.waits);
   const billable = new Map();
-  for (const [id, message] of messages) {
-    if (!booked.claimed.has(id) && (!booked.tokens || booked.tokens.has(id))) billable.set(id, message);
+  for (const id of messages.keys()) {
+    const owner = booked.owners.get(id);
+    const own = owner ? owner.log === worker && !owner.reserved : !booked.claimed.has(id);
+    if (own && eligible(id)) billable.set(id, usage(id));
   }
   const owned = new Set([...earned.keys(), ...billable.keys()]);
   const active = turns.filter(turn => [...turn.anchors.keys()].some(id => owned.has(id)));
@@ -500,50 +875,95 @@ function workerStats({ agent, turns, messages }, booked) {
   for (const turn of active) for (const id of turn.anchors.keys()) leading.delete(id);
   let tokens = 0, agentMs = 0, model, start = Infinity, end = -Infinity, count = 0;
   const snapshot = () => ({ started: stamp(start), end, agentMinutes: agentMs / 60000, turns: count, tokens, model });
-  function add(ids) {
+  function add(ids, trace) {
+    const claims = booked.timeline ? [] : undefined;
     for (const id of ids) {
       if (!pending.delete(id)) continue;
-      for (const [from, to] of earned.get(id) || []) {
+      const owner = booked.owners.get(id);
+      if (owner?.log === worker && Number.isFinite(owner.start)) {
+        start = Math.min(start, owner.start);
+        // An undated reply cannot finish before its own prompt.
+        end = Math.max(end, owner.start);
+      }
+      const message = billable.get(id), ranges = earned.get(id) || [];
+      claims?.push([id, ranges, message]);
+      for (const [from, to] of ranges) {
         agentMs += to - from;
         start = Math.min(start, from);
         end = Math.max(end, to);
       }
-      const message = billable.get(id);
       if (!message) continue;
-      tokens += booked.tokens ? booked.tokens.get(id) : message.usage ? tokenCount(message.usage) : 0;
+      const u = message.usage;
+      if (booked.tokens?.has(id)) {
+        if (tokens !== null) tokens += booked.tokens.get(id);
+      } else if (!hasTokenCount(u)) tokens = null;
+      else if (tokens !== null) tokens += tokenCount(u);
       start = Math.min(start, message.firstMs);
       end = Math.max(end, message.lastMs);
       model ??= message.model;
     }
-    if (!booked.tokens && Number.isFinite(start) && (tokens || agentMs)) booked.timeline.push({ agent, stats: snapshot() });
+    if (tokens !== null && Number.isFinite(start) && (tokens || agentMs)) booked.timeline?.push({ agent, stats: snapshot(), claims, trace });
   }
   if (leading.size) add(leading);
   for (const turn of active) {
     count++;
-    if (Number.isFinite(turn.start)) start = Math.min(start, turn.start);
-    add(turn.anchors.keys());
+    add(turn.anchors.keys(), turn.trace);
   }
-  if (!Number.isFinite(start) || (!tokens && !agentMs)) return;
+  // Import receipts also store zero for a reply with no token fields.
+  if (booked.tokens && (booked.logOnly || !tokens) &&
+      [...billable.keys()].some(id => booked.tokens.get(id) === 0 && !booked.measuredZero(id))) tokens = null;
+  if (!Number.isFinite(start) || (tokens === null && !agentMs && !count)) return;
   for (const id of owned) booked.claimed.set(id, (booked.claimed.get(id) || []).concat(earned.get(id) || []));
   for (const turn of active) booked.traces.push(turn.trace);
   return snapshot();
 }
 
+// A fork can restore the missing prompt for a reply already paid for in another chat.
+function paidReplies(dir, rows) {
+  const paid = new Map(), seen = new Set();
+  for (const { raw } of rows) {
+    const ref = importUsageRef(raw);
+    if (!ref || seen.has(ref)) continue;
+    let receipt;
+    try { receipt = readReceipt(raw, dir, undefined, seen); } catch { continue; }
+    if (!receipt) continue;
+    for (const item of receipt.items) {
+      if (Array.isArray(item) && item[1]) paid.set(item[0], (paid.get(item[0]) || 0) + item[1]);
+    }
+  }
+  return paid;
+}
+
 // The receipt covers the whole session. Reserve the main chat's work before attributing worker time.
-function workerReceipt({ raw: row, turns }, dir, sources, session) {
-  const imported = importUsageRef(row) || /,import,[^,]*,?$/.test(row || '');
+function workerReceipt({ raw: row, turns, level }, dir, sources, session, liveSave, paidTokens) {
   let saved;
   try { saved = readReceipt(row, dir); } catch { /* No verifiable breakdown. */ }
-  const tokens = imported ? new Map() : undefined, main = new Map(), traces = [];
+  // An earlier receipt can still verify its own intervals after a live save. Tokens alone cannot.
+  const timed = saved?.timeMatches || (liveSave && saved?.agentWork.size > 0);
+  const logOnly = saved ? !timed : liveSave || level === 'import' || !!importUsageRef(row);
+  const tokens = saved ? new Map() : undefined, main = new Map(), traces = [];
   const legacyCopies = [];
-  for (const item of saved?.items || []) if (Array.isArray(item)) tokens.set(item[0], item[1]);
+  const copied = new Set(), folders = new Set();
+  for (const item of saved?.items || []) {
+    if (Array.isArray(item)) tokens.set(item[0], item[1]);
+    else copied.add(item);
+  }
+  // The final reply can come after the last active interval when an idle gap was excluded.
+  const lastReply = new Map(), counts = new Map();
+  function measuredZero(id) {
+    const count = counts.get(id);
+    return count === 0 || (timed && saved.agentWork.get(id)?.length && paidTokens(id) >= (count ?? 1));
+  }
+  if (timed) for (const { anchors } of saved.agentTraces) {
+    for (const [id, at] of anchors) lastReply.set(id, Math.max(at, lastReply.get(id) ?? -Infinity));
+  }
   // Match a local error only when its scope and timestamp identify one saved event.
   const events = new Map();
   function remember(scope, time, id) {
     const key = JSON.stringify([scope, time]);
     if (events.get(key) !== id) events.set(key, events.has(key) ? null : id);
   }
-  if (saved?.timeMatches) for (const id of saved.agentWork.keys()) {
+  if (timed) for (const id of saved.agentWork.keys()) {
     if (!id.startsWith('["agent-event",')) continue;
     try {
       const [, scope, , time] = JSON.parse(id);
@@ -568,11 +988,17 @@ function workerReceipt({ raw: row, turns }, dir, sources, session) {
     }
     return match;
   }
+  let readable = false;
   for (const folder of sources) {
     const file = path.join(folder, session + '.jsonl');
-    if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue;
-    const records = readRecords(file);
-    if (!imported) legacyCopies.push(records);
+    let records;
+    try {
+      if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue;
+      records = readRecords(file);
+    } catch { continue; }
+    readable = true;
+    folders.add(path.join(folder, session, 'subagents'));
+    if (!saved && !logOnly) legacyCopies.push(records);
     // A recorded automated run owns its main intervals just like an interactive chat.
     const info = sessionInfo(records, startsTurn);
     // A partial main log still owns verified work through its last surviving reply or tool result.
@@ -583,7 +1009,7 @@ function workerReceipt({ raw: row, turns }, dir, sources, session) {
         if (reply(r)) {
           id = r.message.id;
           firstModel ??= id;
-        } else if (!imported) {
+        } else if (!timed) {
           id = partialError(r, hasPrompt ? undefined : firstModel);
         } else id = savedError(r, firstModel, records, 'main');
         partial = undefined;
@@ -598,12 +1024,11 @@ function workerReceipt({ raw: row, turns }, dir, sources, session) {
       if (!partial) continue;
       const end = ms(r);
       if (!Number.isFinite(end)) continue;
-      if (!imported) {
+      if (!timed) {
         // Without a receipt the reply still bounds its copied prefix. Later tool work can be new.
         appendRange(main, partial, -Infinity, end);
         continue;
       }
-      if (!saved?.timeMatches) continue;
       for (const [from, to] of saved.agentWork.get(partial) || []) {
         if (from < end) appendRange(main, partial, from, Math.min(end, to));
       }
@@ -612,6 +1037,7 @@ function workerReceipt({ raw: row, turns }, dir, sources, session) {
     for (const [id, ranges] of info.agentWork) main.set(id, (main.get(id) || []).concat(ranges));
     for (const trace of info.agentTraces) traces.push(trace);
   }
+  if (!readable) return;
   let mainTokens = 0, mainMs = 0, cutoffMs;
   if (legacyCopies.length && turns) {
     // The saved turn count applies once to the whole session, even across worktrees.
@@ -636,7 +1062,9 @@ function workerReceipt({ raw: row, turns }, dir, sources, session) {
       if (message?.usage) mainTokens += tokenCount(message.usage);
     }
   }
-  return { tokens, mainTokens, mainMs, cutoffMs, timeline: [], savedError, claimed: main, traces, work: saved?.agentWork, timed: saved?.timeMatches };
+  const local = (saved || level === 'import') && folders.size < sources.size ? folders : undefined;
+  return { tokens, copied, local, mainTokens, mainMs, cutoffMs, logOnly, timeline: saved || logOnly ? undefined : [],
+    savedError, claimed: main, traces, work: saved?.agentWork, timed, lastReply, counts, measuredZero };
 }
 
 function sessionStats(records, subagentRecords = [], sessionId = '') {
@@ -760,14 +1188,22 @@ function readSession(id, copies) {
 
 // Shared events anchor partial copies. Between anchors take the earlier head of the two
 // remaining streams. Sorting a single stream would turn out-of-order replies into active time.
-function mergeAgentCopies(copies) {
+function mergeAgentCopies(copies, keepUpdates = false) {
+  const updates = keepUpdates && new Map();
   let merged = new Map();
   for (const records of copies) {
     const incoming = new Map();
     for (const r of records) {
       const kind = startsTurn(r) ? 'prompt' : r.type === 'assistant' ? 'reply' : toolResult(r) ? 'tool' : '';
       if (!kind) continue;
-      incoming.set(JSON.stringify([r.timestamp, kind, r.message?.id]), r);
+      const key = JSON.stringify([r.timestamp, kind, r.message?.id]);
+      incoming.set(key, r);
+      // Copies of a streamed reply can carry different counts at the same timestamp.
+      if (updates && reply(r) && r.message.id) {
+        if (!updates.has(key)) updates.set(key, new Map());
+        const { usage } = r.message;
+        updates.get(key).set(hasTokenCount(usage) ? tokenCount(usage) : -1, r);
+      }
     }
     const next = new Map();
     const left = merged.entries(), right = incoming.entries();
@@ -789,7 +1225,11 @@ function mergeAgentCopies(copies) {
     }
     merged = next;
   }
-  return [...merged.values()];
+  if (!updates) return [...merged.values()];
+  return [...merged].flatMap(([key, r]) => {
+    const versions = updates.get(key);
+    return versions ? [...versions].sort(([a], [b]) => a - b).map(([, event]) => event) : r;
+  });
 }
 
 // Only reply IDs and usage survive the scan. Reread main transcripts for timing only when a fork lost replies.
@@ -827,8 +1267,7 @@ function combinedMessages(sessions) {
   for (const session of sessions) {
     for (const [id, message] of session.messages) {
       const prior = best.get(id);
-      if (!prior?.usage) best.set(id, message);
-      else if (message.usage) best.set(id, { ...prior, usage: combineUsage(prior.usage, message.usage) });
+      best.set(id, mergeMessage(prior, message, prior?.usage ? prior.model : message.model));
     }
   }
   return best;
@@ -1020,7 +1459,7 @@ function rowUsage(raw) {
   return fields && { turns: Number(fields[1]), minutes: Number(fields[2]), tokens: Number(fields[3]), output: Number(fields[4]) };
 }
 
-function readReceipt(raw, dir, session) {
+function readReceipt(raw, dir, session, counted) {
   let ref = importUsageRef(raw);
   if (!ref) return;
   const merged = new Map(), visited = new Set(), agentWork = new Map(), agentTraces = [];
@@ -1068,6 +1507,8 @@ function readReceipt(raw, dir, session) {
         || !count(item[1]) || !count(item[2]) || !money(item[3])) return;
       tokens += item[1];
       output += item[2];
+      // Validate the full chain, but count a shared receipt only once across snapshots.
+      if (counted?.has(ref)) continue;
       const prior = merged.get(item[0]);
       if (Array.isArray(prior)) {
         prior[1] += item[1]; prior[2] += item[2];
@@ -1078,6 +1519,7 @@ function readReceipt(raw, dir, session) {
   }
   const totals = rowUsage(raw);
   if (!totals || tokens > totals.tokens || output > totals.output) return;
+  if (counted) for (const ref of visited) counted.add(ref);
   const timeMatches = verifiedMinutes === totals.minutes;
   const items = [...merged.values()];
   if (session && tokens < totals.tokens) {
@@ -1463,7 +1905,7 @@ function run() {
   return { sessions: loaded.length, added };
 }
 
-module.exports = { projectOf, workerLog, workerStats, workerReceipt, startsTurn, human, fromSdk, CSV_HEADER, PRICES, replyCost, sessionStats, csvRow, mergeRows, readRecords, liveReceipt, run };
+module.exports = { projectOf, workerLog, workerLogs, workerStats, workerReceipt, paidReplies, tokenCount, combinedMessages, collectToolWaits, startsTurn, human, fromSdk, CSV_HEADER, PRICES, replyCost, sessionStats, csvRow, mergeRows, readRecords, liveReceipt, run };
 
 if (require.main === module) {
   const { sessions, added } = run();

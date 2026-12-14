@@ -9,11 +9,14 @@ export function navigation(tasks) {
     var workers = new Map()
     ;(t.agents || []).forEach(function (a) {
       var label = a.description || a.agentType || 'Subagent ' + a.id.slice(0, 8)
+      var usage = a.started ? a : a.logUsage || a
       var row = { name: label, project: t.project, model: a.model || '', level: 'import', cost: null,
-        started: a.started || t.started, turns: a.turns, tokens: a.tokens, agentMinutes: a.agentMinutes }
-      var measured = typeof a.started === 'string' && [a.turns, a.tokens, a.agentMinutes].every(function (n) { return Number.isFinite(n) && n >= 0 })
-      if (measured && a.started && a.started < earliest) earliest = a.started
+        started: usage.started, turns: usage.turns, tokens: usage.tokens, agentMinutes: usage.agentMinutes }
+      var measured = typeof row.started === 'string' && [row.turns, row.agentMinutes].every(function (n) { return Number.isFinite(n) && n >= 0 })
+        && (Number.isFinite(row.tokens) && row.tokens >= 0 || usage !== a && row.tokens === null)
+      if (measured && row.started && row.started < earliest) earliest = row.started
       var worker = node('agent', label, measured ? [row] : [])
+      worker.fromLog = measured && usage !== a
       worker.owner = t
       workers.set(a.id, worker)
     })

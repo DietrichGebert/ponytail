@@ -237,7 +237,7 @@ const APP = `(function () {
   function shortDate(key) { return MONTHS[+key.slice(5, 7) - 1] + ' ' + +key.slice(8, 10) }
   function dur(min) { return min < 60 ? min + 'm' : Math.floor(min / 60) + 'h ' + (min % 60) + 'm' }
   function time(ms) { var s = Math.round(ms / 1000); return s < 60 ? s + 's' : s < 3600 ? Math.floor(s / 60) + 'm ' + (s % 60) + 's' : dur(Math.round(s / 60)) }
-  function tok(n) { return n < 1000 ? String(Math.round(n)) : n < 1e6 ? +(n / 1e3).toFixed(1) + 'k' : +(n / 1e6).toFixed(1) + 'M' }
+  function tok(n) { return n === null ? 'Unknown' : n < 1000 ? String(Math.round(n)) : n < 1e6 ? +(n / 1e3).toFixed(1) + 'k' : +(n / 1e6).toFixed(1) + 'M' }
   function money(n) { return n === null ? 'Unknown' : '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) }
   function plural(n, word) { return n + ' ' + word + (n === 1 ? '' : 's') }
   function add(a, b) { return a + b }
@@ -252,6 +252,7 @@ const APP = `(function () {
   function metricTotal(list, metric) {
     if (metric === METRICS.sessions && isOverview()) return threadCount(list)
     if (state.node.kind === 'agent' && !state.node.rows.length) return null
+    if (metric === METRICS.tokens && list.some(function (t) { return t.tokens === null })) return null
     return metric === METRICS.cost ? costSummary(list).total : total(list, metric.pick)
   }
   function colorOf(name) { return PALETTE[colors.indexOf(name) % PALETTE.length] }
@@ -372,7 +373,8 @@ const APP = `(function () {
     var note = [overview ? plural(threadCount(list), 'thread') : single ? (item.owner || item.rows[0]).project : plural(list.length, bench ? 'run' : 'session'),
       subchats && plural(subchats, 'subchat'),
       workers && plural(workers, 'subagent')].filter(Boolean).join(' · ')
-    if (item.kind === 'agent') note += item.rows.length ? ' · Included in thread totals' : ' · No separate usage recorded'
+    if (item.kind === 'agent') note += item.fromLog ? ' · From the subagent log · Thread totals unchanged'
+      : item.rows.length ? ' · Included in thread totals' : ' · No separate usage recorded'
     byId('subtitle').textContent = note
     byId('list-title').textContent = overview ? 'Threads' : item.kind === 'benchmarks' ? 'Benchmark series' : 'Activity'
     byId('item').textContent = overview ? 'Thread' : item.kind === 'benchmarks' ? 'Series' : 'Activity'
@@ -431,6 +433,7 @@ const APP = `(function () {
     if (max <= 0) {
       var message = state.node.kind === 'agent' && !state.node.rows.length ? 'No separate usage recorded' : 'No activity in this period'
       if (cur.length) message = selectedTotal === null ? 'No known prices in this period' : M.label + ' totals ' + M.fmt(selectedTotal)
+      if (cur.length && M === METRICS.tokens) message = selectedTotal === null ? 'Token count unavailable' : tok(selectedTotal) + ' tokens'
       svg('text', { x: W / 2, y: (top + base) / 2, 'text-anchor': 'middle', 'class': 'empty-chart' }, box).textContent = message
       return
     }
@@ -772,7 +775,7 @@ export function boardHtml(tasks: Task[], now: number, metadata = ''): string {
 <div class="heroes"><div><div class="hero-label"><i style="color:#5fe08a">✦</i>Active days</div><div class="hero-value num" id="h-active"></div><div class="hero-sub" id="h-active-sub"></div></div>
 <div><div class="hero-label"><i style="color:#ffd166">◆</i>Streak</div><div class="hero-value num" id="h-streak"></div><div class="hero-sub" id="h-streak-sub"></div></div></div><div id="facts"></div></section>
 </div>
-<footer>Measured by ponytail's band in Claude Code. Cost is the API-priced cost Claude Code reports (/cost), not a bill. Subagent usage is included in the thread. Separate subagent prices are unavailable.</footer>
+<footer>Measured by ponytail's band in Claude Code. Cost is the API-priced cost Claude Code reports (/cost), not a bill. Subagent details never add to the saved total. Separate subagent prices are unavailable.</footer>
 </main></div>
 <dialog id="share-dialog"><div class="dlg-head"><b>Share card</b><div class="dlg-actions"><button type="button" class="btn" id="save-png">Save PNG</button><button type="button" class="btn" id="save-svg">Save SVG</button><button type="button" class="btn" id="share-close">Close</button></div></div><div class="dlg-body">${CARD}</div></dialog>
 <script type="application/json" id="board-data">${json({ now, tasks: threads(tasks, metadata) })}</script>
