@@ -399,7 +399,8 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       entry.logUsage = { started, turns, tokens, agentMinutes };
       entry.model ??= detail.model;
     }
-    const main = booked?.timeline && (workers.length > 1 || workers[0]?.versions || workers[0]?.revisions) && booked.mainTokens <= task.tokens
+    const main = booked?.timeline && (workers.length > 1 || workers[0]?.versions || workers[0]?.revisions)
+      && booked.mainTokens <= task.tokens && csvMinutes(booked.mainMs) <= task.agentMinutes
       && { claimed: new Map(booked.claimed), traces: booked.traces.slice() };
     for (const worker of ordered(workers, booked)) {
       const saved = completed.get(worker.agent);

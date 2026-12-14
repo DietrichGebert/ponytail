@@ -536,6 +536,12 @@ test('the board can show a worker log without adding it to an older save or rest
   const firstTurn = [prompt('00:15'), reply('00:45', 'first', 11)];
   const siblings = copies.map(log => path.join(path.dirname(log), 'agent-a.jsonl'));
   for (const [i, j] of [[0, 1], [1, 0]]) {
+    const final = reply('03:00', 'review', 50);
+    write(copies[i], [...shorter, final]);
+    write(copies[j], [...shorter, reply('02:00', 'review', 42), final]);
+    fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '1.2,162')].join('\n'));
+    const middle = JSON.parse(await runWriter(request)).workers;
+    assert.deepEqual(middle.map(w => [w.tokens, w.agentMinutes]), [[42, 1]]);
     const tail = id => [prompt('03:00'), reply('04:00', id, 5)];
     write(copies[i], [...shorter, ...tail('review2')]);
     write(copies[j], [...revision, ...tail('review2')]);
@@ -568,8 +574,8 @@ test('the board can show a worker log without adding it to an older save or rest
     const later = (await refresh()).projects[0].children[0].children.filter(n => n.fromLog);
     assert.deepEqual(later.map(n => [n.label, n.rows[0].tokens, n.rows[0].agentMinutes]), [['Subagent a', 28, 1.5]]);
     fs.unlinkSync(third);
+    for (const copy of siblings) fs.unlinkSync(copy);
   }
-  for (const copy of siblings) fs.unlinkSync(copy);
   for (const [left, right] of [[shorter, revision], [revision, shorter]]) {
     write(copies[0], [...firstTurn, ...left]);
     write(copies[1], [...firstTurn, ...right]);

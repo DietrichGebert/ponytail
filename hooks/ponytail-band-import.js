@@ -461,7 +461,8 @@ function workerLog(files, agent, booked) {
     }
   }
   // An older save can end between updates of one reply in the same file.
-  if (booked.timeline) for (const copy of worker.versions ? saved : [saved[0]]) {
+  if (booked.timeline) for (const copy of saved) {
+    if (copy !== saved[0] && isDeepStrictEqual(copy, saved[0])) continue;
     const seen = new Set();
     for (const [i, r] of copy.entries()) {
       if (!reply(r) || !r.message.id) continue;
