@@ -493,7 +493,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     function canReachTotal() {
       ceiling = task.mainTokens + workerTokens(booked.best || workers[0].messages);
       if (ceiling < task.tokens) return false;
-      // An earlier prefix of an independent turn cannot exceed its full span, even with no idle gaps.
+      // Include the latest copy of each reply, even if a different worker owns it.
       let ms = task.mainMs;
       for (const w of workers) {
         // Copies can change the time bound without sharing any replies with another worker.
@@ -514,13 +514,13 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
               if (owner && owner !== w) shared.add(w.agent).add(owner.agent);
             } else {
               if (booked.best && booked.best.get(id) !== message) shared.add(w.agent);
-              end = Math.max(end, message.lastMs);
+              end = Math.max(end, (booked.best?.get(id) || message).lastMs);
             }
           }
           ms += Number.isFinite(turn.start) ? Math.max(0, end - turn.start) : Infinity;
         }
       }
-      if (!shared.size && csvMinutes(ms) < task.agentMinutes) return false;
+      if (csvMinutes(ms) < task.agentMinutes) return false;
       // Independent workers keep their counters while another log is shortened.
       reuse = new WeakMap(workers.filter(w => !shared.has(w.agent)).map(w => [w, []]));
       const byAgent = new Map(workers.map(w => [w.agent, reuse.get(w)]));
@@ -554,7 +554,8 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       const groups = [...worktrees.values(), earliest].filter(group => group.size > 1);
       function measure(group, combine = false) {
         const prefer = group.size === 1 ? group.keys().next().value : undefined;
-        const original = { original: !combine, prefer, reuse, claimed: new Map(main.claimed),
+        const sample = combine ? undefined : group.get(prefer)?.messages;
+        const original = { original: !combine, prefer, sample, reuse, claimed: new Map(main.claimed),
           traces: main.traces.slice(), timeline: [], best: combine ? undefined : booked.best };
         const versions = workers.map(w => group.get(w.agent) || w);
         const current = new Map();

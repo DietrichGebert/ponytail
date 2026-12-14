@@ -542,7 +542,8 @@ function workerRecords(copies, agent, booked, source) {
 
 function workerStats(worker, booked) {
   const { agent, turns, messages } = worker;
-  const usage = booked.original ? messages : booked.best || messages;
+  // A selected child copy can supply the saved count and time while the parent keeps the turn.
+  const usage = id => booked.original ? booked.sample?.get(id) || messages.get(id) : (booked.best || messages).get(id);
   // A copied prompt can prove timing for the parent without creating a turn in its log.
   const borrowed = new Set();
   for (const id of messages.keys()) {
@@ -557,10 +558,13 @@ function workerStats(worker, booked) {
       if (!booked.timed && owner?.start > from) from = owner.start;
       if (borrowed.has(turn)) {
         if (owner?.log !== worker) continue;
-        if (!booked.timed) to = Math.min(to, usage.get(id)?.lastMs ?? turn.anchors.get(id));
+        if (!booked.timed) to = Math.min(to, usage(id)?.lastMs ?? turn.anchors.get(id));
       } else if (owner && owner.log !== worker) {
         const last = booked.best?.get(id)?.lastMs ?? owner.turn.anchors.get(id);
         from = booked.timed ? to : Math.max(from, last);
+      } else if (booked.sample) {
+        const last = booked.sample.get(id)?.lastMs;
+        if (Number.isFinite(last) && last < turn.anchors.get(id)) to = Math.min(to, last);
       }
       if (from < to) intervals.push([id, from, to]);
     }
@@ -568,7 +572,7 @@ function workerStats(worker, booked) {
     const checkpoints = [];
     let until = turn.intervals.at(-1)?.[2] ?? turn.end;
     if (booked.best && Number.isFinite(until)) for (const id of turn.anchors.keys()) {
-      const owner = booked.owners.get(id), last = usage.get(id)?.lastMs;
+      const owner = booked.owners.get(id), last = usage(id)?.lastMs;
       if (owner.turn !== turn || owner.log !== worker || owner.reserved) continue;
       for (const at of owner.checkpoints || []) checkpoints.push(at);
       if (last > until) {
@@ -593,7 +597,7 @@ function workerStats(worker, booked) {
   for (const id of messages.keys()) {
     const owner = booked.owners.get(id);
     const own = owner ? owner.log === worker && !owner.reserved : !booked.claimed.has(id);
-    if (own && (!booked.tokens || booked.tokens.has(id))) billable.set(id, usage.get(id));
+    if (own && (!booked.tokens || booked.tokens.has(id))) billable.set(id, usage(id));
   }
   const owned = new Set([...earned.keys(), ...billable.keys()]);
   const active = turns.filter(turn => [...turn.anchors.keys()].some(id => owned.has(id)));

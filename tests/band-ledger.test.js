@@ -730,15 +730,25 @@ test('the board can show a worker log without adding it to an older save or rest
   fs.unlinkSync(copies[1]);
   const fork = path.join(path.dirname(copies[0]), 'agent-z.jsonl');
   for (const [owner, child, id] of [[copies[0], fork, 'review'], [fork, copies[0], 'z']]) {
-    write(owner, shorter);
     const meta = child.replace('.jsonl', '.meta.json');
     fs.writeFileSync(meta, JSON.stringify({ parentAgentId: id }));
-    write(child, [...revision, reply('03:00', 'review', 50)]);
-    for (const [totals, tokens, minutes] of [['1.2,151', 31, 1], ['1.7,162', 42, 1.5], ['2.2,170', 50, 2]]) {
-      fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', totals)].join('\n'));
-      const restored = JSON.parse(await runWriter(request)).workers;
-      assert.deepEqual(restored.map(w => [w.id, w.tokens, w.agentMinutes]), [[id, tokens, minutes]]);
+    const final = reply('03:00', 'review', 50);
+    const newest = [shorter[0], final], middle = [shorter[0], revision[2]];
+    for (const [original, first, second] of [[shorter, [...revision, final]], [shorter, middle, newest], [newest, middle, shorter]]) {
+      write(owner, original);
+      write(child, first);
+      if (second) {
+        write(longer, second);
+        fs.writeFileSync(longer.replace('.jsonl', '.meta.json'), JSON.stringify({ parentAgentId: id }));
+      }
+      for (const [totals, tokens, minutes] of [['1.2,151', 31, 1], ['1.7,162', 42, 1.5], ['2.2,170', 50, 2]]) {
+        fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', totals)].join('\n'));
+        const restored = JSON.parse(await runWriter(request)).workers;
+        assert.deepEqual(restored.map(w => [w.id, w.tokens, w.agentMinutes]), [[id, tokens, minutes]]);
+      }
     }
+    fs.unlinkSync(longer);
+    fs.unlinkSync(longer.replace('.jsonl', '.meta.json'));
     fs.unlinkSync(meta);
     fs.unlinkSync(path.join(dir, 'board-threads.json'));
   }
