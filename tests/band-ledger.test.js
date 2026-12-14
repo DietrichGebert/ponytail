@@ -515,14 +515,17 @@ test('the board can show a worker log without adding it to an older save or rest
     assert.deepEqual(JSON.parse(await runWriter(request)).workers, []);
   }
   // Equal saved prefixes must not let an earlier filename take the original worker's turn.
-  const shorter = [prompt('01:00'), reply('02:00', 'review', 31)];
+  const shorter = [{ ...prompt('01:00'), uuid: 'first' }, reply('02:00', 'review', 31)];
   const longer = path.join(path.dirname(copies[0]), 'agent-a.jsonl');
-  write(longer, shorter.slice(1));
   write(path.join(root, 'chat.jsonl'), main);
-  for (const [log, tokens, minutes, saved] of [
-    [[...shorter, reply('02:30', 'second', 11)], 42, 1.5, '1.7,162'],
-    [shorter, 31, 1, '1.2,151'],
+  const complete = [...shorter, reply('02:30', 'second', 11)];
+  for (const [log, fragment, tokens, minutes, saved] of [
+    [complete, shorter.slice(1), 42, 1.5, '1.7,162'],
+    [complete, shorter, 42, 1.5, '1.7,162'],
+    [[...main, ...shorter], [...main, shorter[1]], 31, 1, '1.2,151'],
+    [shorter, shorter.slice(1), 31, 1, '1.2,151'],
   ]) {
+    write(longer, fragment);
     for (const copy of copies) write(copy, log);
     for (const totals of ['5.0,100', saved]) {
       fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', totals)].join('\n'));
@@ -539,6 +542,10 @@ test('the board can show a worker log without adding it to an older save or rest
     assert.deepEqual(details.find(n => n.label === 'Subagent a').rows.map(r => r.tokens), [11]);
     assert.deepEqual(JSON.parse(await runWriter(request)).workers.map(w => [w.id, w.tokens, w.turns, w.agentMinutes]), [['review', 31, 1, 1]]);
   }
+  const tool = { ...prompt('02:10'), message: { content: [{ type: 'tool_result' }] } };
+  write(longer, [...main, shorter[1], tool]);
+  const tail = (await refresh()).projects[0].children[0].children.find(n => n.label === 'Subagent a');
+  assert.deepEqual(tail.rows.map(r => [r.tokens, r.agentMinutes * 60]), [[0, 10]]);
   fs.unlinkSync(longer);
   write(copies[0], worker);
   // The saved worker may grow longer than a copy after the save. It keeps its original reply.
@@ -596,6 +603,9 @@ test('a live save keeps historical worker details separate from new work', async
         row: boardRow(key).replace(',1,5.0,100,', ',2,7.0,144,') });
     }
     fs.unlinkSync(old);
+    await runWriter({ indexThreads: true, dir, projects });
+    assert.ok(read().every(w => !w.logUsage));
+    fs.writeFileSync(old, turn('prior', '01', '02', 31).split('\n')[0]);
     await runWriter({ indexThreads: true, dir, projects });
     assert.ok(read().every(w => !w.logUsage));
     fs.writeFileSync(old, turn('prior', '01', '02', 31));
