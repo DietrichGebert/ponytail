@@ -966,6 +966,16 @@ test('a missing import receipt leaves worker logs visible only on the board', as
   assert.deepEqual(after.filter(w => w.started).map(w => [w.id, w.tokens]), [['running', 11]]);
   fs.unlinkSync(file);
   assert.equal((await board()).aaaa.agents.find(w => w.id === 'worker').logUsage?.tokens, 31);
+  const child = write('aaaa/subagents/agent-running', [...log, prompt('03:00', 'New'), priced('04:00', 'new', 11)]);
+  fs.writeFileSync(child.replace('.jsonl', '.meta.json'), JSON.stringify({ parentAgentId: 'worker' }));
+  fs.writeFileSync(file, data);
+  const verified = (await board()).aaaa.agents;
+  assert.equal(verified.find(w => w.id === 'worker').tokens, 31);
+  assert.equal(verified.find(w => w.id === 'running').tokens, 11);
+  fs.unlinkSync(file);
+  const again = await indexThreads(dir, projects, { key, restore: true });
+  assert.equal(again.agents.find(w => w.id === 'worker').logUsage?.tokens, 31);
+  assert.deepEqual(again.agents.filter(w => w.started).map(w => w.id), ['running']);
 });
 
 test('a restored receipt and parent log retire the cached copy of the same turn', async t => {

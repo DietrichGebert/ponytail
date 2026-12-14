@@ -344,11 +344,11 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     const order = (a, b) => {
       const done = Number(completed.has(b.agent)) - Number(completed.has(a.agent));
       const left = a.whole || a, right = b.whole || b;
-      // Copies can lose their opening prompt. Compare replies before counting turns.
-      const original = a.depth - b.depth || a.messages.size - b.messages.size || left.messages.size - right.messages.size
-        || a.turns.length - b.turns.length || left.turns.length - right.turns.length;
-      // A completed child can still carry its parent's replies in the raw log.
-      return (booked.logOnly ? original || done : done || original) || a.agent.localeCompare(b.agent);
+      // Prefer the shorter reply history. For equal replies prefer the copy with intact prompts.
+      return a.depth - b.depth || (!booked.logOnly && done)
+        || a.messages.size - b.messages.size || left.messages.size - right.messages.size
+        || b.turns.length - a.turns.length || right.turns.length - left.turns.length
+        || done || a.agent.localeCompare(b.agent);
     };
     const history = workers.some(w => w.whole) && { claimed: new Map(booked.claimed), traces: booked.traces.slice() };
     function showLog(agent, detail) {
