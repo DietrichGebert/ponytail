@@ -534,7 +534,7 @@ function workerLog(files, agent, booked, { paths, copies } = workerFiles(files),
         const id = workerEvent(r);
         if (!id) continue;
         if (!r.agentId || r.agentId === agent) { last = r; continue; }
-        if (!present.get(r.agentId)?.ids.has(id) && !(reply(r) && recorded.has(r.agentId))) continue;
+        if (!present.get(r.agentId)?.ids.has(id) && !recorded.has(r.agentId)) continue;
         last = r;
         parents.add(r.agentId);
         if (prompt?.agentId === r.agentId) shared.add(prompt);
@@ -652,12 +652,11 @@ function workerRecords(copies, agent, booked, source) {
       if (r.type === 'assistant') prior = reply(r) && r.message.id;
       else if (!booked.tokens && turn.anchors.get(prior) === -Infinity && Number.isFinite(ms(r))) updates.push([prior, ms(r), true]);
     }
-    if (booked.timed || turn.copied) {
-      for (const [id, from, to, toolAgent] of turn.intervals) {
-        if (to <= turn.anchors.get(id)) continue;
-        const start = Math.max(from, booked.lastReply?.get(id) ?? from);
-        if (to > start && to - start <= IDLE_MS) (turn.tools ??= []).push([id, start, to, toolAgent]);
-      }
+    for (const [id, from, to, toolAgent] of turn.intervals) {
+      if (!booked.timed && (!toolAgent || toolAgent === agent)) continue;
+      if (to <= turn.anchors.get(id)) continue;
+      const start = Math.max(from, booked.lastReply?.get(id) ?? from);
+      if (to > start && to - start <= IDLE_MS) (turn.tools ??= []).push([id, start, to, toolAgent]);
     }
     if (booked.tokens && !booked.timed) turn.intervals = turn.intervals.filter(([id]) => booked.tokens.has(id));
     // The first surviving replies can prove time without proving a prompt.

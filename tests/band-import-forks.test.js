@@ -889,10 +889,14 @@ for (const mode of ['copied error', 'shared update', 'own wait']) test('a missin
   }
 });
 
-for (const missing of ['tool result', 'file']) test('a copied parent ID keeps its time after losing the parent ' + missing, async t => {
+for (const [missing, tagged, error] of [
+  ['tool result', true], ['tool result', false], ['file', true], ['file', true, true],
+]) test(`a copied wait survives losing the parent ${missing}, tagged ${tagged}, error ${!!error}`, async t => {
   const { write, rows, board, dir } = fixture(t);
   const source = write('aaaa', parent);
-  const prefix = [prompt('01:00', 'Work'), priced('01:20', 'shared', 31)].map(r => ({ ...r, agentId: 'owner' }));
+  const prefix = [prompt('01:00', 'Work'), priced('01:20', 'shared', 31)];
+  if (tagged) for (const r of prefix) r.agentId = 'owner';
+  if (error) prefix.push({ type: 'assistant', uuid: 'local-error', timestamp: at('01:40'), agentId: 'owner', message: { model: '<synthetic>' } });
   const wait = { ...toolResult, agentId: missing === 'file' ? 'child' : 'owner' };
   const owner = write('aaaa/subagents/agent-owner', missing === 'file' ? prefix : [...prefix, wait]);
   const copy = write('aaaa/subagents/agent-child', [...prefix, wait, { ...priced('02:10', 'own', 11), agentId: 'child' }]);
@@ -910,7 +914,7 @@ for (const missing of ['tool result', 'file']) test('a copied parent ID keeps it
       const u = w.logUsage || w;
       return [w.id, u.tokens, u.agentMinutes * 60, u.turns];
     });
-    assert.deepEqual(active.sort(), missing === 'file' ? [['child', 11, 50, 1]] : [['child', 11, 10, 1], ['owner', 31, 60, 1]]);
+    assert.deepEqual(active.sort(), missing === 'file' ? [['child', 11, error ? 30 : 50, 1]] : [['child', 11, 10, 1], ['owner', 31, 60, 1]]);
   }
 });
 
