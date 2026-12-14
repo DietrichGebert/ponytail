@@ -922,7 +922,7 @@ test('a missing import receipt leaves worker logs visible only on the board', as
   const { write, rows, csv, dir, board } = fixture(t);
   const source = write('aaaa', parent);
   const log = [prompt('01:00', 'Work'), priced('02:00', 'worker', 31)];
-  write('aaaa/subagents/agent-worker', log);
+  const workerFile = write('aaaa/subagents/agent-worker', log);
   run();
   const original = csv(), [{ key, import_usage }] = rows();
   const file = path.join(dir, 'import-usage', import_usage.slice(3) + '.json');
@@ -938,6 +938,10 @@ test('a missing import receipt leaves worker logs visible only on the board', as
   await indexThreads(dir, projects, { key, transcript: source, workers: [] });
   write('aaaa/subagents/agent-running', [prompt('03:00', 'New'), priced('04:00', 'new', 11)]);
   assert.deepEqual((await board()).aaaa.agents.filter(w => w.logUsage).map(w => w.id), ['worker']);
+  fs.unlinkSync(workerFile);
+  assert.ok((await board()).aaaa.agents.every(w => !w.logUsage));
+  write('aaaa/subagents/agent-worker', log);
+  assert.deepEqual((await board()).aaaa.agents.filter(w => w.logUsage).map(w => w.logUsage.tokens), [31]);
   fs.writeFileSync(file, data);
   write('aaaa/subagents/agent-worker', [...log, prompt('03:00', 'Later'), priced('04:00', 'later', 11)]);
   const saved = (await board()).aaaa.agents.find(w => w.id === 'worker');

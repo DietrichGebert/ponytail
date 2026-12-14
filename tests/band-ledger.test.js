@@ -578,6 +578,10 @@ test('a live save keeps historical worker details separate from new work', async
   fs.unlinkSync(old);
   await runWriter({ indexThreads: true, dir, projects });
   assert.ok(read().every(w => !w.logUsage));
+  fs.writeFileSync(old, turn('prior', '01', '02', 31));
+  await runWriter({ indexThreads: true, dir, projects });
+  assert.deepEqual(read().filter(w => w.logUsage).map(w => [w.id, w.logUsage.tokens]), [['old', 31]]);
+  assert.deepEqual(JSON.parse(await runWriter(request)).workers, []);
 });
 
 test('resume counts each main reply once before estimating older worker usage', async t => {

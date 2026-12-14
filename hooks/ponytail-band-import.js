@@ -537,11 +537,11 @@ function workerStats({ agent, turns, messages }, booked) {
 }
 
 // The receipt covers the whole session. Reserve the main chat's work before attributing worker time.
-function workerReceipt({ raw: row, turns, level }, dir, sources, session) {
+function workerReceipt({ raw: row, turns, level }, dir, sources, session, liveSave) {
   let saved;
   try { saved = readReceipt(row, dir); } catch { /* No verifiable breakdown. */ }
-  // An import without a readable receipt can explain activity but cannot restore counters.
-  const logOnly = !saved && (level === 'import' || !!importUsageRef(row));
+  // Only legacy saves may infer resumable counters from unverified logs.
+  const logOnly = !saved && (liveSave || level === 'import' || !!importUsageRef(row));
   const tokens = saved ? new Map() : undefined, main = new Map(), traces = [];
   const legacyCopies = [];
   for (const item of saved?.items || []) if (Array.isArray(item)) tokens.set(item[0], item[1]);

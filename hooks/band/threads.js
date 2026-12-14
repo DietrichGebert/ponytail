@@ -306,7 +306,8 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     const completed = new Map((prior || []).filter(w => w.completed).map(w => [w.id, w]));
     for (const w of turn?.workers || []) if (w.started) completed.set(w.id, w);
     const liveSave = currentLive || Array.isArray(turn?.workers);
-    const booked = logs.size && (!liveSave || hasRef) && workerReceipt(task, dir, sources, id);
+    const returning = prior?.some(w => w.logUsage === null && logs.has(w.id));
+    const booked = logs.size && (!liveSave || hasRef || !!returning) && workerReceipt(task, dir, sources, id, liveSave);
     if (logs.size && liveSave) {
       // The receipt can predate a completed worker. Keep the snapshot until verified counters replace it.
       const previous = cached?.[id]?.savedKey === key && cached[id].agents;
@@ -314,7 +315,8 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       for (const agent of logs.keys()) {
         const w = byId.get(agent);
         if (w?.logUsage) agents.get(agent).logUsage = w.logUsage;
-        if (booked.tokens || (booked.logOnly && (w?.started || completed.has(agent)))) continue;
+        if (booked.tokens || (returning && w?.logUsage !== undefined)) continue;
+        if (booked.logOnly && (w?.started || completed.has(agent))) continue;
         logs.delete(agent);
       }
     }
@@ -403,7 +405,11 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       const saving = id === current && live?.workers;
       const rescan = full || live?.restore || (live?.agentId && importUsageRef(task.raw));
       if (rescan || previous?.savedKey !== task.key || (!saving && previous?.savedTotals !== task.totals)) {
-        for (const w of previous?.agents || []) delete w.logUsage;
+        // Null remembers a missing historical log without keeping its numbers or admitting new live workers.
+        for (const w of previous?.agents || []) {
+          if (w.logUsage !== undefined && previous.liveKey === task.key && (saving || matchesLive(previous, task))) w.logUsage = null;
+          else delete w.logUsage;
+        }
       }
       // Older writers can change the totals under the same key without updating this index.
       const stale = previous?.liveKey && !saving && !matchesLive(previous, task);
