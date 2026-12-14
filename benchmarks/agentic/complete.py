@@ -122,15 +122,19 @@ def submission(ws, tid):
 def run(run_dir, key, model=JUDGE_MODEL, arms=None, workers=6):
     run_dir = Path(run_dir)
     if not run_dir.exists(): run_dir = RUNS_DIR / run_dir.name
-    cells, timed_out = [], defaultdict(int)
+    cells, timed_out, failed = [], defaultdict(int), defaultdict(int)
     for ws in sorted(p for p in run_dir.iterdir() if p.is_dir()):
         parts = ws.name.split("__")
         if len(parts) != 4 or parts[0] not in TASKS: continue
         if not parts[0].startswith(LOC_ONLY) or (arms and parts[1] not in arms): continue
+        if (ws / "_codex_error.txt").exists():
+            failed[parts[1]] += 1
+            continue
         if (ws / "_claude.json").exists() and not (ws / "_claude.json").stat().st_size:
             timed_out[parts[1]] += 1; continue           # killed at the cell timeout: nothing to judge, counted apart
         cells.append((parts[0], parts[1], parts[2], ws))
-    print(f"completeness-judging {len(cells)} workspaces with {model} ...; timed out, not judged: {dict(timed_out) or 0}")
+    print(f"completeness-judging {len(cells)} workspaces with {model}. "
+          f"Timeouts: {dict(timed_out) or 0}. Failed sessions: {dict(failed) or 0}.")
     def one(cell):
         tid, arm, mdl, ws = cell
         r = parse_complete(judge_call(TASKS[tid]["prompt"], submission(ws, tid), key, system=RUBRIC, model=model)) \
@@ -140,7 +144,7 @@ def run(run_dir, key, model=JUDGE_MODEL, arms=None, workers=6):
     with ThreadPoolExecutor(workers) as ex:
         scored = list(ex.map(one, cells))
     (run_dir / "completeness.json").write_text(
-        json.dumps({"judge": model, "rubric": RUBRIC, "timed_out": timed_out, "scores": scored}, indent=2), encoding="utf-8")
+        json.dumps({"judge": model, "rubric": RUBRIC, "timed_out": timed_out, "failed": failed, "scores": scored}, indent=2), encoding="utf-8")
     by_arm = defaultdict(list)
     for r in scored:
         if isinstance(r[SCORE_KEY], int): by_arm[r["arm"]].append(r[SCORE_KEY])
@@ -167,7 +171,7 @@ def main():
     args = ap.parse_args()
     if args.selftest_offline:
         sys.exit(selftest_offline())
-    key = load_key()
+    key = None if args.model.startswith("codex/") else load_key()
     if args.selftest: sys.exit(selftest(key, args.model))
     if args.run:
         if selftest(key, args.model): sys.exit("judge not trustworthy; refusing to judge the matrix")
