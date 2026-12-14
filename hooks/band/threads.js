@@ -250,7 +250,9 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
   }
   let cached;
   try { cached = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* Rebuild from ledgers. */ }
-  const full = !live || !cached;
+  // A hook call (live or restore) must finish inside its process timeout: with no cache yet it reads only this
+  // session's folders, as the non-full path does. Opening the board or importing history runs the full scan.
+  const full = !live;
   const current = live?.key.replace(/-\d+$/, '');
   if (full || ((live.agentId || live.restore) && /^[\w-]+$/.test(current))) {
     const workers = [];
