@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const { startsTurn, human, fromSdk, projectOf, workerLogs, workerStats, workerReceipt, paidReplies, tokenCount, combinedMessages } = require('../ponytail-band-import');
+const { startsTurn, human, fromSdk, projectOf, workerLogs, workerStats, workerReceipt, paidReplies, tokenCount, combinedMessages, collectToolWaits } = require('../ponytail-band-import');
 const { updateLedger, importUsageRef } = require('./ledger');
 
 function entries(dir) {
@@ -441,7 +441,9 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
         if (parent && owner.log.agent !== parent) owner.log = { agent: parent };
       }
       // Only a tool result after the last copied reply proves separate work.
+      book.waits = new Map();
       for (const log of list) for (const turn of log.leading ? [log.leading, ...log.turns] : log.turns) {
+        collectToolWaits(book.waits, turn);
         if (!turn.tools) continue;
         let sharedEnd = -Infinity;
         if (book.timed) for (const [id, at] of turn.anchors) {

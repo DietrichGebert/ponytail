@@ -738,13 +738,14 @@ for (const [original, copy] of [['a', 'b'], ['z', 'a']]) {
 }
 
 const toolResult = { type: 'user', timestamp: at('02:00'), message: { content: [{ type: 'tool_result' }] } };
-test('a partial copy cannot charge a shared tool wait to the next reply', async t => {
+for (const missing of ['child', 'copy']) test('a shared wait missing from the ' + missing + ' counts once', async t => {
   const { write, rows, workerSnapshots } = fixture(t);
   const prefix = [prompt('01:00', 'Work'), priced('01:20', 'shared', 31)];
   const tool = { ...toolResult, timestamp: at('01:30') }, next = priced('01:35', 'next', 11);
   const owner = [...prefix, tool, priced('01:40', 'own', 7)];
-  const child = [...prefix, tool, next];
+  const child = [...prefix, next];
   const copy = [...prefix, next, { ...toolResult, timestamp: at('01:45') }];
+  (missing === 'child' ? copy : child).splice(2, 0, tool);
   for (const order of [[owner, copy, child], [owner, child, copy], [copy, child, owner],
     [copy, owner, child], [child, copy, owner], [child, owner, copy]]) {
     assert.equal(sessionStats(parent, order).agentMs, 65000);
@@ -853,11 +854,12 @@ for (const [action, own, other, expected] of [
   });
 }
 
-for (const error of [false, true]) test('copying a tagged worker keeps tool and error time with its owner, error ' + error, async t => {
+for (const error of [false, true, 'anonymous']) test('copying a tagged worker keeps tool and error time with its owner, error ' + error, async t => {
   const { write, rows, board, dir } = fixture(t);
   const source = write('aaaa', parent);
   const first = [prompt('01:00', 'Work'), priced('01:20', 'shared', 31)].map(r => ({ ...r, agentId: 'owner' }));
-  if (error) first.push({ type: 'assistant', uuid: 'local-error', timestamp: at('02:00'), agentId: 'owner', message: { model: '<synthetic>' } });
+  if (error) first.push({ type: 'assistant', uuid: error === true ? 'local-error' : undefined,
+    timestamp: at('02:00'), agentId: 'owner', message: { model: '<synthetic>' } });
   write('aaaa/subagents/agent-owner', first);
   const second = [...first];
   if (!error) second.push({ ...toolResult, agentId: 'middle' });

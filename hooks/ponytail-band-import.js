@@ -329,9 +329,9 @@ function clockTurn(prompt, work, source, dropped, main, agent, savedErrors) {
   const identify = r => {
     if (reply(r) && r.message.id) return r.message.id;
     if (savedErrors?.has(r)) return savedErrors.get(r);
-    const partial = main && partialError(r, firstModel?.message.id);
+    const partial = main && partialError(r, r.agentId || firstModel?.message.id);
     // A worker copy can lose its prompt without changing the error's ID and time.
-    if (partial && (eventId(r) || main.has(partial))) return partial;
+    if (partial && (eventId(r) || r.agentId || main.has(partial))) return partial;
     const scope = eventId(r) || prompt.uuid || r.agentId || prompt.agentId || firstModel?.message.id || source;
     return JSON.stringify(['agent-event', scope, prompt.timestamp, r.timestamp]);
   };
@@ -370,9 +370,22 @@ function appendRange(ranges, id, start, end) {
   else list.push([start, end]);
 }
 
+// Another copy of a reply may omit the tool result immediately before it.
+function collectToolWaits(waits, turn) {
+  let previous;
+  for (const [id, from] of turn.intervals) {
+    if (previous && previous !== id && from > turn.anchors.get(previous)) {
+      if (!waits.has(id)) waits.set(id, new Map());
+      const prior = waits.get(id);
+      prior.set(previous, Math.max(prior.get(previous) ?? -Infinity, from));
+    }
+    previous = id;
+  }
+}
+
 // Overlap counts for independent agents. Within copies of a turn, subtract the time
 // already seen for its replies, even if a partial copy attributes a whole gap to one ID.
-function unpaidAgentTime(turns, booked = new Map(), savedTraces = [], idleMs = IDLE_MS) {
+function unpaidAgentTime(turns, booked = new Map(), savedTraces = [], idleMs = IDLE_MS, sharedWaits) {
   const history = new Map(), earned = new Map();
   if (!turns.length) return { earned, history };
   const claimed = new Map();
@@ -394,15 +407,8 @@ function unpaidAgentTime(turns, booked = new Map(), savedTraces = [], idleMs = I
   const updates = new Map(), undated = new Map(), waits = new Map();
   for (const turn of turns) {
     remember(turn.trace);
-    let previous;
+    if (turns.length > 1) collectToolWaits(waits, turn);
     if (turns.length > 1) for (const [id, from, to] of turn.intervals) {
-      // Another copy of this reply may omit the tool result immediately before it.
-      if (previous && previous !== id && from > turn.anchors.get(previous)) {
-        if (!waits.has(id)) waits.set(id, new Map());
-        const prior = waits.get(id);
-        prior.set(previous, Math.max(prior.get(previous) ?? -Infinity, from));
-      }
-      previous = id;
       if (to <= turn.anchors.get(id)) appendRange(updates, id, from, to);
       // An undated reply still has tool checkpoints for the copy that saw its final update.
       else if (turn.anchors.get(id) === -Infinity) {
@@ -433,7 +439,11 @@ function unpaidAgentTime(turns, booked = new Map(), savedTraces = [], idleMs = I
     function cover(id, until) {
       for (const [from, to] of claimed.get(id) || []) if (from < until) covered.push([from, Math.min(to, until)]);
     }
-    for (const id of anchors.keys()) cover(id, through.get(id) ?? sharedEnd);
+    for (const id of anchors.keys()) {
+      cover(id, through.get(id) ?? sharedEnd);
+      // On the board, only subtract a copied wait already charged to another worker.
+      for (const [prior, until] of sharedWaits?.get(id) || []) if (anchors.has(prior)) cover(prior, until);
+    }
     const boundaries = new Set(checkpoints);
     for (const [id, end] of anchors) for (const at of undated.get(id) || []) {
       if (at <= end) boundaries.add(at);
@@ -493,7 +503,7 @@ function workerFiles(files) {
 }
 
 // Local errors have no model reply ID. Confirm both the event and its timestamp.
-const workerEvent = r => reply(r) ? r.message.id : partialError(r);
+const workerEvent = r => reply(r) ? r.message.id : partialError(r, r.agentId);
 
 function workerParents(agent, links) {
   const parents = new Set();
@@ -850,7 +860,8 @@ function workerStats(worker, booked, includeLogs = false) {
       trace: { anchors: [], times: [] } });
   }
   // Receipt ranges already passed the idle check, sometimes with checkpoints from other copies.
-  const { earned } = unpaidAgentTime(timing, booked.claimed, booked.traces, booked.timed ? Infinity : IDLE_MS);
+  const { earned } = unpaidAgentTime(timing, booked.claimed, booked.traces, booked.timed ? Infinity : IDLE_MS,
+    booked.timed ? undefined : booked.waits);
   const billable = new Map();
   for (const id of messages.keys()) {
     const owner = booked.owners.get(id);
@@ -1894,7 +1905,7 @@ function run() {
   return { sessions: loaded.length, added };
 }
 
-module.exports = { projectOf, workerLog, workerLogs, workerStats, workerReceipt, paidReplies, tokenCount, combinedMessages, startsTurn, human, fromSdk, CSV_HEADER, PRICES, replyCost, sessionStats, csvRow, mergeRows, readRecords, liveReceipt, run };
+module.exports = { projectOf, workerLog, workerLogs, workerStats, workerReceipt, paidReplies, tokenCount, combinedMessages, collectToolWaits, startsTurn, human, fromSdk, CSV_HEADER, PRICES, replyCost, sessionStats, csvRow, mergeRows, readRecords, liveReceipt, run };
 
 if (require.main === module) {
   const { sessions, added } = run();
