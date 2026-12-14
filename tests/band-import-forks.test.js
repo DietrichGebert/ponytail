@@ -711,6 +711,8 @@ const toolResult = { type: 'user', timestamp: at('02:00'), message: { content: [
 for (const [action, own, other, expected] of [
   ['parent tool wait', [toolResult], [priced('01:50', 'child', 11)], [[31, 60], [11, 30]]],
   ['child tool wait', [priced('01:50', 'own', 7)], [toolResult, priced('02:10', 'child', 11)], [[38, 50], [11, 50]]],
+  ['lost child prompt', [priced('01:50', 'own', 7)], [toolResult, priced('02:10', 'child', 11)], [[38, 50], [11, 50]]],
+  ['undated shared reply', [priced('01:50', 'own', 7)], [toolResult, priced('02:10', 'child', 11)], [[38, 50], [11, 70]]],
   ['copied tool wait', [toolResult], [toolResult, priced('02:10', 'child', 11)], [[31, 60], [11, 10]]],
   ['reply update', [priced('02:10', 'own', 7)], [priced('01:50', 'shared', 40), priced('02:00', 'child', 11)], [[47, 70], [11, 10]]],
   ['parent update', [priced('01:40', 'shared', 40), priced('02:10', 'own', 7)], [priced('01:50', 'child', 11), toolResult], [[47, 70], [11, 20]]],
@@ -727,10 +729,11 @@ for (const [action, own, other, expected] of [
   ['sibling update', [priced('01:30', 'own', 7)], [priced('01:40', 'child', 11)], [[47, 30], [11, 20]]],
   ['shared follow-up', [priced('02:10', 'both', 7)], [toolResult, priced('02:10', 'both', 7), prompt('02:20', 'Next'), priced('02:50', 'child', 11)], [[38, 70], [11, 30]]],
 ]) {
-  for (const id of ['a', 'z']) test(`shared reply time matches on import and resume with a ${action} (parent ${id})`, async t => {
+  for (const id of ['a', 'z']) test(`shared reply time matches on import and resume for ${action} (parent ${id})`, async t => {
     const { write, rows, board, dir, csv } = fixture(t);
     const source = write('aaaa', parent);
     const shared = [prompt('01:00', 'Work'), priced(action === 'sibling update' ? '01:10' : '01:20', 'shared', 31)];
+    if (action === 'undated shared reply') delete shared[1].timestamp;
     const owner = [...shared, ...own], child = [...shared, ...other];
     const siblingLog = action === 'sibling update' && [...shared, priced('01:20', 'shared', 40)];
     const total = expected.reduce((sum, [, seconds]) => sum + seconds, 10);
@@ -759,12 +762,13 @@ for (const [action, own, other, expected] of [
     const [row] = rows();
     assert.equal(row.agent_minutes, (total / 60).toFixed(1));
     if (missing) write('aaaa/subagents/agent-' + id, owner.slice(1));
+    if (action === 'lost child prompt') write('aaaa/subagents/agent-child', child.slice(1));
     const projects = path.dirname(path.dirname(source));
     const restore = () => require('../hooks/band/threads').indexThreads(dir, projects, { key: row.key, restore: true });
     const snapshots = [await restore(), (await board()).aaaa];
     fs.unlinkSync(path.join(dir, 'import-usage', row.import_usage.slice(3) + '.json'));
     snapshots.push((await board()).aaaa);
-    if (missing || siblingLog) {
+    if (missing || siblingLog || action === 'lost child prompt' || action === 'undated shared reply') {
       fs.writeFileSync(path.join(dir, 'shop.csv'), csv().replace(row.import_usage, '').replace(',import,', ',full,'));
       snapshots.push(await restore());
     }
@@ -774,7 +778,7 @@ for (const [action, own, other, expected] of [
       for (const w of active) {
         const stats = w.logUsage || w;
         assert.deepEqual([stats.tokens, Math.round(stats.agentMinutes * 60000) / 1000], expected[w.id === id ? 0 : 1]);
-        assert.equal(stats.turns, missing && w.id === id ? 0 : 1);
+        assert.equal(stats.turns, (missing && w.id === id) || (action === 'lost child prompt' && w.id === 'child') ? 0 : 1);
       }
     }
   });

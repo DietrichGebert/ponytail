@@ -429,14 +429,16 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
         }
       }
       // Only a tool result after the last copied reply proves separate work.
-      if (book.timed) for (const log of list) for (const turn of log.turns) {
+      if (book.timed) for (const log of list) for (const turn of log.leading ? [log.leading, ...log.turns] : log.turns) {
         if (!turn.tools) continue;
         let sharedEnd = -Infinity;
         for (const [id, at] of turn.anchors) {
-          if (book.owners.get(id).log !== log) sharedEnd = Math.max(sharedEnd, book.lastReply.get(id) ?? at);
+          const owner = book.owners.get(id);
+          if (owner && owner.log !== log) sharedEnd = Math.max(sharedEnd, book.lastReply.get(id) ?? at);
         }
         for (const [id, from, to] of turn.tools) {
           const owner = book.owners.get(id);
+          if (!owner) continue;
           const agent = to <= sharedEnd ? owner.log.agent : log.agent;
           (owner.tools ??= []).push([from, to, agent]);
         }
