@@ -458,13 +458,19 @@ function workerLog(files, agent, booked) {
     const versions = saved.map(copy => workerRecords([copy], agent, booked, source));
     if (versions.some(v => !isDeepStrictEqual(v, worker))) {
       worker.versions = versions.map((v, i) => ({ ...v, folder: path.dirname(files[i]) }));
-      // Include replies updated only in another worktree, even if the timestamp did not change.
+      // Roll each copy back at its first replacement, including an increase at the same timestamp.
+      const updates = new Map();
+      for (const copy of saved) for (const r of copy) {
+        if (!reply(r) || !r.message.id || !Number.isFinite(ms(r))) continue;
+        const { id, usage } = r.message;
+        if (!updates.has(id)) updates.set(id, []);
+        updates.get(id).push([ms(r), tokenCount(usage || {})]);
+      }
       for (const version of versions) {
         let at = Infinity;
         for (const [id, message] of version.messages) {
-          const latest = worker.messages.get(id);
-          if (latest.lastMs > message.lastMs || tokenCount(latest.usage || {}) > tokenCount(message.usage || {})) {
-            at = Math.min(at, latest.lastMs);
+          for (const [time, count] of updates.get(id) || []) {
+            if (time > message.lastMs || (time === message.lastMs && count > tokenCount(message.usage || {}))) at = Math.min(at, time);
           }
         }
         if (Number.isFinite(at)) {

@@ -470,6 +470,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
         Object.assign(entry, measured ? stats : unknownUsage);
       }
     }
+    const shared = new Set();
     let reuse, ceiling;
     function workerTokens(messages, source) {
       let total = 0;
@@ -489,7 +490,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
         // Copies can change the time bound without sharing any replies with another worker.
         if (w.versions) ms = Infinity;
         if (booked.best) for (const [id, m] of w.messages) {
-          if (booked.best.get(id) !== m && !main.claimed.has(id)) return true;
+          if (booked.best.get(id) !== m && !main.claimed.has(id)) shared.add(w.agent);
         }
         for (const turn of w.turns) {
           // A complete copy of the main turn neither adds time nor links two workers.
@@ -500,21 +501,21 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
             const message = w.messages.get(id);
             if (!message) {
               // Local errors have a clock but no token record.
-              if (booked.owners.get(id)?.log !== w) return true;
+              const owner = booked.owners.get(id)?.log;
+              if (owner && owner !== w) shared.add(w.agent).add(owner.agent);
             } else {
-              if (booked.best && booked.best.get(id) !== message) return true;
+              if (booked.best && booked.best.get(id) !== message) shared.add(w.agent);
               end = Math.max(end, message.lastMs);
             }
           }
-          if (!Number.isFinite(turn.start)) return true;
-          ms += Math.max(0, end - turn.start);
+          ms += Number.isFinite(turn.start) ? Math.max(0, end - turn.start) : Infinity;
         }
       }
-      if (csvMinutes(ms) < task.agentMinutes) return false;
+      if (!shared.size && csvMinutes(ms) < task.agentMinutes) return false;
       // Independent workers keep their counters while another log is shortened.
-      reuse = new WeakMap(workers.map(w => [w, []]));
+      reuse = new WeakMap(workers.filter(w => !shared.has(w.agent)).map(w => [w, []]));
       const byAgent = new Map(workers.map(w => [w.agent, reuse.get(w)]));
-      for (const step of booked.timeline) byAgent.get(step.agent).push(step);
+      for (const step of booked.timeline) byAgent.get(step.agent)?.push(step);
       return true;
     }
     // Test the cumulative counters of each competing log, including earlier worktree copies.
@@ -547,19 +548,21 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
         const original = { original: true, prefer, reuse, claimed: new Map(main.claimed),
           traces: main.traces.slice(), timeline: [], best: booked.best };
         const versions = workers.map(w => group.get(w.agent) || w);
+        const current = new Map();
         for (const w of ordered(versions, original)) {
           const start = original.timeline.length;
           workerStats(w, original);
-          reuse?.set(w, original.timeline.slice(start));
+          const cache = shared.has(w.agent) ? current : reuse;
+          cache.set(w, original.timeline.slice(start));
         }
-        return reuse ? versions.flatMap(w => reuse.get(w)) : original.timeline;
+        return versions.flatMap(w => reuse.get(w) || current.get(w));
       }
       // Recheck the winning logs together for shared replies.
       function simultaneous(tied, options, at) {
         const alternatives = new Map();
         for (const [agent, prefixes] of options) {
           alternatives.set(agent, prefixes.map(prefix => {
-            const steps = reuse?.get(prefix) || measure(new Map(tied).set(agent, prefix));
+            const steps = reuse.get(prefix) || measure(new Map(tied).set(agent, prefix));
             const stats = steps.findLast(s => s.agent === agent && s.stats.end <= at)?.stats;
             return { prefix, stats };
           }));
@@ -569,7 +572,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       }
       function* snapshots() {
         yield* groups;
-        if (!reuse) yield new Map();
+        if (shared.size) yield new Map();
         yield* candidates;
         // Walk updates backwards. Keep one prefix per worker and stop at the first exact match.
         const changes = workers.flatMap(w => (w.revisions || []).map(r => ({ ...r, w })).reverse());
