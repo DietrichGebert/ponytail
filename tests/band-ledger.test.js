@@ -541,6 +541,13 @@ test('the board can show a worker log without adding it to an older save or rest
   fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '2.2,168')].join('\n'));
   const earlier = JSON.parse(await runWriter(request)).workers;
   assert.deepEqual(earlier.map(w => [w.id, w.tokens]).sort(), [['a', 17], ['review', 31]]);
+  for (const [first, second] of [[siblings[0], copies[0]], [copies[0], siblings[0]]]) {
+    write(first, revision);
+    write(second, [prompt('01:00'), reply('02:00', 'other', 17), reply('02:30', 'other', 29)]);
+    fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '2.7,179')].join('\n'));
+    const tied = JSON.parse(await runWriter(request)).workers;
+    assert.deepEqual(tied.map(w => [w.tokens, w.agentMinutes]).sort(), [[17, 1], [42, 1.5]]);
+  }
   fs.unlinkSync(siblings[0]);
   for (const [i, j] of [[0, 1], [1, 0]]) {
     const final = reply('03:00', 'review', 50);

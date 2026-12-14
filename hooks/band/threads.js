@@ -501,14 +501,26 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
         const changes = workers.flatMap(w => (w.revisions || []).map(r => ({ ...r, w })).reverse());
         const decreasing = !workers.some(w => w.unordered);
         const earlier = new Map();
-        for (const { w, read } of changes.sort((a, b) => b.at - a.at)) {
-          const prefix = { ...read(main), parents: w.parents, whole: w.whole || w };
-          if (decreasing) {
-            ceiling += workerTokens(prefix.messages, w) - workerTokens((earlier.get(w.agent) || w).messages, w);
+        changes.sort((a, b) => b.at - a.at);
+        let tied, before;
+        for (const [i, { w, read, at }] of changes.entries()) {
+          const sameTime = i > 0 && at === changes[i - 1].at;
+          if (!sameTime) {
             if (ceiling < task.tokens) break;
+            tied = at === changes[i + 1]?.at ? new Map(earlier) : null;
+            before = ceiling;
+          }
+          const prefix = { ...read(main), parents: w.parents, whole: w.whole || w };
+          // A timestamp cannot tell us which worker saved its update first.
+          const tokens = decreasing ? workerTokens(prefix.messages, w) : 0;
+          if (sameTime && (!decreasing || before + tokens - workerTokens((tied.get(w.agent) || w).messages, w) >= task.tokens)) {
+            yield new Map(tied).set(w.agent, prefix);
+          }
+          if (decreasing) {
+            ceiling += tokens - workerTokens((earlier.get(w.agent) || w).messages, w);
           }
           earlier.set(w.agent, prefix);
-          yield earlier;
+          if (ceiling >= task.tokens) yield earlier;
         }
       }
       for (const group of snapshots()) {

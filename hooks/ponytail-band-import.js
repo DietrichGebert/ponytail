@@ -461,14 +461,15 @@ function workerLog(files, agent, booked, paidTokens) {
     }
   }
   // An older save can end between updates of one reply in the same file.
+  const longest = saved.reduce((a, b) => a.length >= b.length ? a : b);
   if (booked.timeline) for (const copy of saved) {
-    if (copy !== saved[0] && isDeepStrictEqual(copy, saved[0])) continue;
+    if (copy !== longest && isDeepStrictEqual(copy, longest.slice(0, copy.length))) continue;
     const seen = new Set();
     for (const [i, r] of copy.entries()) {
       if (!reply(r) || !r.message.id) continue;
       if (seen.has(r.message.id)) {
         const at = ms(r);
-        if (copy !== saved[0] || !Number.isFinite(at) || at < worker.revisions?.at(-1).at) worker.unordered = true;
+        if (copy !== longest || !Number.isFinite(at) || at < worker.revisions?.at(-1).at) worker.unordered = true;
         (worker.revisions ??= []).push({ at, read: main => workerRecords([copy.slice(0, i)], agent, main, source) });
       }
       seen.add(r.message.id);
