@@ -238,6 +238,24 @@ try {
     assert.equal(cells[3], 'Fix the cart totals');
     assert.equal(Number(cells[7]), 3300);
   }
+
+  // A project beside the temp directory is real; only the temp tree is discarded.
+  const siblingDir = path.join(temp, 'sibling-config');
+  const siblingConfig = path.join(temp, 'sibling-claude');
+  const siblingProjects = path.join(siblingConfig, 'projects', '-sibling');
+  fs.mkdirSync(siblingProjects, { recursive: true });
+  process.env.CLAUDE_CONFIG_DIR = siblingConfig;
+  process.env.XDG_CONFIG_HOME = siblingDir;
+  const siblingId = 'beef1111-1111-4111-8111-111111111111';
+  const insideId = 'beef2222-2222-4222-8222-222222222222';
+  const siblingCwd = os.tmpdir() + '-projects' + path.sep + 'sibling';
+  fs.writeFileSync(path.join(siblingProjects, siblingId + '.jsonl'),
+    jsonl(separateReplies(records, siblingId).map(r => ({ ...r, cwd: siblingCwd }))));
+  assert.deepEqual(run(), { sessions: 1, added: 1 }, 'a sibling of the temp directory is imported');
+  assert.ok(fs.readFileSync(path.join(siblingDir, 'ponytail', 'band', 'sibling.csv'), 'utf8').includes(',sibling,'));
+  fs.writeFileSync(path.join(siblingProjects, insideId + '.jsonl'),
+    jsonl(separateReplies(records, insideId).map(r => ({ ...r, cwd: path.join(os.tmpdir(), 'ponytail-inside') }))));
+  assert.deepEqual(run(), { sessions: 1, added: 0 }, 'the temp directory itself stays excluded');
 } finally {
   for (const [k, v] of Object.entries(env)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
   fs.rmSync(temp, { recursive: true, force: true });
