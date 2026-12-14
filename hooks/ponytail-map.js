@@ -13,7 +13,11 @@ const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
 
-const BUDGET = Number(process.env.PONYTAIL_MAP_CHARS || 2000);
+function mapBudget() {
+  const n = Number(process.env.PONYTAIL_MAP_CHARS);
+  return Number.isFinite(n) && n > 0 ? n : 2000;
+}
+
 const MAX_FILES = 4000;
 const SRC = /\.(py|js|jsx|mjs|cjs|ts|tsx|go|rs|rb|java|kt|php|swift|cs)$/;
 const SKIP_DIR = /(^|\/)(node_modules|\.git|dist|build|out|vendor|venv|\.venv|__pycache__|coverage|\.next|target|migrations|versions|fixtures|tests?|__tests__|spec)(\/|$)/;
@@ -48,7 +52,9 @@ function listFiles(root) {
     const out = [];
     (function walk(dir, depth) {
       if (depth > 6 || out.length > MAX_FILES * 5) return;
-      for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      let entries;
+      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return; }
+      for (const ent of entries) {
         if (ent.name.startsWith('.')) continue;
         const rel = path.relative(root, path.join(dir, ent.name)).replace(/\\/g, '/');
         if (ent.isDirectory()) { if (!SKIP_DIR.test(rel + '/')) walk(path.join(dir, ent.name), depth + 1); }
@@ -90,6 +96,7 @@ function buildMap(root = process.cwd()) {
     const dir = path.dirname(f) === '.' ? '.' : path.dirname(f);
     dirs.set(dir, [...(dirs.get(dir) || []), names]);
   }
+  const budget = mapBudget();
   const lines = [];
   let used = 0;
   let skipped = 0;
@@ -97,7 +104,7 @@ function buildMap(root = process.cwd()) {
     // The first exports say what a file is; in a folder of many files (a UI kit) one name each.
     const names = [...new Set(perFile.flatMap((n) => n.slice(0, perFile.length > 8 ? 1 : 3)))];
     const line = `${dir}/: ${names.slice(0, 30).join(', ')}${names.length > 30 ? ', ...' : ''}`;
-    if (used + line.length > BUDGET) { skipped++; continue; }
+    if (used + line.length > budget) { skipped++; continue; }
     lines.push(line);
     used += line.length + 1;
   }
