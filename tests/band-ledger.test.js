@@ -555,9 +555,20 @@ test('the board can show a worker log without adding it to an older save or rest
       write(log, [prompt('01:00'), reply('02:00', id, tokens), reply('02:30', id, tokens + 2 ** i)]);
     }
     fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '3.7,181')].join('\n'));
-    const tied = JSON.parse(await runWriter(request)).workers;
-    assert.deepEqual(tied.map(w => [w.tokens, w.agentMinutes]).sort(), [[11, 1.5], [20, 1], [30, 1]]);
+    for (const name of ['', '0', 'zz']) {
+      const fourth = path.join(path.dirname(third), 'agent-' + name + '.jsonl');
+      if (name) write(fourth, [prompt('01:00'), reply('02:30', 'new', 7)]);
+      const tied = JSON.parse(await runWriter(request)).workers;
+      assert.deepEqual(tied.map(w => [w.tokens, w.agentMinutes]).sort(), [[11, 1.5], [20, 1], [30, 1]]);
+      if (name) fs.unlinkSync(fourth);
+    }
   }
+  write(third, [prompt('01:00'), reply('02:00', 'third', 7)]);
+  write(siblings[0], [prompt('01:00'), reply('02:00', 'other', 11)]);
+  write(copies[0], [...firstTurn, prompt('01:00'), reply('02:00', 'extra', 5)]);
+  fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '1.7,138')].join('\n'));
+  const simultaneous = JSON.parse(await runWriter(request)).workers;
+  assert.deepEqual(simultaneous.map(w => [w.id, w.tokens]).sort(), [['review', 11], ['z', 7]]);
   fs.unlinkSync(third);
   fs.unlinkSync(siblings[0]);
   for (const [i, j] of [[0, 1], [1, 0]]) {
