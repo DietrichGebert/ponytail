@@ -475,7 +475,13 @@ function workerRecords(copies, agent, booked, source) {
         for (const [from, to] of booked.work.get(id) || []) turn.intervals.push([id, from, to]);
       }
     } else if (booked.tokens) turn.intervals = turn.intervals.filter(([id]) => booked.tokens.has(id));
-    turns.push({ ...turn, start: ms(prompt) });
+    // A streamed reply can gain time and tokens without adding another reply ID.
+    let end = -Infinity, tokens = 0;
+    for (const [id, at] of turn.anchors) {
+      end = Math.max(end, at);
+      tokens += tokenCount(messages.get(id)?.usage || {});
+    }
+    turns.push({ ...turn, start: ms(prompt), end, tokens });
   }
   return { agent, turns, messages };
 }

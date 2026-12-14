@@ -306,8 +306,9 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     const completed = new Map((prior || []).filter(w => w.completed).map(w => [w.id, w]));
     for (const w of turn?.workers || []) if (w.started) completed.set(w.id, w);
     const liveSave = currentLive || Array.isArray(turn?.workers);
-    const returning = prior?.some(w => w.logUsage === null && logs.has(w.id));
-    const booked = logs.size && (!liveSave || hasRef || !!returning) && workerReceipt(task, dir, sources, id, liveSave);
+    // A restore can return one turn at a time. Recheck known historical logs on each full scan.
+    const historical = scanAll && prior?.some(w => w.logUsage !== undefined && logs.has(w.id));
+    const booked = logs.size && (!liveSave || hasRef || historical) && workerReceipt(task, dir, sources, id, liveSave);
     if (logs.size && liveSave) {
       // The receipt can predate a completed worker. Keep the snapshot until verified counters replace it.
       const previous = cached?.[id]?.savedKey === key && cached[id].agents;
@@ -315,7 +316,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       for (const agent of logs.keys()) {
         const w = byId.get(agent);
         if (w?.logUsage) agents.get(agent).logUsage = w.logUsage;
-        if (booked.tokens || (returning && w?.logUsage !== undefined)) continue;
+        if (booked.tokens || (historical && w?.logUsage !== undefined)) continue;
         if (booked.logOnly && (w?.started || completed.has(agent))) continue;
         logs.delete(agent);
       }
@@ -346,17 +347,18 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       list.sort((a, b) => {
         const done = Number(completed.has(b.agent)) - Number(completed.has(a.agent));
         const left = a.whole || a, right = b.whole || b;
-        return a.depth - b.depth || (!booked.logOnly && done)
+        return a.depth - b.depth || (!book.logOnly && done)
           || a.messages.size - b.messages.size || left.messages.size - right.messages.size
           || b.turns.length - a.turns.length || right.turns.length - left.turns.length
           || done || a.agent.localeCompare(b.agent);
       });
       // Choose the most complete turn for each reply. A missing prompt affects only that turn.
+      const compare = (a, b) => a.start - b.start || a.anchors.size - b.anchors.size || a.end - b.end || a.tokens - b.tokens;
       book.owners = new Map();
       for (const log of list) for (const turn of log.turns) for (const id of turn.anchors.keys()) {
         const old = book.owners.get(id);
         if (old && (old.depth < log.depth || (!book.logOnly && completed.has(old.agent) && !completed.has(log.agent)))) continue;
-        if (!old || turn.start > old.turn.start || (turn.start === old.turn.start && turn.anchors.size > old.turn.anchors.size)) {
+        if (!old || compare(turn, old.turn) > 0) {
           book.owners.set(id, { agent: log.agent, depth: log.depth, turn, reserved: book.claimed.has(id) });
         }
       }

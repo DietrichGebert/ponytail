@@ -519,7 +519,11 @@ test('the board can show a worker log without adding it to an older save or rest
   const longer = path.join(path.dirname(copies[0]), 'agent-a.jsonl');
   write(path.join(root, 'chat.jsonl'), main);
   const complete = [...shorter, reply('02:30', 'second', 11)];
-  for (const [log, fragment, tokens, minutes, saved] of [
+  const revision = [...shorter, reply('02:30', 'review', 42)];
+  for (const [log, fragment, tokens, minutes, saved, owner = 'review'] of [
+    [revision, shorter, 42, 1.5, '1.7,162'],
+    [shorter, revision, 42, 1.5, '1.7,162', 'a'],
+    [[...shorter, reply('02:00', 'review', 42)], shorter, 42, 1, '1.2,162'],
     [complete, shorter.slice(1), 42, 1.5, '1.7,162'],
     [complete, shorter, 42, 1.5, '1.7,162'],
     [[reply('00:20', 'old', 5), ...complete], shorter, 47, 1.5, '1.7,167'],
@@ -531,9 +535,9 @@ test('the board can show a worker log without adding it to an older save or rest
     for (const totals of ['5.0,100', saved]) {
       fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', totals)].join('\n'));
       const details = (await refresh()).projects[0].children[0].children;
-      assert.deepEqual(details.filter(n => n.rows.length).map(n => [n.label, n.rows[0].tokens]), [['Subagent review', tokens]]);
+      assert.deepEqual(details.filter(n => n.rows.length).map(n => [n.label, n.rows[0].tokens]), [['Subagent ' + owner, tokens]]);
       const restored = JSON.parse(await runWriter(request)).workers;
-      assert.deepEqual(restored.map(w => [w.id, w.tokens, w.turns, w.agentMinutes]), totals === saved ? [['review', tokens, 1, minutes]] : []);
+      assert.deepEqual(restored.map(w => [w.id, w.tokens, w.turns, w.agentMinutes]), totals === saved ? [[owner, tokens, 1, minutes]] : []);
     }
   }
   for (const prefix of [shorter, shorter.slice(1)]) for (const cutoff of ['04:00', '09:00']) {
@@ -590,16 +594,17 @@ test('a live save keeps historical worker details separate from new work', async
   const old = path.join(sub, 'agent-old.jsonl');
   fs.writeFileSync(file, [CSV_HEADER, boardRow(key)].join('\n'));
   fs.writeFileSync(transcript, turn('main', '00', '03', 120));
-  fs.writeFileSync(old, turn('prior', '01', '02', 31));
+  const second = '\n' + turn('second', '02', '03', 11);
+  fs.writeFileSync(old, turn('prior', '01', '02', 31) + second);
   const workers = JSON.parse(await runWriter(request)).workers;
   assert.deepEqual(workers, []);
   fs.appendFileSync(transcript, '\n' + turn('next', '04', '05', 33));
   fs.writeFileSync(path.join(sub, 'agent-running.jsonl'), [turn('prior', '01', '02', 31), turn('new', '05', '06', 11)].join('\n'));
   await runWriter({ file, key, projects, transcript, header: CSV_HEADER, workers, row: boardRow(key).replace(',1,5.0,100,', ',2,6.0,133,') });
   const read = () => JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8')).chat.agents;
-  assert.equal(read().find(w => w.id === 'old').logUsage?.tokens, 31);
+  assert.equal(read().find(w => w.id === 'old').logUsage?.tokens, 42);
   await runWriter({ indexThreads: true, dir, projects });
-  assert.deepEqual(read().filter(w => w.logUsage).map(w => [w.id, w.logUsage.tokens]), [['old', 31]]);
+  assert.deepEqual(read().filter(w => w.logUsage).map(w => [w.id, w.logUsage.tokens]), [['old', 42]]);
   assert.deepEqual(JSON.parse(await runWriter(request)).workers, []);
   const child = { id: 'running', started: '2026-10-01 10:05', turns: 1, tokens: 11, agentMinutes: 1 };
   for (const completed of [false, true]) {
@@ -621,6 +626,9 @@ test('a live save keeps historical worker details separate from new work', async
     fs.writeFileSync(old, prefix + turn('prior', '01', '02', 31));
     await runWriter({ indexThreads: true, dir, projects });
     assert.deepEqual(read().filter(w => w.logUsage).map(w => [w.id, w.logUsage.tokens]), [['old', 31]]);
+    fs.appendFileSync(old, second);
+    await runWriter({ indexThreads: true, dir, projects });
+    assert.deepEqual(read().filter(w => w.logUsage).map(w => [w.id, w.logUsage.turns, w.logUsage.tokens]), [['old', 2, 42]]);
     assert.deepEqual(JSON.parse(await runWriter(request)).workers, completed ? [child] : []);
   }
 });
