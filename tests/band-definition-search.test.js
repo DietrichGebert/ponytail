@@ -14,11 +14,14 @@ test('the startup grep keeps source definitions and skips HTML, bundles and vend
   });
   git(['init', '-q']);
 
-  const source = ['src/pricing.min.limit.ts', 'widget.mtsx', 'src/nested.min.js/utils.ts', 'cart.py', 'Vendor/tax.ts'];
+  const source = ['src/pricing.min.limit.ts', 'widget.mtsx', 'src/nested.min.js/utils.ts', 'cart.py', 'Vendor/tax.ts', 'lib/pricing.dart'];
   const skipped = ['saved.html', 'bundle.min.js', 'node_modules/lib/index.js', 'pkg/vendor/lib.ts', 'dist/bundle.ts'];
   for (const [i, file] of [...source, ...skipped].entries()) {
     fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
-    fs.writeFileSync(path.join(dir, file), file.endsWith('.py') ? 'def cart_total():\n' : `export const sample${i} = 1\n`);
+    let line = `export const sample${i} = 1\n`;
+    if (file.endsWith('.py')) line = 'def cart_total():\n';
+    if (file.endsWith('.dart')) line = 'String formatPrice(int cents) => cents.toString();\n';
+    fs.writeFileSync(path.join(dir, file), line);
   }
   git(['add', '-f', 'src/pricing.min.limit.ts', 'bundle.min.js']);
   const search = ['grep', '-I', '--untracked', '-nE', GREP_DEFS];

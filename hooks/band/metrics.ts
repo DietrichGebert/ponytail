@@ -8,8 +8,8 @@ export { DEF_PATH_ENV, DEF_PATHS, GREP_DEFS } from './definition-search.mjs'
 export { duration, elapsed, fmtTokens }
 
 // Same skip rules as ponytail-map.js: tests, vendored and generated code are not "reuse".
-const SKIP_DIR = /(^|\/)(node_modules|\.git|dist|build|out|vendor|venv|\.venv|__pycache__|coverage|\.next|target|migrations|fixtures|tests?|__tests__|spec)(\/|$)/
-const SKIP_FILE = /(^|\/)(test_[^/]*|[^/]*(_test|\.test|\.spec|\.gen|\.min|\.d)\.[a-z]+)$/
+const SKIP_DIR = /(^|\/)(node_modules|\.git|dist|build|out|vendor|venv|\.venv|__pycache__|coverage|\.next|target|migrations|fixtures|generated|tests?|__tests__|spec)(\/|$)/
+const SKIP_FILE = /(^|\/)(test_[^/]*|[^/]*(_test|\.test|\.spec|\.gen|\.g|\.freezed|\.min|\.d)\.[a-z]+)$/
 
 // Names too generic to say anything about reuse.
 const GENERIC = new Set(['main', 'init', 'run', 'get', 'set', 'test', 'setup', 'open', 'close', 'read', 'write', 'start', 'stop', 'load', 'save', 'update', 'create', 'delete', 'handle', 'render', 'index', 'new', 'call', 'apply'])
@@ -69,12 +69,14 @@ export function inProject(file: string, root: string): boolean {
   return f === r || f.startsWith(`${r}/`)
 }
 
-const TEST_CMD = /\b(npm (run )?test|pnpm (run )?test|yarn test|bun test|npx (jest|vitest)|jest|vitest|pytest|python3? -m pytest|go test|cargo test|mvn test|gradle test|rspec|phpunit|dotnet test|node --test|deno test|make test)\b/
+const TEST_CMD = /\b(npm (run )?test|pnpm (run )?test|yarn test|bun test|npx (jest|vitest)|jest|vitest|pytest|python3? -m pytest|go test|cargo test|mvn test|gradle test|rspec|phpunit|dotnet test|node --test|deno test|make test|dart (run )?test|flutter test)\b/
 
 export const isTestCommand = (command: string) => TEST_CMD.test(command)
 
-// Pass and fail counts from common runners: pytest, jest/vitest, cargo, node --test, TAP.
+// Pass and fail counts from common runners: pytest, jest/vitest, cargo, node --test, TAP, dart/flutter.
 export function testCounts(output: string): { passed?: number; failed?: number } {
+  const dart = [...output.matchAll(/(?:^|\s)(?=[+~-]\d)(?:\+(\d+))?(?:\s*~\d+)?(?:\s*-(\d+))?:\s*(?:All tests passed|Some tests failed)/g)].at(-1)
+  if (dart) return { passed: Number(dart[1] ?? 0), failed: Number(dart[2] ?? 0) }
   const num = (re: RegExp) => {
     const m = re.exec(output)
     return m ? Number(m[1]) : undefined
