@@ -429,6 +429,29 @@ test('the board indexes only recorded chats, their workers and benchmark series 
   assert.deepEqual(read(), {});
 });
 
+test('a live write without a thread index reads only its own session, and a full build indexes the rest', async t => {
+  const dir = tempDir(t), projects = path.join(dir, 'projects'), file = path.join(dir, 'shop.csv');
+  const index = path.join(dir, 'board-threads.json');
+  const folder = path.join(projects, 'shop'), sub = path.join(folder, 'chat', 'subagents'), transcript = path.join(folder, 'chat.jsonl');
+  const otherFolder = path.join(projects, 'other');
+  fs.mkdirSync(sub, { recursive: true });
+  fs.mkdirSync(otherFolder, { recursive: true });
+  fs.writeFileSync(transcript, '');
+  fs.writeFileSync(path.join(otherFolder, 'other.jsonl'), '');
+  const reply = { type: 'assistant', timestamp: '2026-10-01T10:01:00Z', message: { id: 'm', model: 'test', usage: { input_tokens: 5 } } };
+  fs.writeFileSync(path.join(sub, 'agent-one.jsonl'), JSON.stringify(reply));
+  const worker = { id: 'one', started: '2026-10-01 10:00', turns: 1, tokens: 5, agentMinutes: 1 };
+  const row = 'chat-1,2026-10-01 10:00,shop,task,1,1,2.0,10,0,,,,,,full,test,';
+  const otherRow = 'other-1,2026-10-01 10:00,other,task,1,1,1.0,5,0,,,,,,full,test,';
+  fs.writeFileSync(file, [CSV_HEADER, row, otherRow, ''].join('\n'));
+  await runWriter({ dir, file, header: CSV_HEADER, key: 'chat-1', row, transcript, workers: [worker], projects });
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(index, 'utf8'))), ['chat']);
+  const restored = JSON.parse(await runWriter({ read: true, file, key: 'chat-1', legacyKey: 'chat-1', claimLegacy: true, project: 'shop', projects }));
+  assert.deepEqual(restored.workers.map(w => [w.id, w.tokens]), [['one', 5]]);
+  await runWriter({ indexThreads: true, dir, projects });
+  assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(index, 'utf8'))).sort(), ['chat', 'other']);
+});
+
 test('a worker log ahead of its live save cannot replace completed usage on refresh', async t => {
   const dir = tempDir(t), projects = path.join(dir, 'projects'), folder = path.join(projects, 'shop');
   const sub = path.join(folder, 'chat', 'subagents'), transcript = path.join(folder, 'chat.jsonl');
