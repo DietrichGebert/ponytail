@@ -849,15 +849,17 @@ for (const error of [false, true]) test('copying a tagged worker keeps tool and 
   }
 });
 
-for (const mode of ['copied error', 'shared update', 'own wait']) test('a missing prompt preserves time for ' + mode, async t => {
+for (const mode of ['copied error', 'untagged error', 'shared update', 'own wait']) test('a missing prompt preserves time for ' + mode, async t => {
   const { write, workerSnapshots } = fixture(t);
   write('aaaa', parent);
   const prefix = [prompt('01:00', 'Work'), priced('01:20', 'shared', 31)].map(r => ({ ...r, agentId: 'owner' }));
   const owner = [...prefix], middle = [...prefix];
-  if (mode === 'copied error') {
+  if (mode.endsWith('error')) {
     const error = { type: 'assistant', uuid: 'local-error', timestamp: at('02:00'), agentId: 'owner', message: { model: '<synthetic>' } };
     owner.push(error);
-    middle.push(error, { ...priced('02:10', 'own', 11), agentId: 'middle' });
+    middle.push(error);
+    if (mode === 'untagged error') for (const r of owner) delete r.agentId;
+    else middle.push({ ...priced('02:10', 'own', 11), agentId: 'middle' });
   } else if (mode === 'shared update') {
     middle.push({ ...toolResult, agentId: 'middle' });
     write('aaaa/subagents/agent-middle', [...prefix, { ...priced('02:30', 'shared', 42), agentId: 'owner' }], 'tree');
@@ -878,7 +880,8 @@ for (const mode of ['copied error', 'shared update', 'own wait']) test('a missin
   for (const chat of await workerSnapshots()) {
     const active = chat.agents.filter(w => w.started || w.logUsage);
     assert.deepEqual(active.map(w => [w.id, (w.logUsage || w).agentMinutes * 60]).sort(),
-      mode === 'shared update' ? [['owner', 90]] : mode === 'copied error' ? [['middle', 10], ['owner', 60]]
+      mode === 'shared update' ? [['owner', 90]] : mode === 'untagged error' ? [['owner', 60]]
+        : mode === 'copied error' ? [['middle', 10], ['owner', 60]]
         : [['child', 40], ['middle', 60], ['owner', 60]]);
   }
 });

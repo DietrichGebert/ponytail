@@ -330,7 +330,8 @@ function clockTurn(prompt, work, source, dropped, main, agent, savedErrors) {
     if (reply(r) && r.message.id) return r.message.id;
     if (savedErrors?.has(r)) return savedErrors.get(r);
     const partial = main && partialError(r, firstModel?.message.id);
-    if (partial && main.has(partial)) return partial;
+    // A worker copy can lose its prompt without changing the error's ID and time.
+    if (partial && (eventId(r) || main.has(partial))) return partial;
     const scope = eventId(r) || prompt.uuid || r.agentId || prompt.agentId || firstModel?.message.id || source;
     return JSON.stringify(['agent-event', scope, prompt.timestamp, r.timestamp]);
   };
