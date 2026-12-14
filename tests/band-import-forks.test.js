@@ -715,14 +715,18 @@ for (const [action, own, other, expected] of [
   ['reply update', [priced('02:10', 'own', 7)], [priced('01:50', 'shared', 40), priced('02:00', 'child', 11)], [[47, 70], [11, 10]]],
   ['parent update', [priced('01:40', 'shared', 40), priced('02:10', 'own', 7)], [priced('01:50', 'child', 11), toolResult], [[47, 70], [11, 20]]],
   ['missing prompt', [priced('01:50', 'shared', 40)], [priced('02:20', 'child', 11)], [[40, 50], [11, 30]]],
+  ['missing tool prompt', [toolResult], [toolResult], [[31, 60]]],
+  ['sibling update', [priced('01:30', 'own', 7)], [priced('01:40', 'child', 11)], [[47, 30], [11, 20]]],
   ['shared follow-up', [priced('02:10', 'both', 7)], [toolResult, priced('02:10', 'both', 7), prompt('02:20', 'Next'), priced('02:50', 'child', 11)], [[38, 70], [11, 30]]],
 ]) {
   for (const id of ['a', 'z']) test(`shared reply time matches on import and resume with a ${action} (parent ${id})`, async t => {
     const { write, rows, board, dir, csv } = fixture(t);
     const source = write('aaaa', parent);
-    const shared = [prompt('01:00', 'Work'), priced('01:20', 'shared', 31)];
+    const shared = [prompt('01:00', 'Work'), priced(action === 'sibling update' ? '01:10' : '01:20', 'shared', 31)];
     const owner = [...shared, ...own], child = [...shared, ...other];
-    const total = 10 + expected[0][1] + expected[1][1];
+    const siblingLog = action === 'sibling update' && [...shared, priced('01:20', 'shared', 40)];
+    const total = expected.reduce((sum, [, seconds]) => sum + seconds, 10);
+    const missing = action.startsWith('missing');
     const copies = [child];
     if (action === 'reply update') copies.push([shared[0], ...other]);
     if (action === 'parent update') {
@@ -734,28 +738,36 @@ for (const [action, own, other, expected] of [
       assert.equal(sessionStats(parent, [[...shared, toolResult, last], [...shared, last]]).agentMs, 90000);
     }
     for (const log of copies) for (const order of [[owner, log], [log, owner]]) {
-      assert.equal(sessionStats(parent, order).agentMs, total * 1000);
+      assert.equal(sessionStats(parent, siblingLog ? [...order, siblingLog] : order).agentMs, total * 1000);
     }
     write('aaaa/subagents/agent-' + id, owner);
     const copy = write('aaaa/subagents/agent-child', child);
     fs.writeFileSync(copy.replace('.jsonl', '.meta.json'), JSON.stringify({ parentAgentId: id }));
+    if (siblingLog) {
+      const sibling = write('aaaa/subagents/agent-sibling', siblingLog);
+      fs.writeFileSync(sibling.replace('.jsonl', '.meta.json'), JSON.stringify({ parentAgentId: id }));
+    }
     run();
     const [row] = rows();
     assert.equal(row.agent_minutes, (total / 60).toFixed(1));
-    if (action === 'missing prompt') write('aaaa/subagents/agent-' + id, owner.slice(1));
+    if (missing) write('aaaa/subagents/agent-' + id, owner.slice(1));
     const projects = path.dirname(path.dirname(source));
     const restore = () => require('../hooks/band/threads').indexThreads(dir, projects, { key: row.key, restore: true });
     const snapshots = [await restore(), (await board()).aaaa];
     fs.unlinkSync(path.join(dir, 'import-usage', row.import_usage.slice(3) + '.json'));
     snapshots.push((await board()).aaaa);
-    if (action === 'missing prompt') {
+    if (missing || siblingLog) {
       fs.writeFileSync(path.join(dir, 'shop.csv'), csv().replace(row.import_usage, '').replace(',import,', ',full,'));
       snapshots.push(await restore());
     }
     for (const chat of snapshots) {
-      const stats = new Map(chat.agents.map(w => [w.id, w.logUsage || w]));
-      assert.deepEqual([id, 'child'].map(name => [stats.get(name).tokens, stats.get(name).agentMinutes * 60]), expected);
-      assert.deepEqual([stats.get(id).turns, stats.get('child').turns], [action === 'missing prompt' ? 0 : 1, 1]);
+      const active = chat.agents.filter(w => w.started || w.logUsage);
+      assert.deepEqual(active.map(w => w.id).sort(), [id, 'child'].slice(0, expected.length).sort());
+      for (const w of active) {
+        const stats = w.logUsage || w;
+        assert.deepEqual([stats.tokens, stats.agentMinutes * 60], expected[w.id === id ? 0 : 1]);
+        assert.equal(stats.turns, missing && w.id === id ? 0 : 1);
+      }
     }
   });
 }

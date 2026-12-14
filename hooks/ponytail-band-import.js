@@ -534,6 +534,16 @@ function workerRecords(copies, agent, booked, source) {
   const messages = new Map();
   for (const copy of copies) collectUsage(messages, copy);
   const records = mergeAgentCopies(copies);
+  // A leading tool result still identifies its worker when only a copy has the prompt.
+  const leadingTools = new Map();
+  let leading;
+  for (const r of records) {
+    if (startsTurn(r)) break;
+    if (r.type === 'assistant') leading = reply(r) && r.message.id;
+    else if (leading && toolResult(r) && Number.isFinite(ms(r))) {
+      leadingTools.set(leading, Math.max(leadingTools.get(leading) ?? -Infinity, ms(r)));
+    }
+  }
   if (booked.timed) {
     let firstModel;
     for (const r of records) {
@@ -580,7 +590,7 @@ function workerRecords(copies, agent, booked, source) {
     const time = ms(r);
     if (nextReply && Number.isFinite(time)) updates.push([nextReply, time]);
   }
-  return { agent, turns, messages, updates };
+  return { agent, turns, messages, updates, leadingTools };
 }
 
 function workerStats(worker, booked) {
@@ -596,13 +606,24 @@ function workerStats(worker, booked) {
   // The prompt and replies stay together. A copy can still own tool work after a shared reply.
   const timing = [...turns, ...borrowed].map(turn => {
     const intervals = [];
+    let through = -Infinity;
+    function extend(id, from) {
+      const last = usage(id)?.lastMs;
+      if (last > from) {
+        intervals.push([id, from, last]);
+        through = last;
+        booked.traces.push({ anchors: [[id, last]], times: [last] });
+      }
+    }
     for (let [id, from, to] of turn.intervals) {
       const owner = booked.owners.get(id);
+      from = Math.max(from, through);
       if (!booked.timed && owner?.start > from) from = owner.start;
       if (borrowed.has(turn) && owner?.log !== worker) continue;
       const tool = owner?.tool;
+      const leading = owner?.log.leadingTools.get(id) ?? -Infinity;
       if (tool) {
-        const split = tool.byAgent.get(owner.log.agent) ?? booked.lastReply.get(id);
+        const split = Math.max(tool.byAgent.get(owner.log.agent) ?? booked.lastReply.get(id), leading);
         if (owner.log !== worker) {
           from = Math.max(from, split);
           to = Math.min(to, tool.byAgent.get(agent) ?? -Infinity);
@@ -612,7 +633,7 @@ function workerStats(worker, booked) {
           to = Math.min(to, split);
         }
       } else if (borrowed.has(turn)) {
-        if (!booked.timed) to = Math.min(to, usage(id)?.lastMs ?? turn.anchors.get(id));
+        if (!booked.timed) to = Math.min(to, Math.max(usage(id)?.lastMs ?? turn.anchors.get(id), leading));
       } else if (owner && owner.log !== worker) {
         const last = booked.best?.get(id)?.lastMs ?? owner.turn.anchors.get(id);
         from = booked.timed ? to : Math.max(from, last);
@@ -621,22 +642,21 @@ function workerStats(worker, booked) {
         if (Number.isFinite(last) && last < turn.anchors.get(id)) to = Math.min(to, last);
       }
       if (from < to) intervals.push([id, from, to]);
+      // Another copy can extend this reply into the next interval in our own log.
+      if (booked.best && owner.log === worker && owner.turn === turn && !owner.reserved && to === turn.anchors.get(id)) {
+        extend(id, Math.max(from, to));
+      }
     }
     // A copy can contain the final update without the prompt that started its clock.
     const checkpoints = [];
-    let until = borrowed.has(turn)
+    const until = borrowed.has(turn)
       ? intervals.at(-1)?.[2] ?? turn.start
       : turn.intervals.at(-1)?.[2] ?? turn.end;
     if (booked.best && Number.isFinite(until)) for (const id of turn.anchors.keys()) {
-      const owner = booked.owners.get(id), last = usage(id)?.lastMs;
+      const owner = booked.owners.get(id);
       if (owner.turn !== turn || owner.log !== worker || owner.reserved) continue;
       for (const at of owner.checkpoints || []) checkpoints.push(at);
-      if (last > until) {
-        intervals.push([id, until, last]);
-        // A borrowed prompt has no parent turn to tell the child where its own work starts.
-        if (borrowed.has(turn)) booked.traces.push({ anchors: [[id, last]], times: [last] });
-        until = last;
-      }
+      extend(id, Math.max(through, until));
     }
     return { ...turn, intervals, checkpoints };
   });
