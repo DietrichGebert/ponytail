@@ -476,11 +476,11 @@ function workerLog(files, agent, booked) {
         // The next dated event proves when the preceding token counts were already present.
         while (pending.length) pending.pop().order = latest;
       }
-      if (prompt) { answered = false; continue; }
+      if (prompt) continue;
       const id = reply(r) && r.message.id;
       const order = Number.isFinite(at) ? latest : Infinity;
-      // A save can fall between distinct replies or before a tool result in the same turn.
-      if (answered || seen.has(id)) {
+      // The next prompt may already be saved while its first reply is still pending.
+      if (answered) {
         // Keep file order even if the clock moves back. Only the search uses this time.
         const revision = { at: latest, order, until, tokens, read: main => workerRecords([history.slice(0, i)], agent, main, source) };
         if (!Number.isFinite(at)) pending.push(revision);

@@ -661,24 +661,37 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
         const counts = new Map(), required = new Map();
         const budget = task.tokens - task.mainTokens;
         let remaining = budget;
+        // A shared reply contributes once, whichever copy supplies the saved count.
         for (const w of workers) {
-          if (!reuse.has(w)) continue;
-          const full = workerTokens(w.messages), need = task.tokens - (ceiling - full);
-          const possible = new Set([full]);
-          if (need <= 0) possible.add(0);
-          for (const { stats } of reuse.get(w)) if (stats.tokens >= need) possible.add(stats.tokens);
-          for (const r of w.revisions || []) if (r.tokens >= need) possible.add(r.tokens);
+          if (!reuse.has(w)) {
+            for (const { id, tokens } of w.changes || []) {
+              if (!counts.has(id)) counts.set(id, new Set());
+              counts.get(id).add(tokens);
+            }
+            continue;
+          }
+          const possible = new Set([workerTokens(w.messages)]);
+          for (const { stats } of reuse.get(w)) possible.add(stats.tokens);
+          for (const r of w.revisions || []) possible.add(r.tokens);
           counts.set(w, possible);
+        }
+        for (const [key, possible] of counts) {
+          let full = 0;
+          for (const n of possible) full = Math.max(full, n);
+          const need = task.tokens - (ceiling - full);
           if (need > 0) {
             let min = full;
-            for (const n of possible) min = Math.min(min, n);
-            required.set(w, min);
+            for (const n of possible) {
+              if (n < need) possible.delete(n);
+              else min = Math.min(min, n);
+            }
+            required.set(key, min);
             remaining -= min;
-          }
+          } else possible.add(0);
         }
         // A prefix must leave a total the other independent workers can actually supply.
         function otherTotals(worker) {
-          if (shared.size) return;
+          if (!reuse.has(worker)) return;
           let sums;
           for (const [w, values] of counts) {
             if (w === worker) continue;
@@ -694,7 +707,9 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
         // Walk updates backwards. Keep one prefix per worker and stop at the first exact match.
         const changes = workers.flatMap(w => {
           if (!w.revisions) return [];
-          const other = otherTotals(w), limit = remaining + (required.get(w) || 0);
+          const other = otherTotals(w);
+          let limit = remaining + (required.get(w) || 0);
+          if (!reuse.has(w)) for (const id of w.messages.keys()) limit += required.get(id) || 0;
           const updates = w.revisions.filter(r => r.until <= cutoff && r.tokens <= limit &&
             (!other || other.has(budget - r.tokens)));
           return updates.map(r => ({ ...r, w })).reverse();
