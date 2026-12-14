@@ -658,23 +658,45 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
           seen.set(id, tokens);
         }
         // Reserve the smallest possible contribution when the other logs cannot cover the save.
-        const required = new Map();
-        let remaining = task.tokens - task.mainTokens;
+        const counts = new Map(), required = new Map();
+        const budget = task.tokens - task.mainTokens;
+        let remaining = budget;
         for (const w of workers) {
           if (!reuse.has(w)) continue;
-          let min = workerTokens(w.messages);
-          const need = task.tokens - (ceiling - min);
-          if (need <= 0) continue;
-          for (const { stats } of reuse.get(w)) if (stats.tokens >= need) min = Math.min(min, stats.tokens);
-          for (const r of w.revisions || []) if (r.tokens >= need) min = Math.min(min, r.tokens);
-          required.set(w, min);
-          remaining -= min;
+          const full = workerTokens(w.messages), need = task.tokens - (ceiling - full);
+          const possible = new Set([full]);
+          if (need <= 0) possible.add(0);
+          for (const { stats } of reuse.get(w)) if (stats.tokens >= need) possible.add(stats.tokens);
+          for (const r of w.revisions || []) if (r.tokens >= need) possible.add(r.tokens);
+          counts.set(w, possible);
+          if (need > 0) {
+            let min = full;
+            for (const n of possible) min = Math.min(min, n);
+            required.set(w, min);
+            remaining -= min;
+          }
+        }
+        // A prefix must leave a total the other independent workers can actually supply.
+        function otherTotals(worker) {
+          if (shared.size) return;
+          let sums;
+          for (const [w, values] of counts) {
+            if (w === worker) continue;
+            if (!sums) { sums = values; continue; }
+            // shortcut: use the lower bound above 4096 combinations, split large sets if needed.
+            if (sums.size * values.size > 4096) return;
+            const next = new Set();
+            for (const s of sums) for (const n of values) if (s + n <= budget) next.add(s + n);
+            sums = next;
+          }
+          return sums || new Set([0]);
         }
         // Walk updates backwards. Keep one prefix per worker and stop at the first exact match.
         const changes = workers.flatMap(w => {
-          const budget = remaining + (required.get(w) || 0);
-          const updates = (w.revisions || []).filter(r => r.until <= cutoff &&
-            (workers.length === 1 ? r.tokens === budget : r.tokens <= budget));
+          if (!w.revisions) return [];
+          const other = otherTotals(w), limit = remaining + (required.get(w) || 0);
+          const updates = w.revisions.filter(r => r.until <= cutoff && r.tokens <= limit &&
+            (!other || other.has(budget - r.tokens)));
           return updates.map(r => ({ ...r, w })).reverse();
         });
         // A shared reply can change between files without either file containing two versions.

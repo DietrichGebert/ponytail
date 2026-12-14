@@ -653,7 +653,11 @@ function workerStats(worker, booked) {
     count++;
     for (const id of turn.anchors.keys()) {
       const owner = booked.owners.get(id);
-      if (owned.has(id) && owner.log === worker && Number.isFinite(owner.start)) start = Math.min(start, owner.start);
+      if (owned.has(id) && owner.log === worker && Number.isFinite(owner.start)) {
+        start = Math.min(start, owner.start);
+        // An undated reply cannot finish before its own prompt.
+        end = Math.max(end, owner.start);
+      }
     }
     add(turn.anchors.keys(), turn.trace);
   }
