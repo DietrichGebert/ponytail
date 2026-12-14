@@ -399,7 +399,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       entry.logUsage = { started, turns, tokens, agentMinutes };
       entry.model ??= detail.model;
     }
-    const main = booked?.timeline && (workers.length > 1 || workers[0]?.versions) && booked.mainTokens <= task.tokens
+    const main = booked?.timeline && (workers.length > 1 || workers[0]?.versions || workers[0]?.revisions) && booked.mainTokens <= task.tokens
       && { claimed: new Map(booked.claimed), traces: booked.traces.slice() };
     for (const worker of ordered(workers, booked)) {
       const saved = completed.get(worker.agent);
@@ -437,13 +437,25 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
           const order = prior && (log.end - prior.end || log.tokens - prior.tokens || log.elapsed - prior.elapsed);
           if (Number.isFinite(log.end) && (!prior || order < 0)) earliest.set(w.agent, log);
           candidates.push(new Map([[w.agent, log]]));
-        } else if ([...w.messages].some(([id, m]) => !main.claimed.has(id) && booked.best.get(id) !== m)) {
+        } else if (booked.best && [...w.messages].some(([id, m]) => !main.claimed.has(id) && booked.best.get(id) !== m)) {
           candidates.push(new Map([[w.agent, w]]));
         }
       }
       // Check workers from the same snapshot together before mixing copies.
       const groups = [...worktrees.values(), earliest].filter(group => group.size > 1);
-      for (const group of [...groups, new Map(), ...candidates]) {
+      function* snapshots() {
+        yield* groups;
+        yield new Map();
+        yield* candidates;
+        // Walk updates backwards. Keep one prefix per worker and stop at the first exact match.
+        const changes = workers.flatMap(w => (w.revisions || []).map(r => ({ ...r, w })));
+        const earlier = new Map();
+        for (const { w, read } of changes.sort((a, b) => b.at - a.at)) {
+          earlier.set(w.agent, { ...read(main), parents: w.parents, whole: w.whole || w });
+          yield earlier;
+        }
+      }
+      for (const group of snapshots()) {
         const prefer = group.size === 1 ? group.keys().next().value : undefined;
         const original = { original: true, prefer, claimed: new Map(main.claimed),
           traces: main.traces.slice(), timeline: [], best: booked.best };

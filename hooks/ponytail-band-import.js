@@ -460,6 +460,17 @@ function workerLog(files, agent, booked) {
       worker.versions = versions.map((v, i) => ({ ...v, folder: path.dirname(files[i]) }));
     }
   }
+  // An older save can end between updates of one reply in the same file.
+  if (booked.timeline) for (const copy of worker.versions ? saved : [saved[0]]) {
+    const seen = new Set();
+    for (const [i, r] of copy.entries()) {
+      if (!reply(r) || !r.message.id) continue;
+      if (seen.has(r.message.id)) {
+        (worker.revisions ??= []).push({ at: ms(r), read: main => workerRecords([copy.slice(0, i)], agent, main, source) });
+      }
+      seen.add(r.message.id);
+    }
+  }
   // Later updates to the same reply can replace the original zero in the merged log.
   if (booked.tokens) for (const copy of saved) for (const r of copy) {
     if (!reply(r) || booked.tokens.get(r.message.id) !== 0) continue;
@@ -467,9 +478,10 @@ function workerLog(files, agent, booked) {
     if (!hasTokenCount(usage)) continue;
     // A fork may retain only the last update of a reply paid for in the parent.
     const ranges = booked.timed && booked.work.get(id);
-    const time = ms(r);
-    const first = Math.min(booked.firstReply.get(id) ?? Infinity, Number.isFinite(time) ? time : Infinity);
-    if (tokenCount(usage) === 0 || (ranges?.length && ranges.every(([from]) => from >= first))) booked.measuredZero.add(id);
+    const times = booked.replyTimes.get(id);
+    if (tokenCount(usage) === 0 || (times?.seen.has(ms(r)) && ranges?.length && ranges.every(([from]) => from >= times.first))) {
+      booked.measuredZero.add(id);
+    }
   }
   if (saved.some((rows, i) => rows.length !== copies[i].length)) worker.whole = workerRecords(copies, agent, booked, source);
   return worker;
@@ -633,9 +645,13 @@ function workerReceipt({ raw: row, turns, level }, dir, sources, session, liveSa
   const tokens = saved ? new Map() : undefined, main = new Map(), traces = [];
   const legacyCopies = [];
   for (const item of saved?.items || []) if (Array.isArray(item)) tokens.set(item[0], item[1]);
-  const firstReply = new Map();
+  const replyTimes = new Map();
   if (saved?.timeMatches) for (const { anchors } of saved.agentTraces) for (const [id, at] of anchors) {
-    if (tokens.get(id) === 0) firstReply.set(id, Math.min(firstReply.get(id) ?? Infinity, at));
+    if (tokens.get(id) !== 0) continue;
+    if (!replyTimes.has(id)) replyTimes.set(id, { first: at, seen: new Set() });
+    const times = replyTimes.get(id);
+    times.seen.add(at);
+    times.first = Math.min(times.first, at);
   }
   // Match a local error only when its scope and timestamp identify one saved event.
   const events = new Map();
@@ -737,7 +753,7 @@ function workerReceipt({ raw: row, turns, level }, dir, sources, session, liveSa
     }
   }
   return { tokens, mainTokens, mainMs, cutoffMs, logOnly, timeline: saved || logOnly ? undefined : [],
-    savedError, claimed: main, traces, work: saved?.agentWork, timed: saved?.timeMatches, firstReply, measuredZero: saved && new Set() };
+    savedError, claimed: main, traces, work: saved?.agentWork, timed: saved?.timeMatches, replyTimes, measuredZero: saved && new Set() };
 }
 
 function sessionStats(records, subagentRecords = [], sessionId = '') {

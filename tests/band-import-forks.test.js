@@ -946,6 +946,22 @@ test('reply history stays outside the engine board size limit', t => {
   assert.deepEqual(rows().map(r => +r.tokens_total), [1110, 1110]);
 });
 
+test('a later update cannot verify missing tokens across the idle limit', async t => {
+  const { write, board } = fixture(t);
+  write('aaaa', parent);
+  function log(second) {
+    const first = priced('31:0' + second, 'worker' + second, 0);
+    delete first.message.usage;
+    return [prompt('01:00', 'Work'), first,
+      { type: 'user', timestamp: at('32:0' + second), message: { content: [{ type: 'tool_result' }] } }];
+  }
+  for (const n of [0, 1]) write('aaaa/subagents/agent-w' + n, log(n));
+  run();
+  for (const n of [0, 1]) write('aaaa/subagents/agent-w' + n, [...log(n), priced('32:30', 'worker' + n, 42)]);
+  const agents = (await board()).aaaa.agents;
+  assert.deepEqual(agents.map(w => [w.started, w.logUsage?.tokens, w.logUsage?.agentMinutes]), [[null, null, 31], [null, null, 1]]);
+});
+
 test('a receipt keeps a zero-token turn past the idle limit', async t => {
   const { write, board, rows, dir } = fixture(t);
   write('aaaa', parent);
