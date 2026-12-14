@@ -561,7 +561,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     function matches(timeline) {
       const saved = matchSavedTurns(timeline, task);
       if (!saved) return false;
-      // An exact sum can still skip an earlier reply hidden by a later update. Keep it as a fallback.
+      // Another reply or tool result can keep an earlier turn open past this save.
       let until = -Infinity;
       for (const stats of saved.values()) until = Math.max(until, stats.end);
       const claimed = new Set();
@@ -570,8 +570,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       }
       if (!match || claimed.size > match.count) match = { saved, timeline, count: claimed.size };
       for (const [id, m] of booked.best || workers[0]?.messages || []) {
-        if (m.firstMs >= until || m.lastMs < until || main?.claimed.has(id)) continue;
-        if (!claimed.has(id)) return false;
+        if (m.firstMs < until && !main?.claimed.has(id) && !claimed.has(id)) return false;
       }
       match = { saved, timeline };
       return true;
@@ -635,11 +634,19 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
         if (shared.size) yield new Map();
         yield* candidates;
         // Walk updates backwards. Keep one prefix per worker and stop at the first exact match.
+        const finished = workers.flatMap(w => w.unordered ? [] : reuse.get(w)?.slice(-1) || [])
+          .sort((a, b) => a.stats.end - b.stats.end);
         const changes = workers.flatMap(w => {
           let updates = w.revisions || [];
-          // Skip impossible prefixes before rebuilding timing. Other workers can fill a shortfall.
-          if (!w.unordered) updates = updates.filter(r => workers.length === 1
-            ? task.mainTokens + r.tokens === task.tokens : task.mainTokens + r.tokens <= task.tokens);
+          // Earlier independent workers already spent part of this prefix's token budget.
+          let budget = task.tokens - task.mainTokens, i = 0;
+          if (!w.unordered) updates = updates.filter(r => {
+            while (i < finished.length && finished[i].stats.end < r.lastReply) {
+              const { agent, stats } = finished[i++];
+              if (agent !== w.agent) budget -= stats.tokens;
+            }
+            return workers.length === 1 ? r.tokens === budget : r.tokens <= budget;
+          });
           return updates.map(r => ({ ...r, w })).reverse();
         });
         // A shared reply can change between files without either file containing two versions.

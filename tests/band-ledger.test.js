@@ -540,7 +540,9 @@ test('the board can show a worker log without adding it to an older save or rest
   // A later update can make the first turn and another worker add up to the whole save.
   write(siblings[0], [prompt('01:00'), reply('02:00', 'other', 9), reply('02:30', 'other', 19)]);
   fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '2.2,144')].join('\n'));
-  for (const update of [[], [reply('03:00', 'second', 29)]]) {
+  const tool = { ...prompt('02:10'), message: { content: [{ type: 'tool_result' }] } };
+  for (const update of [[], [reply('03:00', 'second', 29)], [reply('03:00', 'next', 29)],
+    [{ ...tool, timestamp: prompt('03:00').timestamp }]]) {
     write(copies[0], [prompt('00:15'), reply('00:45', 'first', 5), prompt('01:00'), reply('01:30', 'second', 10), ...update]);
     const saved = JSON.parse(await runWriter(request)).workers;
     assert.deepEqual(saved.map(w => [w.id, w.tokens, w.turns, w.agentMinutes]).sort(), [['a', 9, 1, 1], ['review', 15, 2, 1]]);
@@ -728,7 +730,6 @@ test('the board can show a worker log without adding it to an older save or rest
     assert.deepEqual(details.find(n => n.label === 'Subagent a').rows.map(r => r.tokens), [11]);
     assert.deepEqual(JSON.parse(await runWriter(request)).workers.map(w => [w.id, w.tokens, w.turns, w.agentMinutes]), [['review', 31, 1, 1]]);
   }
-  const tool = { ...prompt('02:10'), message: { content: [{ type: 'tool_result' }] } };
   write(longer, [...main, shorter[1], tool]);
   const tail = (await refresh()).projects[0].children[0].children.find(n => n.label === 'Subagent a');
   assert.deepEqual(tail.rows.map(r => [r.tokens, r.agentMinutes * 60]), [[0, 10]]);
