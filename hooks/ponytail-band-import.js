@@ -8,6 +8,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { createHash } = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
 const { StringDecoder } = require('string_decoder');
 const { getClaudeDir } = require('./ponytail-config');
 const { atomicWrite, updateLedger, ledgerRows, rowKey, csvField, importUsageRef } = require('./band/ledger');
@@ -453,8 +454,15 @@ function workerLog(files, agent, booked) {
     });
   });
   const worker = workerRecords(saved, agent, booked, source);
-  if (booked.timeline && saved.length > 1) worker.versions = saved.map((copy, i) =>
-    ({ ...workerRecords([copy], agent, booked, source), folder: path.dirname(files[i]) }));
+  if (booked.timeline && saved.length > 1) {
+    const versions = saved.map(copy => workerRecords([copy], agent, booked, source));
+    if (versions.some(v => !isDeepStrictEqual(v, worker))) {
+      worker.versions = versions.map((v, i) => ({ ...v, folder: path.dirname(files[i]) }));
+    }
+  }
+  if (booked.tokens) for (const [id, message] of worker.messages) {
+    if (booked.tokens.get(id) === 0 && hasTokenCount(message.usage)) booked.measuredZero.add(id);
+  }
   if (saved.some((rows, i) => rows.length !== copies[i].length)) worker.whole = workerRecords(copies, agent, booked, source);
   return worker;
 }
@@ -509,7 +517,7 @@ function workerRecords(copies, agent, booked, source) {
 
 function workerStats(worker, booked) {
   const { agent, turns, messages } = worker;
-  const usage = booked.original && booked.timeline ? messages : booked.best || messages;
+  const usage = booked.original ? messages : booked.best || messages;
   // A copied prompt can prove timing for the parent without creating a turn in its log.
   const borrowed = new Set();
   for (const id of messages.keys()) {
@@ -602,7 +610,7 @@ function workerStats(worker, booked) {
   }
   if (!Number.isFinite(start) || (!tokens && !agentMs && !count)) return;
   // Import receipts also store zero for a reply with no token fields.
-  if (booked.tokens && !tokens && [...billable.values()].some(m => !hasTokenCount(m.usage))) tokens = null;
+  if (booked.tokens && !tokens && [...billable.keys()].some(id => !booked.measuredZero.has(id))) tokens = null;
   for (const id of owned) booked.claimed.set(id, (booked.claimed.get(id) || []).concat(earned.get(id) || []));
   for (const turn of active) booked.traces.push(turn.trace);
   return snapshot();
@@ -717,7 +725,7 @@ function workerReceipt({ raw: row, turns, level }, dir, sources, session, liveSa
     }
   }
   return { tokens, mainTokens, mainMs, cutoffMs, logOnly, timeline: saved || logOnly ? undefined : [],
-    savedError, claimed: main, traces, work: saved?.agentWork, timed: saved?.timeMatches };
+    savedError, claimed: main, traces, work: saved?.agentWork, timed: saved?.timeMatches, measuredZero: saved && new Set() };
 }
 
 function sessionStats(records, subagentRecords = [], sessionId = '') {

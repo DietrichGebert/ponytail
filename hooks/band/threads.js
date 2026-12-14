@@ -356,8 +356,8 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       });
       // Choose the most complete turn for each reply. A missing prompt affects only that turn.
       const version = book.original ? -1 : 1;
-      const compare = (a, b, log, prior) => a.start - b.start
-        || Number(log.agent === book.prefer) - Number(prior.agent === book.prefer)
+      const compare = (a, b, log, prior, prefer) => a.start - b.start
+        || Number(log.agent === prefer) - Number(prior.agent === prefer)
         || version * (a.anchors.size - b.anchors.size)
         || bySize(prior, log) || version * (a.end - b.end || a.tokens - b.tokens);
       if (!book.tokens && list.length > 1) book.best ??= combinedMessages(list);
@@ -367,7 +367,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
         // A descendant can retain a closer prompt even when the parent owns the reply.
         if (old && turn.start > old.start) old.start = turn.start;
         if (old && (old.log.parents.size < log.parents.size || (!book.logOnly && completed.has(old.log.agent) && !completed.has(log.agent)))) continue;
-        if (!old || compare(turn, old.turn, log, old.log) > 0) {
+        if (!old || compare(turn, old.turn, log, old.log, book.saved?.get(id) || book.prefer) > 0) {
           book.owners.set(id, { log, turn, start: turn.start, reserved: book.claimed.has(id) });
         }
       }
@@ -442,7 +442,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
         if (!matchSavedTurns(agents, original.timeline, task)) continue;
         booked.timeline = original.timeline;
         // A matching save can predate other workers. Show their full logs after reserving that save.
-        history = { ...main, original: true, prefer };
+        history = main;
         for (const entry of agents.values()) delete entry.logUsage;
         break;
       }
@@ -450,10 +450,14 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     if (history) {
       // Reserve saved turns first, then assign later replies before children can claim copies.
       fitWorkers([...agents.values()], task, false, false);
+      history.saved = new Map();
       for (const { agent, stats, claims, trace } of booked.timeline) {
         const saved = agents.get(agent);
         if (!saved.started || stats.turns > saved.turns) continue;
-        for (const [id, ranges] of claims) history.claimed.set(id, (history.claimed.get(id) || []).concat(ranges));
+        for (const [id, ranges] of claims) {
+          history.saved.set(id, agent);
+          history.claimed.set(id, (history.claimed.get(id) || []).concat(ranges));
+        }
         if (trace) history.traces.push(trace);
       }
       for (const log of ordered(workers.map(w => w.whole || w), history)) {

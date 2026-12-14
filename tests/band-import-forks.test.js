@@ -942,6 +942,11 @@ test('a receipt keeps a zero-token turn past the idle limit', async t => {
   const other = agents.find(w => w.id === 'other');
   assert.deepEqual([other.logUsage?.turns, other.logUsage?.tokens, other.logUsage?.agentMinutes], [1, null, 0]);
   assert.ok(!other.started);
+  const copy = write('aaaa/subagents/agent-copy', [prompt('01:00', 'Work'), priced('31:01', 'missing', 0)]);
+  fs.writeFileSync(copy.replace('.jsonl', '.meta.json'), JSON.stringify({ parentAgentId: 'other' }));
+  const updated = (await board()).aaaa.agents;
+  assert.equal(updated.find(w => w.id === 'other').tokens, 0);
+  assert.ok(!updated.find(w => w.id === 'copy').started);
 });
 
 test('a missing import receipt leaves worker logs visible only on the board', async t => {

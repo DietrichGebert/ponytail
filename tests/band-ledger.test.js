@@ -477,6 +477,8 @@ test('the board can show a worker log without adding it to an older save or rest
     write(log, worker);
     return log;
   });
+  const { workerLog } = require('../hooks/ponytail-band-import');
+  assert.equal(workerLog(copies, 'review', { timeline: [] }).versions, undefined);
   const refresh = async () => {
     await runWriter({ indexThreads: true, dir, projects });
     const { chat } = JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8'));
@@ -543,6 +545,12 @@ test('the board can show a worker log without adding it to an older save or rest
     const nodes = (await refresh()).projects[0].children[0].children;
     assert.deepEqual(nodes.find(n => n.fromLog)?.rows.map(r => [r.tokens, r.agentMinutes]), [[28, 1.5]]);
     assert.deepEqual(JSON.parse(await runWriter(request)).workers.map(w => [w.id, w.tokens]), [['review', 31]]);
+    // Choosing an older save must not split an unrelated later turn between two workers.
+    write(siblings[j], [...other, reply('02:30', 'extra', 11)]);
+    write(third, other);
+    const later = (await refresh()).projects[0].children[0].children.filter(n => n.fromLog);
+    assert.deepEqual(later.map(n => [n.label, n.rows[0].tokens, n.rows[0].agentMinutes]), [['Subagent a', 28, 1.5]]);
+    fs.unlinkSync(third);
   }
   for (const copy of siblings) fs.unlinkSync(copy);
   for (const [left, right] of [[shorter, revision], [revision, shorter]]) {
