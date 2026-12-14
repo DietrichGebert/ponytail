@@ -163,13 +163,13 @@ def rewrite_gateway_command(event: Any = None, gateway: Any = None, **_: Any) ->
     text = str(getattr(event, "text", "") or "").strip()
     if not text.startswith("/"):
         return None
-    head, _, rest = text[1:].partition(" ")
+    head, *rest = re.split(r"\s+", text[1:], maxsplit=1)
     command = head.replace("_", "-").lower()
     if command not in SKILL_COMMANDS:
         return None
     if _slash_access_denied(event, gateway, command):
         return None
-    return {"action": "rewrite", "text": _skill_prompt(command, rest)}
+    return {"action": "rewrite", "text": _skill_prompt(command, rest[0] if rest else "")}
 
 
 def _handle_mode_command(raw_args: str) -> str:
