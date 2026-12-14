@@ -42,7 +42,17 @@ function fixture(t) {
     await require('../hooks/band/threads').indexThreads(dir, path.join(claude, 'projects'));
     return JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8'));
   }
-  return { write, rows, csv, dir, board };
+  async function workerSnapshots() {
+    const projects = path.join(claude, 'projects'), [row] = rows();
+    const restore = () => require('../hooks/band/threads').indexThreads(dir, projects, { key: row.key, restore: true });
+    const snapshots = [await restore(), (await board()).aaaa];
+    fs.unlinkSync(path.join(dir, 'import-usage', row.import_usage.slice(3) + '.json'));
+    snapshots.push((await board()).aaaa);
+    fs.writeFileSync(path.join(dir, 'shop.csv'), csv().replace(row.import_usage, '').replace(',import,', ',full,'));
+    snapshots.push(await restore());
+    return snapshots;
+  }
+  return { write, rows, csv, dir, board, workerSnapshots };
 }
 
 test('subagent work adds 300 seconds to one main turn, including across transcript copies', async t => {
@@ -761,8 +771,8 @@ for (const [action, own, other, expected] of [
   ['shared follow-up', [priced('02:10', 'both', 7)], [toolResult, priced('02:10', 'both', 7), prompt('02:20', 'Next'), priced('02:50', 'child', 11)], [[38, 70], [11, 30]]],
 ]) {
   for (const id of ['a', 'z']) test(`shared reply time matches on import and resume for ${action} (parent ${id})`, async t => {
-    const { write, rows, board, dir, csv } = fixture(t);
-    const source = write('aaaa', parent);
+    const { write, rows, workerSnapshots } = fixture(t);
+    write('aaaa', parent);
     const shared = [prompt('01:00', 'Work'), priced(action === 'sibling update' ? '01:10' : '01:20', 'shared', 31)];
     if (action.includes('undated')) delete shared[1].timestamp;
     const owner = [...shared, ...own], child = [...shared, ...other];
@@ -800,16 +810,7 @@ for (const [action, own, other, expected] of [
       write('aaaa/subagents/agent-child', [...child, { ...priced('02:40', 'unrelated', 123), agentId: id }]);
     }
     if (missing) write('aaaa/subagents/agent-' + missing, (missing === id ? owner : child).slice(1));
-    const projects = path.dirname(path.dirname(source));
-    const restore = () => require('../hooks/band/threads').indexThreads(dir, projects, { key: row.key, restore: true });
-    const snapshots = [await restore(), (await board()).aaaa];
-    fs.unlinkSync(path.join(dir, 'import-usage', row.import_usage.slice(3) + '.json'));
-    snapshots.push((await board()).aaaa);
-    if (missing || siblingLog || action.startsWith('undated')) {
-      fs.writeFileSync(path.join(dir, 'shop.csv'), csv().replace(row.import_usage, '').replace(',import,', ',full,'));
-      snapshots.push(await restore());
-    }
-    for (const chat of snapshots) {
+    for (const chat of await workerSnapshots()) {
       const active = chat.agents.filter(w => w.started || w.logUsage);
       assert.deepEqual(active.map(w => w.id).sort(), [id, 'child'].slice(0, expected.length).sort());
       for (const w of active) {
@@ -849,8 +850,8 @@ for (const error of [false, true]) test('copying a tagged worker keeps tool and 
 });
 
 for (const mode of ['copied error', 'shared update', 'own wait']) test('a missing prompt preserves time for ' + mode, async t => {
-  const { write, rows, board, dir, csv } = fixture(t);
-  const source = write('aaaa', parent);
+  const { write, workerSnapshots } = fixture(t);
+  write('aaaa', parent);
   const prefix = [prompt('01:00', 'Work'), priced('01:20', 'shared', 31)].map(r => ({ ...r, agentId: 'owner' }));
   const owner = [...prefix], middle = [...prefix];
   if (mode === 'copied error') {
@@ -874,18 +875,31 @@ for (const mode of ['copied error', 'shared update', 'own wait']) test('a missin
   run();
   if (mode === 'shared update') write('aaaa/subagents/agent-owner', owner.slice(1));
   else write('aaaa/subagents/agent-middle', middle.slice(1));
-  const projects = path.dirname(path.dirname(source)), [row] = rows();
-  const restore = () => require('../hooks/band/threads').indexThreads(dir, projects, { key: row.key, restore: true });
-  const snapshots = [await restore(), (await board()).aaaa];
-  fs.unlinkSync(path.join(dir, 'import-usage', row.import_usage.slice(3) + '.json'));
-  snapshots.push((await board()).aaaa);
-  fs.writeFileSync(path.join(dir, 'shop.csv'), csv().replace(row.import_usage, '').replace(',import,', ',full,'));
-  snapshots.push(await restore());
-  for (const chat of snapshots) {
+  for (const chat of await workerSnapshots()) {
     const active = chat.agents.filter(w => w.started || w.logUsage);
     assert.deepEqual(active.map(w => [w.id, (w.logUsage || w).agentMinutes * 60]).sort(),
       mode === 'shared update' ? [['owner', 90]] : mode === 'copied error' ? [['middle', 10], ['owner', 60]]
         : [['child', 40], ['middle', 60], ['owner', 60]]);
+  }
+});
+
+for (const missing of ['owner', 'child']) test('an undated shared reply survives a missing prompt on ' + missing, async t => {
+  const { write, workerSnapshots } = fixture(t);
+  write('aaaa', parent);
+  const shared = [prompt('01:00', 'Work'), priced('01:20', 'shared', 31)].map(r => ({ ...r, agentId: 'owner' }));
+  delete shared[1].timestamp;
+  const owner = [...shared], child = [...shared, { ...priced('01:45', 'own', 11), agentId: 'child' }];
+  if (missing === 'child') owner.push({ ...priced('01:20', 'shared', 42), agentId: 'owner' });
+  write('aaaa/subagents/agent-owner', owner);
+  const copy = write('aaaa/subagents/agent-child', child);
+  fs.writeFileSync(copy.replace('.jsonl', '.meta.json'), JSON.stringify({ parentAgentId: 'owner' }));
+  run();
+  write('aaaa/subagents/agent-' + missing, (missing === 'owner' ? owner : child).slice(1));
+  for (const chat of await workerSnapshots()) {
+    assert.deepEqual(chat.agents.map(w => {
+      const u = w.logUsage || w;
+      return [w.id, u.tokens, u.agentMinutes * 60, u.turns];
+    }).sort(), missing === 'owner' ? [['child', 11, 45, 1], ['owner', 31, 0, 0]] : [['child', 11, 25, 0], ['owner', 42, 20, 1]]);
   }
 });
 

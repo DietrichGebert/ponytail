@@ -635,15 +635,16 @@ function workerRecords(copies, agent, booked, source) {
   for (const { prompt, work } of transcriptTurns(records, startsTurn, missing)) {
     const turn = clockTurn(prompt, work, source, undefined, booked.claimed, agent);
     if (!turn) continue;
-    // The first dated tool result can survive without its prompt or the reply's timestamp.
+    // A copy can date the reply immediately before the first surviving timestamp.
     if (!Number.isFinite(ms(prompt))) {
       const first = work.findIndex(r => Number.isFinite(ms(r)));
-      if (first > 0 && toolResult(work[first])) {
+      if (first > 0) {
         const id = work[first - 1].message?.id, to = ms(work[first]);
         if (turn.anchors.get(id) === -Infinity) {
-          const range = booked.work?.get(id)?.find(([a, b]) => a < to && b >= to);
+          const tool = toolResult(work[first]);
+          const range = tool && booked.work?.get(id)?.find(([a, b]) => a < to && b >= to);
           if (range) turn.intervals.unshift([id, range[0], to, work[first].agentId]);
-          else turn.wait = [id, to];
+          else if (tool || reply(work[first])) turn.wait = [id, to, tool ? id : work[first].message.id];
         }
       }
     }
@@ -746,8 +747,10 @@ function workerStats(worker, booked) {
     }
     let spans = turn.intervals;
     if (turn.wait) {
-      const [id, to] = turn.wait, from = booked.owners.get(id)?.start;
-      if (from < to) spans = [[id, from, to], ...spans];
+      const [prior, to, id] = turn.wait;
+      const last = booked.best?.get(prior)?.lastMs;
+      const from = Number.isFinite(last) ? last : booked.owners.get(prior)?.start;
+      if (id && from < to) spans = [[id, from, to], ...spans];
     }
     for (let [id, from, to, toolAgent] of spans) {
       if (toolAgent && toolAgent !== agent && !borrowed.has(turn)) continue;
@@ -815,6 +818,12 @@ function workerStats(worker, booked) {
     const claims = booked.timeline ? [] : undefined;
     for (const id of ids) {
       if (!pending.delete(id)) continue;
+      const owner = booked.owners.get(id);
+      if (owner?.log === worker && Number.isFinite(owner.start)) {
+        start = Math.min(start, owner.start);
+        // An undated reply cannot finish before its own prompt.
+        end = Math.max(end, owner.start);
+      }
       const message = billable.get(id), ranges = earned.get(id) || [];
       claims?.push([id, ranges, message]);
       for (const [from, to] of ranges) {
@@ -836,14 +845,6 @@ function workerStats(worker, booked) {
   if (leading.size) add(leading);
   for (const turn of active) {
     count++;
-    for (const id of turn.anchors.keys()) {
-      const owner = booked.owners.get(id);
-      if (owned.has(id) && owner.log === worker && Number.isFinite(owner.start)) {
-        start = Math.min(start, owner.start);
-        // An undated reply cannot finish before its own prompt.
-        end = Math.max(end, owner.start);
-      }
-    }
     add(turn.anchors.keys(), turn.trace);
   }
   // Import receipts also store zero for a reply with no token fields.
