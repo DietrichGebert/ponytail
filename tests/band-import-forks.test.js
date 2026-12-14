@@ -738,6 +738,31 @@ for (const [original, copy] of [['a', 'b'], ['z', 'a']]) {
 }
 
 const toolResult = { type: 'user', timestamp: at('02:00'), message: { content: [{ type: 'tool_result' }] } };
+test('a partial copy cannot charge a shared tool wait to the next reply', async t => {
+  const { write, rows, workerSnapshots } = fixture(t);
+  const prefix = [prompt('01:00', 'Work'), priced('01:20', 'shared', 31)];
+  const tool = { ...toolResult, timestamp: at('01:30') }, next = priced('01:35', 'next', 11);
+  const owner = [...prefix, tool, priced('01:40', 'own', 7)];
+  const child = [...prefix, tool, next];
+  const copy = [...prefix, next, { ...toolResult, timestamp: at('01:45') }];
+  for (const order of [[owner, copy, child], [owner, child, copy], [copy, child, owner],
+    [copy, owner, child], [child, copy, owner], [child, owner, copy]]) {
+    assert.equal(sessionStats(parent, order).agentMs, 65000);
+  }
+  write('aaaa', parent);
+  write('aaaa/subagents/agent-a', owner);
+  for (const [name, records, parentAgentId] of [['b', copy, 'c'], ['c', child, 'a']]) {
+    const file = write('aaaa/subagents/agent-' + name, records);
+    fs.writeFileSync(file.replace('.jsonl', '.meta.json'), JSON.stringify({ parentAgentId }));
+  }
+  run();
+  assert.equal(rows()[0].agent_minutes, '1.1');
+  for (const chat of await workerSnapshots()) {
+    assert.deepEqual(chat.agents.map(w => [w.id, (w.logUsage || w).agentMinutes * 60]).sort(),
+      [['a', 40], ['b', 10], ['c', 5]]);
+  }
+});
+
 for (const [action, own, other, expected] of [
   ['parent tool wait', [toolResult], [priced('01:50', 'child', 11)], [[31, 60], [11, 30]]],
   ['child tool wait', [priced('01:50', 'own', 7)], [toolResult, priced('02:10', 'child', 11)], [[38, 50], [11, 50]]],

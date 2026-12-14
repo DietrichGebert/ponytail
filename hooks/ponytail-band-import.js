@@ -391,10 +391,18 @@ function unpaidAgentTime(turns, booked = new Map(), savedTraces = [], idleMs = I
     }
   }
   for (const trace of savedTraces) remember(trace);
-  const updates = new Map(), undated = new Map();
+  const updates = new Map(), undated = new Map(), waits = new Map();
   for (const turn of turns) {
     remember(turn.trace);
+    let previous;
     if (turns.length > 1) for (const [id, from, to] of turn.intervals) {
+      // Another copy of this reply may omit the tool result immediately before it.
+      if (previous && previous !== id && from > turn.anchors.get(previous)) {
+        if (!waits.has(id)) waits.set(id, new Map());
+        const prior = waits.get(id);
+        prior.set(previous, Math.max(prior.get(previous) ?? -Infinity, from));
+      }
+      previous = id;
       if (to <= turn.anchors.get(id)) appendRange(updates, id, from, to);
       // An undated reply still has tool checkpoints for the copy that saw its final update.
       else if (turn.anchors.get(id) === -Infinity) {
@@ -456,7 +464,10 @@ function unpaidAgentTime(turns, booked = new Map(), savedTraces = [], idleMs = I
     for (const [id, start, end] of intervals) {
       // A gap looks idle in a partial transcript until another copy supplies a checkpoint.
       let prev = start;
-      if (end - start > idleMs) {
+      for (const [prior, until] of waits.get(id) || []) {
+        if (anchors.get(prior) <= start && until <= end) prev = Math.max(prev, until);
+      }
+      if (end - prev > idleMs) {
         while (j < times.length && times[j] < end) {
           const t = times[j++];
           if (t <= prev) continue;
