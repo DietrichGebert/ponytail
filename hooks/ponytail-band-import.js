@@ -534,16 +534,6 @@ function workerRecords(copies, agent, booked, source) {
   const messages = new Map();
   for (const copy of copies) collectUsage(messages, copy);
   const records = mergeAgentCopies(copies);
-  // A leading tool result still identifies its worker when only a copy has the prompt.
-  const leadingTools = new Map();
-  let leading;
-  for (const r of records) {
-    if (startsTurn(r)) break;
-    if (r.type === 'assistant') leading = reply(r) && r.message.id;
-    else if (leading && toolResult(r) && Number.isFinite(ms(r))) {
-      leadingTools.set(leading, Math.max(leadingTools.get(leading) ?? -Infinity, ms(r)));
-    }
-  }
   if (booked.timed) {
     let firstModel;
     for (const r of records) {
@@ -555,22 +545,20 @@ function workerRecords(copies, agent, booked, source) {
       }
     }
   }
-  const turns = [];
-  for (const { prompt, work } of transcriptTurns(records, startsTurn)) {
+  const turns = [], leadingTools = new Map(), missing = {};
+  for (const { prompt, work } of transcriptTurns(records, startsTurn, missing)) {
     const turn = clockTurn(prompt, work, source, undefined, booked.claimed);
     if (!turn) continue;
-    if (booked?.timed) {
-      // Receipts group tool time by reply. Remember which log continues past the shared reply.
-      for (const [id, , to] of turn.intervals) {
-        if (!(to > booked.lastReply.get(id) && to > turn.anchors.get(id))) continue;
-        (turn.tools ??= new Map()).set(id, to);
+    // Measure leading tool work even if only a copy has the prompt. It adds no turn.
+    if (prompt === missing || booked.timed) {
+      for (const [id, from, to] of turn.intervals) {
+        if (to - from > IDLE_MS || to <= turn.anchors.get(id)) continue;
+        if (prompt === missing) appendRange(leadingTools, id, from, to);
+        else if (to > booked.lastReply.get(id)) (turn.tools ??= []).push([id, Math.max(from, booked.lastReply.get(id)), to]);
       }
-      // A receipt can contain a tool result that only survived in a fork.
-      turn.intervals = [];
-      for (const id of turn.anchors.keys()) {
-        for (const [from, to] of booked.work.get(id) || []) turn.intervals.push([id, from, to]);
-      }
-    } else if (booked.tokens) turn.intervals = turn.intervals.filter(([id]) => booked.tokens.has(id));
+      if (prompt === missing) continue;
+    }
+    if (booked.tokens && !booked.timed) turn.intervals = turn.intervals.filter(([id]) => booked.tokens.has(id));
     // A streamed reply can gain time and tokens without adding another reply ID.
     let end = -Infinity, tokens = 0;
     for (const [id, at] of turn.anchors) {
@@ -593,6 +581,32 @@ function workerRecords(copies, agent, booked, source) {
   return { agent, turns, messages, updates, leadingTools };
 }
 
+// A receipt groups work by reply. Give each paid interval to one worker, leaving gaps and copies with the owner.
+function savedToolTime(id, owner, ranges) {
+  const parent = owner.log.agent, events = [], active = new Map(), assigned = new Map();
+  function interval(from, to, agent) {
+    events.push([from, agent, 1], [to, agent, -1]);
+  }
+  for (const [from, to] of ranges) interval(from, to);
+  for (const [from, to] of owner.log.leadingTools.get(id) || []) interval(from, to, parent);
+  for (const span of owner.tools) interval(...span);
+  let paid = 0, prev;
+  for (const [at, agent, change] of events.sort((a, b) => a[0] - b[0])) {
+    if (paid && at > prev) {
+      const worker = !active.size || active.has(parent) ? parent : active.keys().next().value;
+      appendRange(assigned, worker, prev, at);
+    }
+    if (agent === undefined) paid += change;
+    else {
+      const count = (active.get(agent) || 0) + change;
+      if (count) active.set(agent, count);
+      else active.delete(agent);
+    }
+    prev = at;
+  }
+  return assigned;
+}
+
 function workerStats(worker, booked) {
   const { agent, turns, messages } = worker;
   // A selected child copy can supply the saved count and time while the parent keeps the turn.
@@ -606,6 +620,16 @@ function workerStats(worker, booked) {
   // The prompt and replies stay together. A copy can still own tool work after a shared reply.
   const timing = [...turns, ...borrowed].map(turn => {
     const intervals = [];
+    if (booked.timed) {
+      for (const id of turn.anchors.keys()) {
+        const owner = booked.owners.get(id), ranges = booked.work.get(id);
+        if (!ranges?.length || (borrowed.has(turn) && owner.log !== worker)) continue;
+        const saved = owner.tools ? (owner.assigned ??= savedToolTime(id, owner, ranges)).get(agent)
+          : owner.log === worker && ranges;
+        for (const [from, to] of saved || []) intervals.push([id, from, to]);
+      }
+      return { ...turn, intervals };
+    }
     let through = -Infinity;
     function extend(id, from) {
       const last = usage(id)?.lastMs;
@@ -618,25 +642,13 @@ function workerStats(worker, booked) {
     for (let [id, from, to] of turn.intervals) {
       const owner = booked.owners.get(id);
       from = Math.max(from, through);
-      if (!booked.timed && owner?.start > from) from = owner.start;
+      if (owner?.start > from) from = owner.start;
       if (borrowed.has(turn) && owner?.log !== worker) continue;
-      const tool = owner?.tool;
-      const leading = owner?.log.leadingTools.get(id) ?? -Infinity;
-      if (tool) {
-        const split = Math.max(tool.byAgent.get(owner.log.agent) ?? booked.lastReply.get(id), leading);
-        if (owner.log !== worker) {
-          from = Math.max(from, split);
-          to = Math.min(to, tool.byAgent.get(agent) ?? -Infinity);
-        } else if (tool.end > split) {
-          // Keep receipt time beyond every surviving tool result with the owner.
-          if (to > tool.end) intervals.push([id, Math.max(from, tool.end), to]);
-          to = Math.min(to, split);
-        }
-      } else if (borrowed.has(turn)) {
-        if (!booked.timed) to = Math.min(to, Math.max(usage(id)?.lastMs ?? turn.anchors.get(id), leading));
+      if (borrowed.has(turn)) {
+        to = Math.min(to, usage(id)?.lastMs ?? turn.anchors.get(id));
       } else if (owner && owner.log !== worker) {
         const last = booked.best?.get(id)?.lastMs ?? owner.turn.anchors.get(id);
-        from = booked.timed ? to : Math.max(from, last);
+        from = Math.max(from, last);
       } else if (booked.sample) {
         const last = booked.sample.get(id)?.lastMs;
         if (Number.isFinite(last) && last < turn.anchors.get(id)) to = Math.min(to, last);
@@ -660,11 +672,13 @@ function workerStats(worker, booked) {
     }
     return { ...turn, intervals, checkpoints };
   });
-  if (booked.timed) {
-    // A surviving reply can prove time without proving a turn. Exclude work already claimed as usual.
+  if (booked.timed || worker.leadingTools.size) {
+    // The parent can supply tool time after the last reply in the borrowed prompt.
     for (const [id, message] of messages) {
-      const ranges = booked.work.get(id);
-      if (booked.owners.has(id) || !ranges?.length) continue;
+      const owner = booked.owners.get(id);
+      const ranges = booked.timed ? !owner && booked.work.get(id)
+        : owner?.borrowed && owner.log === worker && worker.leadingTools.get(id);
+      if (!ranges?.length) continue;
       timing.push({ anchors: new Map([[id, message.lastMs]]), intervals: ranges.map(([from, to]) => [id, from, to]),
         trace: { anchors: [], times: [] } });
     }

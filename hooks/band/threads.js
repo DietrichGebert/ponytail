@@ -435,12 +435,10 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
         for (const [id, at] of turn.anchors) {
           if (book.owners.get(id).log !== log) sharedEnd = Math.max(sharedEnd, book.lastReply.get(id) ?? at);
         }
-        for (const [id, to] of turn.tools) {
+        for (const [id, from, to] of turn.tools) {
           const owner = book.owners.get(id);
           const agent = to <= sharedEnd ? owner.log.agent : log.agent;
-          const tool = owner.tool ??= { end: to, byAgent: new Map() };
-          tool.end = Math.max(tool.end, to);
-          tool.byAgent.set(agent, Math.max(tool.byAgent.get(agent) ?? to, to));
+          (owner.tools ??= []).push([from, to, agent]);
         }
       }
       if (book.best) for (const log of list) {

@@ -716,6 +716,14 @@ for (const [action, own, other, expected] of [
   ['parent update', [priced('01:40', 'shared', 40), priced('02:10', 'own', 7)], [priced('01:50', 'child', 11), toolResult], [[47, 70], [11, 20]]],
   ['missing prompt', [priced('01:50', 'shared', 40)], [priced('02:20', 'child', 11)], [[40, 50], [11, 30]]],
   ['missing tool prompt', [toolResult], [toolResult], [[31, 60]]],
+  ['missing parent prompt', [toolResult], [priced('01:50', 'child', 11)], [[31, 60], [11, 30]]],
+  ['tool after idle', [{ ...toolResult, timestamp: at('31:21') }, { ...toolResult, timestamp: at('31:31') }, priced('31:41', 'own', 7)],
+    [toolResult, priced('02:10', 'child', 11)], [[38, 40], [11, 50]]],
+  ...[19, 20, 21].map(second => {
+    const wait = second === 21 ? 0 : 1780 + second;
+    return ['wait ending at 31:' + second, [{ ...toolResult, timestamp: at('31:' + second) }, priced('31:' + (second + 10), 'own', 7)],
+      [toolResult, priced('02:10', 'child', 11)], [[38, 30 + wait], [11, wait ? 10 : 50]]];
+  }),
   ['sibling update', [priced('01:30', 'own', 7)], [priced('01:40', 'child', 11)], [[47, 30], [11, 20]]],
   ['shared follow-up', [priced('02:10', 'both', 7)], [toolResult, priced('02:10', 'both', 7), prompt('02:20', 'Next'), priced('02:50', 'child', 11)], [[38, 70], [11, 30]]],
 ]) {
@@ -765,7 +773,7 @@ for (const [action, own, other, expected] of [
       assert.deepEqual(active.map(w => w.id).sort(), [id, 'child'].slice(0, expected.length).sort());
       for (const w of active) {
         const stats = w.logUsage || w;
-        assert.deepEqual([stats.tokens, stats.agentMinutes * 60], expected[w.id === id ? 0 : 1]);
+        assert.deepEqual([stats.tokens, Math.round(stats.agentMinutes * 60000) / 1000], expected[w.id === id ? 0 : 1]);
         assert.equal(stats.turns, missing && w.id === id ? 0 : 1);
       }
     }
