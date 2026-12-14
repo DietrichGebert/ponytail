@@ -465,9 +465,11 @@ function workerLog(files, agent, booked) {
     if (!reply(r) || booked.tokens.get(r.message.id) !== 0) continue;
     const { id, usage } = r.message;
     if (!hasTokenCount(usage)) continue;
-    // A fork can own only the tool time after an already paid reply.
+    // A fork may retain only the last update of a reply paid for in the parent.
     const ranges = booked.timed && booked.work.get(id);
-    if (tokenCount(usage) === 0 || (ranges?.length && ranges.every(([from]) => from >= ms(r)))) booked.measuredZero.add(id);
+    const time = ms(r);
+    const first = Math.min(booked.firstReply.get(id) ?? Infinity, Number.isFinite(time) ? time : Infinity);
+    if (tokenCount(usage) === 0 || (ranges?.length && ranges.every(([from]) => from >= first))) booked.measuredZero.add(id);
   }
   if (saved.some((rows, i) => rows.length !== copies[i].length)) worker.whole = workerRecords(copies, agent, booked, source);
   return worker;
@@ -631,6 +633,10 @@ function workerReceipt({ raw: row, turns, level }, dir, sources, session, liveSa
   const tokens = saved ? new Map() : undefined, main = new Map(), traces = [];
   const legacyCopies = [];
   for (const item of saved?.items || []) if (Array.isArray(item)) tokens.set(item[0], item[1]);
+  const firstReply = new Map();
+  if (saved?.timeMatches) for (const { anchors } of saved.agentTraces) for (const [id, at] of anchors) {
+    if (tokens.get(id) === 0) firstReply.set(id, Math.min(firstReply.get(id) ?? Infinity, at));
+  }
   // Match a local error only when its scope and timestamp identify one saved event.
   const events = new Map();
   function remember(scope, time, id) {
@@ -731,7 +737,7 @@ function workerReceipt({ raw: row, turns, level }, dir, sources, session, liveSa
     }
   }
   return { tokens, mainTokens, mainMs, cutoffMs, logOnly, timeline: saved || logOnly ? undefined : [],
-    savedError, claimed: main, traces, work: saved?.agentWork, timed: saved?.timeMatches, measuredZero: saved && new Set() };
+    savedError, claimed: main, traces, work: saved?.agentWork, timed: saved?.timeMatches, firstReply, measuredZero: saved && new Set() };
 }
 
 function sessionStats(records, subagentRecords = [], sessionId = '') {

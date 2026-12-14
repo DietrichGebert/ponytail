@@ -351,14 +351,14 @@ test('a shorter copy cannot reclaim replies after both workers have completed li
   assert.deepEqual(workers.map(w => [w.id, w.tokens, w.turns, w.agentMinutes]), [['a', 22, 2, 2], ['b', 22, 1, 1]]);
 });
 
-test('a fork keeps its verified tool time when the parent already paid for the reply', async t => {
+for (const kind of ['tool', 'update']) test(`a fork keeps its verified ${kind} time after a paid reply`, async t => {
   const { write, board, rows, dir } = fixture(t);
   const worker = [prompt('01:00', 'Worker'), priced('02:00', 'shared', 31)];
   write('aaaa', parent);
   write('aaaa/subagents/agent-worker', worker);
   run();
   const source = write('bbbb', child);
-  write('bbbb/subagents/agent-worker', [...worker,
+  write('bbbb/subagents/agent-worker', kind === 'update' ? [worker[0], priced('03:00', 'shared', 31)] : [...worker,
     { type: 'user', timestamp: at('03:00'), message: { content: [{ type: 'tool_result' }] } }]);
   run();
   const projects = path.dirname(path.dirname(source));
