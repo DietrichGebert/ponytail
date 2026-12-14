@@ -324,7 +324,7 @@ function partialError(r, firstReply) {
 
 // A sidechain's own prompts start its clock. A local error also ends work, even when
 // Claude records no billable reply. Its event identity is used only for timing.
-function clockTurn(prompt, work, source, dropped, main) {
+function clockTurn(prompt, work, source, dropped, main, agent) {
   const firstModel = work.find(r => reply(r) && r.message.id);
   const identify = r => {
     if (reply(r) && r.message.id) return r.message.id;
@@ -334,9 +334,11 @@ function clockTurn(prompt, work, source, dropped, main) {
     return JSON.stringify(['agent-event', scope, prompt.timestamp, r.timestamp]);
   };
   const anchors = new Map();
+  let copied;
   for (const r of work) if (r.type === 'assistant') {
     const t = ms(r);
     const id = identify(r);
+    if (agent && r.agentId && r.agentId !== agent) (copied ??= new Map()).set(id, r.agentId);
     anchors.set(id, Math.max(anchors.get(id) ?? -Infinity, Number.isFinite(t) ? t : -Infinity));
   }
   if (!anchors.size) return;
@@ -348,7 +350,7 @@ function clockTurn(prompt, work, source, dropped, main) {
     times.add(start);
     times.add(end);
   }
-  return { anchors, intervals, trace: { anchors: [...anchors].filter(([, t]) => Number.isFinite(t)), times: [...times] } };
+  return { anchors, intervals, copied, trace: { anchors: [...anchors].filter(([, t]) => Number.isFinite(t)), times: [...times] } };
 }
 
 function collectAgentTurns(turns, records, source) {
@@ -631,7 +633,7 @@ function workerRecords(copies, agent, booked, source) {
   const turns = [], updates = [], missing = {};
   let leading;
   for (const { prompt, work } of transcriptTurns(records, startsTurn, missing)) {
-    const turn = clockTurn(prompt, work, source, undefined, booked.claimed);
+    const turn = clockTurn(prompt, work, source, undefined, booked.claimed, agent);
     if (!turn) continue;
     // The first dated tool result can survive without its prompt or the reply's timestamp.
     if (!Number.isFinite(ms(prompt))) {
@@ -647,7 +649,6 @@ function workerRecords(copies, agent, booked, source) {
     }
     let prior;
     for (const r of work) {
-      if (r.agentId && r.agentId !== agent && reply(r)) (turn.copied ??= new Map()).set(r.message.id, r.agentId);
       if (r.type === 'assistant') prior = reply(r) && r.message.id;
       else if (!booked.tokens && turn.anchors.get(prior) === -Infinity && Number.isFinite(ms(r))) updates.push([prior, ms(r), true]);
     }
@@ -750,14 +751,14 @@ function workerStats(worker, booked) {
       if (from < to) spans = [[id, from, to], ...spans];
     }
     for (let [id, from, to, toolAgent] of spans) {
-      if (toolAgent && toolAgent !== agent) continue;
+      if (toolAgent && toolAgent !== agent && !borrowed.has(turn)) continue;
       const owner = booked.owners.get(id);
       if (to < through) checkpoints.push(to);
       from = Math.max(from, through);
       if (owner?.start > from) from = owner.start;
       if (borrowed.has(turn) && owner?.log !== worker) continue;
       if (borrowed.has(turn)) {
-        to = Math.min(to, usage(id)?.lastMs ?? turn.anchors.get(id));
+        if (toolAgent !== agent) to = Math.min(to, usage(id)?.lastMs ?? turn.anchors.get(id));
       } else if (owner && owner.log !== worker) {
         const last = booked.best?.get(id)?.lastMs ?? owner.turn.anchors.get(id);
         from = Math.max(from, last);

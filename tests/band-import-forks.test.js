@@ -848,6 +848,47 @@ for (const error of [false, true]) test('copying a tagged worker keeps tool and 
   }
 });
 
+for (const mode of ['copied error', 'shared update', 'own wait']) test('a missing prompt preserves time for ' + mode, async t => {
+  const { write, rows, board, dir, csv } = fixture(t);
+  const source = write('aaaa', parent);
+  const prefix = [prompt('01:00', 'Work'), priced('01:20', 'shared', 31)].map(r => ({ ...r, agentId: 'owner' }));
+  const owner = [...prefix], middle = [...prefix];
+  if (mode === 'copied error') {
+    const error = { type: 'assistant', uuid: 'local-error', timestamp: at('02:00'), agentId: 'owner', message: { model: '<synthetic>' } };
+    owner.push(error);
+    middle.push(error, { ...priced('02:10', 'own', 11), agentId: 'middle' });
+  } else if (mode === 'shared update') {
+    middle.push({ ...toolResult, agentId: 'middle' });
+    write('aaaa/subagents/agent-middle', [...prefix, { ...priced('02:30', 'shared', 42), agentId: 'owner' }], 'tree');
+    write('aaaa', parent, 'tree');
+  } else {
+    owner.push({ ...toolResult, agentId: 'owner' });
+    middle.push(...[priced('01:40', 'own', 11), { ...toolResult, timestamp: at('02:10') }, priced('02:20', 'next', 7)]
+      .map(r => ({ ...r, agentId: 'middle' })));
+    const child = write('aaaa/subagents/agent-child', [...middle, { ...priced('03:00', 'last', 9), agentId: 'child' }]);
+    fs.writeFileSync(child.replace('.jsonl', '.meta.json'), JSON.stringify({ parentAgentId: 'middle' }));
+  }
+  write('aaaa/subagents/agent-owner', owner);
+  const copy = write('aaaa/subagents/agent-middle', middle);
+  fs.writeFileSync(copy.replace('.jsonl', '.meta.json'), JSON.stringify({ parentAgentId: 'owner' }));
+  run();
+  if (mode === 'shared update') write('aaaa/subagents/agent-owner', owner.slice(1));
+  else write('aaaa/subagents/agent-middle', middle.slice(1));
+  const projects = path.dirname(path.dirname(source)), [row] = rows();
+  const restore = () => require('../hooks/band/threads').indexThreads(dir, projects, { key: row.key, restore: true });
+  const snapshots = [await restore(), (await board()).aaaa];
+  fs.unlinkSync(path.join(dir, 'import-usage', row.import_usage.slice(3) + '.json'));
+  snapshots.push((await board()).aaaa);
+  fs.writeFileSync(path.join(dir, 'shop.csv'), csv().replace(row.import_usage, '').replace(',import,', ',full,'));
+  snapshots.push(await restore());
+  for (const chat of snapshots) {
+    const active = chat.agents.filter(w => w.started || w.logUsage);
+    assert.deepEqual(active.map(w => [w.id, (w.logUsage || w).agentMinutes * 60]).sort(),
+      mode === 'shared update' ? [['owner', 90]] : mode === 'copied error' ? [['middle', 10], ['owner', 60]]
+        : [['child', 40], ['middle', 60], ['owner', 60]]);
+  }
+});
+
 for (const missing of ['tool result', 'file']) test('a copied parent ID keeps its time after losing the parent ' + missing, async t => {
   const { write, rows, board, dir } = fixture(t);
   const source = write('aaaa', parent);
