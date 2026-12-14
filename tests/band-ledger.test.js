@@ -48,6 +48,51 @@ test('concurrent live writers retain every row and release their locks', async t
   assertReleased(dir, ['shop.csv']);
 });
 
+test('a transient Windows EPERM removing the lock directory does not fail the write', t => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'shop.csv');
+  const lock = path.join(dir, '.ponytail-writer');
+  const realRmdir = fs.rmdirSync;
+  let denied = false;
+  const rmdir = t.mock.method(fs, 'rmdirSync', (target, ...rest) => {
+    if (target === lock && !denied) {
+      denied = true;
+      throw Object.assign(new Error('EPERM: operation not permitted, rmdir'), { code: 'EPERM' });
+    }
+    return realRmdir(target, ...rest);
+  });
+  upsertLedger(file, HEADER, 'one', 'one,1');
+  rmdir.mock.restore();
+  assert.equal(denied, true);
+  assert.equal(fs.readFileSync(file, 'utf8'), HEADER + '\none,1\n');
+  // The empty lock directory left behind is swept by the next writer.
+  upsertLedger(file, HEADER, 'two', 'two,2');
+  assert.equal(fs.readFileSync(file, 'utf8'), HEADER + '\none,1\ntwo,2\n');
+  assert.equal(fs.existsSync(lock), false);
+});
+
+test('a transient Windows EPERM scanning a peer lock directory is retried', t => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'shop.csv');
+  const lock = path.join(dir, '.ponytail-writer');
+  fs.mkdirSync(lock);
+  fs.writeFileSync(path.join(lock, '999999_1_dead'), ''); // marker left by a writer that died
+  const realReaddir = fs.readdirSync;
+  let denied = false;
+  const readdir = t.mock.method(fs, 'readdirSync', (target, ...rest) => {
+    if (target === lock && !denied) {
+      denied = true;
+      throw Object.assign(new Error('EPERM: operation not permitted, scandir'), { code: 'EPERM' });
+    }
+    return realReaddir(target, ...rest);
+  });
+  upsertLedger(file, HEADER, 'one', 'one,1');
+  readdir.mock.restore();
+  assert.equal(denied, true);
+  assert.equal(fs.readFileSync(file, 'utf8'), HEADER + '\none,1\n');
+  assert.equal(fs.existsSync(lock), false);
+});
+
 test('a live update upgrades the header and replaces only the matching session', t => {
   const file = path.join(tempDir(t), 'shop.csv');
   fs.writeFileSync(file, 'key,old\nother,keep\nsession,first\n');
