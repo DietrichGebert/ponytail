@@ -524,6 +524,16 @@ test('the board can show a worker log without adding it to an older save or rest
   const revision = [...shorter, reply('02:30', 'review', 42)];
   const nextReply = [...shorter, reply('03:00', 'second', 11)];
   const third = path.join(path.dirname(copies[0]), 'agent-z.jsonl');
+  const firstTurn = [prompt('00:15'), reply('00:45', 'first', 11)];
+  for (const [left, right] of [[shorter, revision], [revision, shorter]]) {
+    write(copies[0], [...firstTurn, ...left]);
+    write(copies[1], [...firstTurn, ...right]);
+    for (const [totals, tokens, minutes] of [['1.7,162', 42, 1.5], ['2.2,173', 53, 2]]) {
+      fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', totals)].join('\n'));
+      const restored = JSON.parse(await runWriter(request)).workers;
+      assert.deepEqual(restored.map(w => [w.id, w.tokens, w.turns, w.agentMinutes]), [['review', tokens, 2, minutes]]);
+    }
+  }
   for (const [totals, tokens, minutes, name] of [
     ['1.2,151', 31, 1, 'review'], ['1.7,162', 42, 1.5, 'a'], ['2.2,170', 50, 2, 'z'],
   ]) {
