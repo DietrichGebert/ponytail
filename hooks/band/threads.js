@@ -454,13 +454,16 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     for (const worker of ordered(workers, booked)) {
       const saved = completed.get(worker.agent);
       const entry = agents.get(worker.agent);
+      const stats = workerStats(worker, booked);
       if (missingOwner && !saved) {
+        // A missing owner prevents new attribution. Keep only a snapshot the remaining log still supports.
+        const old = entry.logUsage;
+        if (old && (!stats || Object.keys(old).some(key => old[key] !== stats[key]))) delete entry.logUsage;
         Object.assign(entry, unknownUsage);
         continue;
       }
       // A fresh check can show that the entire cached turn belongs to a different worker.
       delete entry.logUsage;
-      const stats = workerStats(worker, booked);
       if (saved && (!stats || stats.tokens < saved.tokens || stats.turns < saved.turns)) missingOwner = true;
       if (!history && (!booked.tokens || stats?.tokens === null)) showLog(worker.agent, stats);
       if (stats || booked.tokens || booked.logOnly) {
@@ -615,9 +618,10 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       // Check workers from the same snapshot together before mixing copies.
       const groups = [...worktrees.values(), earliest].filter(group => group.size > 1);
       const previous = new Map();
-      function measure(group, combine = false) {
+      const newestFirst = (a, b) => b.lastMs - a.lastMs || tokenCount(b.usage || {}) - tokenCount(a.usage || {});
+      function measure(group, combine = false, samples = previous) {
         const prefer = group.size === 1 ? group.keys().next().value : undefined;
-        const sample = combine ? undefined : previous.size ? previous : group.get(prefer)?.messages;
+        const sample = combine ? undefined : samples.size ? samples : group.get(prefer)?.messages;
         const original = { original: !combine, prefer, sample, reuse, claimed: new Map(main.claimed),
           traces: main.traces.slice(), timeline: [], best: combine ? undefined : booked.best };
         const versions = workers.map(w => group.get(w.agent) || w);
@@ -731,12 +735,11 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
           return updates.map(r => ({ ...r, w })).reverse();
         });
         // A shared reply can change between files without either file containing two versions.
-        const count = m => tokenCount(m.usage || {});
         for (const [id, messages] of copies) {
-          messages.sort((a, b) => b.lastMs - a.lastMs || count(b) - count(a));
+          messages.sort(newestFirst);
           for (let i = 1; i < messages.length; i++) {
             const newer = messages[i - 1], older = messages[i];
-            if (newer.lastMs !== older.lastMs || count(newer) !== count(older)) changes.push({ at: newer.lastMs, id, older });
+            if (newestFirst(newer, older)) changes.push({ at: newer.lastMs, id, older });
           }
         }
         // An undated update can fall on either side of another worker's save.
@@ -792,6 +795,13 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       }
       for (const group of snapshots()) {
         if (matches(measure(group))) break;
+        // A shorter log can predate the oldest copy retained by another worker.
+        let earlier;
+        if (previous.size) for (const log of group.values()) for (const [id, message] of log.messages) {
+          const copy = (earlier || previous).get(id);
+          if (copy && newestFirst(copy, message) < 0) (earlier ??= new Map(previous)).set(id, message);
+        }
+        if (earlier && matches(measure(group, false, earlier))) break;
         // A child can hold the only surviving update of its parent's saved reply.
         if (shared.size && group.size && matches(measure(group, true))) break;
       }

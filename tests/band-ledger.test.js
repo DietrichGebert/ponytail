@@ -807,7 +807,8 @@ test('the board can show a worker log without adding it to an older save or rest
     fs.writeFileSync(meta, JSON.stringify({ parentAgentId: id }));
     const final = reply('03:00', 'review', 50);
     const newest = [shorter[0], final], middle = [shorter[0], revision[2]];
-    for (const [original, first, second] of [[shorter, [...revision, final]], [shorter, middle, newest], [newest, middle, shorter]]) {
+    for (const [original, first, second] of [[shorter, [...revision, final]], [[...shorter, final], middle],
+      [shorter, middle, newest], [newest, middle, shorter]]) {
       write(owner, original);
       write(child, first);
       if (second) {
@@ -981,6 +982,13 @@ test('a live save keeps historical worker details separate from new work', async
     assert.deepEqual(read().filter(w => w.logUsage).map(w => [w.id, w.logUsage.turns, w.logUsage.tokens]), [['old', 2, 42]]);
     assert.deepEqual(JSON.parse(await runWriter(request)).workers, completed ? [child] : []);
   }
+  fs.unlinkSync(path.join(sub, 'agent-running.jsonl'));
+  await runWriter({ indexThreads: true, dir, projects });
+  assert.deepEqual(read().filter(w => w.logUsage).map(w => [w.id, w.logUsage.tokens]), [['old', 42]]);
+  fs.writeFileSync(old, turn('prior', '01', '02', 31).split('\n')[0]);
+  await runWriter({ indexThreads: true, dir, projects });
+  assert.ok(read().every(w => !w.logUsage));
+  assert.deepEqual(JSON.parse(await runWriter(request)).workers, [child]);
 });
 
 test('resume counts each main reply once before estimating older worker usage', async t => {
