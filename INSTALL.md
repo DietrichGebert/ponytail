@@ -189,6 +189,15 @@ node ponytail/scripts/cursor-hooks.js install
 
 Merges two native hooks into `~/.cursor/hooks.json` (add `--project` to write `<project>/.cursor/hooks.json` instead) and keeps any hooks you already have there. The entries run `node` from that checkout, so leave it where it is or re-run the install after moving it. Cursor reloads the file on save; open a new chat and the ruleset for your default level arrives through `sessionStart`. Send `/ponytail lite`, `/ponytail full`, `/ponytail ultra` or `/ponytail off` as a plain message to switch the level for the rest of the conversation; `/ponytail` reports it. Cursor's `subagentStart` cannot inject context, so subagents run without the ruleset, and cloud agents never fire `sessionStart`. The always-on rule (`.cursor/rules/ponytail.mdc`) and the hooks are alternatives: while the rule is in a workspace the hooks inject nothing and the mode commands answer with a notice, so delete the rule to let the hooks manage the level. Contract, verification record and limitations: [docs/cursor-hooks.md](docs/cursor-hooks.md). Uninstall: `node ponytail/scripts/cursor-hooks.js uninstall`.
 
+## WorkBuddy
+
+```bash
+mkdir -p ~/.workbuddy-ai/skills
+cp -r skills/ponytail* ~/.workbuddy-ai/skills/
+```
+
+WorkBuddy 5.12.5 (Tencent's desktop agent) loads `SKILL.md` skills from `~/.workbuddy-ai/skills/<name>/SKILL.md`, so the seven ponytail skills show up in its skill list and run as `/ponytail`, `/ponytail-review`, `/ponytail-audit`, `/ponytail-debt`, `/ponytail-gain`, `/ponytail-help` and `/ponytail-task-to-pr`. Restart WorkBuddy after copying. For the always-on ruleset, copy [`AGENTS.md`](AGENTS.md) into the project root; WorkBuddy's memory loader accepts `AGENTS.md` next to `CODEBUDDY.md`. No lifecycle hooks on this route, so `/ponytail` level switches do not persist between sessions. Uninstall: delete the copied `ponytail*` folders from `~/.workbuddy-ai/skills/`.
+
 ## Settings
 
 Set the level for every new session with the `PONYTAIL_DEFAULT_MODE` env var (`lite`/`full`/`ultra`/`off`), or a `defaultMode` field in `~/.config/ponytail/config.json` (`%APPDATA%\ponytail\config.json` on Windows). The default is `full`.
