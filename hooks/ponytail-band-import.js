@@ -461,9 +461,25 @@ function unpaidAgentTime(turns, booked = new Map(), savedTraces = [], idleMs = I
 const rangeMs = ranges => ranges.reduce((sum, [from, to]) => sum + to - from, 0);
 
 // A worker's usage is a drill-down into its owner's counters. Its transcript has no separate bill.
-function workerLog(files, agent, booked) {
+function workerLog(files, agent, booked, parents, present) {
   const source = path.basename(files[0]);
-  const copies = files.map(file => readRecords(file).filter(r => !r.agentId || r.agentId === agent));
+  const copies = files.map(file => {
+    const records = readRecords(file);
+    // A copied reply can keep its parent's ID. It still starts the child's next tool wait.
+    const shared = new Set();
+    let prompt, last;
+    if (parents?.size) for (const r of records) {
+      if (startsTurn(r)) { prompt = r; last = undefined; }
+      if (r.type === 'assistant') {
+        last = undefined;
+        if (!parents.has(r.agentId) || !reply(r) || !present.get(r.agentId)?.has(r.message.id)) continue;
+        last = r.agentId;
+        if (prompt?.agentId === last) shared.add(prompt);
+        shared.add(r);
+      } else if (last && r.agentId === last && toolResult(r)) shared.add(r);
+    }
+    return records.filter(r => !r.agentId || r.agentId === agent || shared.has(r));
+  });
   const saved = !Number.isFinite(booked.cutoffMs) ? copies : copies.map(copy => {
     let start;
     return copy.filter(r => {
@@ -668,11 +684,12 @@ function workerStats(worker, booked) {
     const until = borrowed.has(turn)
       ? intervals.at(-1)?.[2] ?? turn.start
       : turn.intervals.at(-1)?.[2] ?? Math.max(turn.end, turn.start);
-    if (booked.best && Number.isFinite(until)) for (const id of turn.anchors.keys()) {
+    if (booked.best) for (const id of turn.anchors.keys()) {
       const owner = booked.owners.get(id);
       if (owner?.turn !== turn || owner.log !== worker || owner.reserved) continue;
       for (const at of owner.checkpoints || []) checkpoints.push(at);
-      extend(id, Math.max(through, until));
+      const from = turn === worker.leading && !turn.intervals.length ? usage(id)?.firstMs : until;
+      if (Number.isFinite(from)) extend(id, Math.max(through, from));
     }
     return { ...turn, intervals, checkpoints };
   });

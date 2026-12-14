@@ -374,23 +374,26 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       task.mainTokens = booked.mainTokens;
       task.mainMs = booked.mainMs;
     }
-    const workers = [];
-    for (const [agent, files] of logs) {
-      try { workers.push(workerLog(files, agent, booked)); }
-      catch { /* A missing worker file still has a label. */ }
-    }
-    // Without a completed owner's log, another log may be a copy of the same replies.
-    const present = new Set(workers.map(w => w.agent));
-    let missingOwner = [...completed.keys()].some(agent => !present.has(agent));
     // Recorded parents own the shared prefix, even when their logs are longer than their children's.
     const parents = new Map((cached?.[id]?.agents || []).map(w => [w.id, w.parentAgentId]));
     for (const w of agents.values()) if (w.parentAgentId) parents.set(w.id, w.parentAgentId);
-    for (const w of workers) {
+    const ancestors = Array.from(logs.keys(), agent => {
       const seen = new Set();
-      for (let p = parents.get(w.agent); p && !seen.has(p); p = parents.get(p)) seen.add(p);
-      w.parents = seen;
-      if (w.whole) w.whole.parents = seen;
+      for (let p = parents.get(agent); p && !seen.has(p); p = parents.get(p)) seen.add(p);
+      return [agent, seen];
+    });
+    const workers = [], present = new Map();
+    for (const [agent, seen] of ancestors.sort((a, b) => a[1].size - b[1].size)) {
+      try {
+        const w = workerLog(logs.get(agent), agent, booked, seen, present);
+        w.parents = seen;
+        if (w.whole) w.whole.parents = seen;
+        workers.push(w);
+        present.set(agent, (w.whole || w).messages);
+      } catch { /* A missing worker file still has a label. */ }
     }
+    // Without a completed owner's log, another log may be a copy of the same replies.
+    let missingOwner = [...completed.keys()].some(agent => !present.has(agent));
     function ordered(list, book) {
       if (!list.length) return list;
       const bySize = (a, b) => a.messages.size - b.messages.size || (a.whole || a).messages.size - (b.whole || b).messages.size;
@@ -428,8 +431,8 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
           owner.borrowed = true;
         }
       }
-      // When all prompts are gone the receipt still identifies work, without creating a turn.
-      if (book.timed) for (const log of list) if (log.leading) {
+      // Copies of a reply still have one owner when every prompt is gone.
+      for (const log of list) if (log.leading) {
         for (const id of log.leading.anchors.keys()) {
           if (!book.owners.has(id)) book.owners.set(id, { log, turn: log.leading, reserved: book.claimed.has(id) });
         }

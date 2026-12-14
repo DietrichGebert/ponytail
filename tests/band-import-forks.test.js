@@ -711,6 +711,7 @@ const toolResult = { type: 'user', timestamp: at('02:00'), message: { content: [
 for (const [action, own, other, expected] of [
   ['parent tool wait', [toolResult], [priced('01:50', 'child', 11)], [[31, 60], [11, 30]]],
   ['child tool wait', [priced('01:50', 'own', 7)], [toolResult, priced('02:10', 'child', 11)], [[38, 50], [11, 50]]],
+  ['copied parent IDs', [], [toolResult, priced('02:10', 'child', 11)], [[31, 20], [11, 50]]],
   ['lost child prompt', [priced('01:50', 'own', 7)], [toolResult, priced('02:10', 'child', 11)], [[38, 50], [11, 50]]],
   ['undated shared reply', [priced('01:50', 'own', 7)], [toolResult, priced('02:10', 'child', 11)], [[38, 50], [11, 70]]],
   ['undated parent update', [priced('01:50', 'shared', 41), priced('02:00', 'own', 7)],
@@ -745,6 +746,10 @@ for (const [action, own, other, expected] of [
     const shared = [prompt('01:00', 'Work'), priced(action === 'sibling update' ? '01:10' : '01:20', 'shared', 31)];
     if (action.startsWith('undated')) delete shared[1].timestamp;
     const owner = [...shared, ...own], child = [...shared, ...other];
+    if (action === 'copied parent IDs') {
+      for (const r of shared) r.agentId = id;
+      for (let i = shared.length; i < child.length; i++) child[i] = { ...child[i], agentId: 'child' };
+    }
     const siblingLog = action === 'sibling update' && [...shared, priced('01:20', 'shared', 40)];
     const total = expected.reduce((sum, [, seconds]) => sum + seconds, 10);
     const missing = action.startsWith('missing') ? id : action.startsWith('lost child') ? 'child' : undefined;
@@ -793,21 +798,32 @@ for (const [action, own, other, expected] of [
   });
 }
 
-test('a saved tool interval stays with the child after both prompts disappear', async t => {
+for (const [name, tail, receipt] of [
+  ['a saved tool interval stays with the child', [toolResult, priced('02:10', 'own', 11)], true],
+  ['a shared update stays with the parent without a receipt', [priced('01:35', 'shared', 42)], false],
+]) test(name + ' after both prompts disappear', async t => {
   const { write, rows, board, dir } = fixture(t);
   const source = write('aaaa', parent);
   const owner = [prompt('01:00', 'Work'), priced('01:20', 'shared', 31)];
-  const child = [...owner, toolResult, priced('02:10', 'own', 11)];
+  const child = [...owner, ...tail];
   write('aaaa/subagents/agent-owner', owner);
   const copy = write('aaaa/subagents/agent-child', child);
   fs.writeFileSync(copy.replace('.jsonl', '.meta.json'), JSON.stringify({ parentAgentId: 'owner' }));
   run();
   write('aaaa/subagents/agent-owner', owner.slice(1));
   write('aaaa/subagents/agent-child', child.slice(1));
+  const [row] = rows();
+  if (!receipt) fs.unlinkSync(path.join(dir, 'import-usage', row.import_usage.slice(3) + '.json'));
   const projects = path.dirname(path.dirname(source));
-  const restored = await require('../hooks/band/threads').indexThreads(dir, projects, { key: rows()[0].key, restore: true });
+  const restored = await require('../hooks/band/threads').indexThreads(dir, projects, { key: row.key, restore: true });
   for (const chat of [restored, (await board()).aaaa]) {
-    assert.deepEqual(chat.agents.map(w => [w.id, w.agentMinutes * 60, w.turns]).sort(), [['child', 50, 0], ['owner', 20, 0]]);
+    if (receipt) {
+      assert.deepEqual(chat.agents.map(w => [w.id, w.agentMinutes * 60, w.turns]).sort(), [['child', 50, 0], ['owner', 20, 0]]);
+      continue;
+    }
+    assert.ok(chat.agents.every(w => !w.started));
+    assert.deepEqual(chat.agents.filter(w => w.logUsage).map(({ id, logUsage: u }) =>
+      [id, u.tokens, u.agentMinutes * 60, u.turns]), [['owner', 42, 15, 0]]);
   }
 });
 
