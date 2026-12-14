@@ -231,7 +231,7 @@ function fitWorkers(agents, task, imported, completedOnly) {
   const order = agents.slice().sort((a, b) => priority(b) - priority(a) || (imported ? 0 : (a.end ?? Infinity) - (b.end ?? Infinity)));
   for (const w of order) {
     delete w.end;
-    if (completedOnly || imported) delete w.logUsage;
+    if (w.completed || imported) delete w.logUsage;
     const workerMs = duration(w);
     if ((completedOnly && !w.completed) || w.tokens > tokens || csvMinutes(usedMs + workerMs) > task.agentMinutes) {
       Object.assign(w, unknownUsage, { completed: false });
@@ -304,7 +304,13 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     if (turn?.interactive && !info.kind) info.kind = 'chat';
     const completed = new Map((prior || []).filter(w => w.completed).map(w => [w.id, w]));
     for (const w of turn?.workers || []) if (w.started) completed.set(w.id, w);
-    if (!importUsageRef(row) && (currentLive || Array.isArray(turn?.workers))) logs.clear();
+    if (!importUsageRef(row) && (currentLive || Array.isArray(turn?.workers))) {
+      // Keep the pre-resume snapshot while its log exists. New work needs a completed turn.
+      if (full && currentLive) for (const w of prior || []) {
+        if (w.logUsage && logs.has(w.id)) agents.get(w.id).logUsage = w.logUsage;
+      }
+      logs.clear();
+    }
     // Older imports have no receipt. Their logs can explain activity but cannot restore counters.
     const logOnly = task.level === 'import' && !importUsageRef(row);
     const booked = logs.size && workerReceipt(logOnly ? {} : task, dir, sources, id);
@@ -389,11 +395,12 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     for (const [id, info] of found) {
       const task = wanted.get(id) || wanted.get(id.slice(0, 8));
       const previous = index[id];
-      if (full || live?.restore || previous?.savedTotals !== task.totals || previous?.savedKey !== task.key) {
+      const saving = id === current && live?.workers;
+      if (full || live?.restore || previous?.savedKey !== task.key || (!saving && previous?.savedTotals !== task.totals)) {
         for (const w of previous?.agents || []) delete w.logUsage;
       }
       // Older writers can change the totals under the same key without updating this index.
-      const stale = previous?.liveKey && !(id === current && live?.workers) && !matchesLive(previous, task);
+      const stale = previous?.liveKey && !saving && !matchesLive(previous, task);
       if (stale || (previous?.savedKey && previous.savedKey !== task.key)) {
         delete previous.liveKey;
         for (const w of previous.agents || []) Object.assign(w, unknownUsage, { completed: false });

@@ -538,6 +538,34 @@ test('the board can show a worker log without adding it to an older save or rest
   assert.equal(missing.children[0].rows.length, 0);
 });
 
+test('a live save keeps historical worker details separate from new work', async t => {
+  const dir = tempDir(t), projects = path.join(dir, 'projects'), file = path.join(dir, 'shop.csv');
+  const key = 'chat-1', request = { file, key, legacyKey: key, projects, read: true, claimLegacy: true, project: 'shop' };
+  const sub = path.join(projects, 'shop', 'chat', 'subagents'), transcript = path.join(projects, 'shop', 'chat.jsonl');
+  fs.mkdirSync(sub, { recursive: true });
+  const turn = (id, from, to, tokens) => [
+    { type: 'user', timestamp: '2026-10-01T10:' + from + ':00Z' },
+    { type: 'assistant', timestamp: '2026-10-01T10:' + to + ':00Z', message: { id, model: 'test', usage: { input_tokens: tokens } } },
+  ].map(r => JSON.stringify(r)).join('\n');
+  const old = path.join(sub, 'agent-old.jsonl');
+  fs.writeFileSync(file, [CSV_HEADER, boardRow(key)].join('\n'));
+  fs.writeFileSync(transcript, turn('main', '00', '03', 120));
+  fs.writeFileSync(old, turn('prior', '01', '02', 31));
+  const workers = JSON.parse(await runWriter(request)).workers;
+  assert.deepEqual(workers, []);
+  fs.appendFileSync(transcript, '\n' + turn('next', '04', '05', 33));
+  fs.writeFileSync(path.join(sub, 'agent-running.jsonl'), turn('new', '05', '06', 11));
+  await runWriter({ file, key, projects, transcript, header: CSV_HEADER, workers, row: boardRow(key).replace(',1,5.0,100,', ',2,6.0,133,') });
+  const read = () => JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8')).chat.agents;
+  assert.equal(read().find(w => w.id === 'old').logUsage?.tokens, 31);
+  await runWriter({ indexThreads: true, dir, projects });
+  assert.deepEqual(read().filter(w => w.logUsage).map(w => [w.id, w.logUsage.tokens]), [['old', 31]]);
+  assert.deepEqual(JSON.parse(await runWriter(request)).workers, []);
+  fs.unlinkSync(old);
+  await runWriter({ indexThreads: true, dir, projects });
+  assert.ok(read().every(w => !w.logUsage));
+});
+
 test('resume counts each main reply once before estimating older worker usage', async t => {
   const dir = tempDir(t), projects = path.join(dir, 'projects'), file = path.join(dir, 'shop.csv');
   const key = 'chat-1', request = { file, key, legacyKey: key, projects, read: true, claimLegacy: true, project: 'shop' };
