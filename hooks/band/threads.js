@@ -348,7 +348,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     }
     if (!logOnly && booked.timeline?.length) matchSavedTurns(agents, booked.timeline, task);
     if (history) {
-      // Only saved turns own their replies. Measure all other workers once in full-log order.
+      // Reserve saved turns first, then assign later replies before children can claim copies.
       fitWorkers([...agents.values()], task, false, false);
       for (const { agent, stats, claims, trace } of booked.timeline) {
         const saved = agents.get(agent);
@@ -357,7 +357,8 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
         if (trace) history.traces.push(trace);
       }
       for (const log of workers.map(w => w.whole || w).sort(order)) {
-        if (!agents.get(log.agent).started) showLog(log.agent, workerStats(log, history));
+        const stats = workerStats(log, history);
+        if (!agents.get(log.agent).started) showLog(log.agent, stats);
       }
     }
     if (agents.size) info.agents = [...agents.values()];

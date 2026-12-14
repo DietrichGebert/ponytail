@@ -523,9 +523,19 @@ test('the board can show a worker log without adding it to an older save or rest
   const updated = (await refresh()).projects[0].children[0].children;
   assert.deepEqual(updated.find(n => n.label === 'Subagent z').rows.map(r => r.tokens), [11]);
   assert.deepEqual(updated.find(n => n.label === 'Subagent review').rows.map(r => r.tokens), [31]);
+  // The child also inherits its parent's work after the save.
+  const parent = [...worker, prompt('10:00'), reply('11:00', 'late', 20)];
+  write(copies[1], parent);
+  write(fork, [...parent, prompt('12:00'), reply('13:00', 'child', 11)]);
+  write(fork.replace('.jsonl', '.meta.json'), [{ parentAgentId: 'review' }]);
+  const saved = (await refresh()).projects[0].children[0].children[0];
+  assert.deepEqual(saved.rows.map(r => r.tokens), [31]);
+  assert.deepEqual(saved.children[0].rows.map(r => [r.turns, r.tokens, r.agentMinutes]), [[1, 11, 1]]);
   fs.unlinkSync(fork);
   for (const log of copies) fs.unlinkSync(log);
-  assert.ok((await refresh()).projects[0].children[0].children.every(n => !n.rows.length));
+  const missing = (await refresh()).projects[0].children[0].children[0];
+  assert.equal(missing.rows.length, 0);
+  assert.equal(missing.children[0].rows.length, 0);
 });
 
 test('resume counts each main reply once before estimating older worker usage', async t => {
