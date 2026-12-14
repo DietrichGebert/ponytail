@@ -83,7 +83,8 @@ function withLocalWriter(dir, deadline, starts, fn) {
             fs.rmdirSync(lock);
           }
         } catch (err) {
-          if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(err.code)) throw err;
+          // Windows reports a lock dir a peer is renaming or removing as EPERM/EACCES/EBUSY; retry.
+          if (!['ENOENT', 'ENOTEMPTY', 'EEXIST', 'EPERM', 'EACCES', 'EBUSY'].includes(err.code)) throw err;
         }
       }
       waitFor(lock, deadline);
@@ -92,9 +93,10 @@ function withLocalWriter(dir, deadline, starts, fn) {
   } finally {
     if (held) {
       fs.unlinkSync(path.join(lock, owner));
-      // A successor can atomically replace our empty directory before rmdir.
+      // A successor can atomically replace our empty directory before rmdir; Windows also
+      // reports EPERM/EACCES/EBUSY while a peer is scanning or removing the same directory.
       try { fs.rmdirSync(lock); } catch (e) {
-        if (!['ENOENT', 'ENOTEMPTY', 'EEXIST'].includes(e.code)) throw e;
+        if (!['ENOENT', 'ENOTEMPTY', 'EEXIST', 'EPERM', 'EACCES', 'EBUSY'].includes(e.code)) throw e;
       }
     } else {
       fs.rmSync(stage, { recursive: true, force: true });
