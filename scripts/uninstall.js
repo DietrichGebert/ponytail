@@ -25,9 +25,10 @@ function removeIfExists(filePath, label) {
 
 removeIfExists(path.join(getClaudeDir(), '.ponytail-active'), 'mode flag');
 removeIfExists(path.join(getClaudeDir(), '.ponytail-statusline-nudged'), 'statusline nudge flag');
+removeIfExists(path.join(getClaudeDir(), '.ponytail-band'), 'band visibility flag');
 removeIfExists(path.join(os.homedir(), '.cursor', '.ponytail-active'), 'Cursor mode flag');
 removeIfExists(path.join(getQoderDir(), '.ponytail-active'), 'Qoder mode flag');
-for (const dir of [path.join(getClaudeDir(), 'ponytail-modes'), path.join(os.homedir(), '.cursor', 'ponytail-modes'), path.join(process.env.CODEBUDDY_CONFIG_DIR || path.join(os.homedir(), '.codebuddy'), 'ponytail-modes')]) {
+for (const dir of [path.join(getClaudeDir(), 'ponytail-modes'), path.join(getQoderDir(), 'ponytail-modes'), path.join(os.homedir(), '.cursor', 'ponytail-modes'), path.join(process.env.CODEBUDDY_CONFIG_DIR || path.join(os.homedir(), '.codebuddy'), 'ponytail-modes')]) {
   if (fs.existsSync(dir)) {
     fs.rmSync(dir, { recursive: true });
     console.log(`Removed per-project mode flags: ${dir}`);
@@ -47,12 +48,10 @@ try {
   const hooksFile = cursorHooks.uninstall('user');
   if (hooksFile) console.log(`Removed ponytail hooks from ${hooksFile}`);
 } catch (e) {
-  if (e instanceof SyntaxError) {
-    // ponytail: malformed hooks.json — can't safely edit it; leave intact, warn
-    console.warn(`~/.cursor/hooks.json is malformed — could not remove the ponytail hook entries. Remove them manually from: ${cursorHooks.hooksPath('user')} (${e.message})`);
-  } else {
-    throw e;
-  }
+  // ponytail: a hooks.json that cannot be edited is left intact. Warn and keep going, so the
+  // rest of the cleanup still runs; a throw here exited 1 with the statusLine left behind (#1263).
+  const why = e instanceof SyntaxError ? 'is malformed' : 'has an unexpected shape';
+  console.warn(`~/.cursor/hooks.json ${why} — could not remove the ponytail hook entries. Remove them manually from: ${cursorHooks.hooksPath('user')} (${e.message})`);
 }
 
 const settingsPath = path.join(getClaudeDir(), 'settings.json');

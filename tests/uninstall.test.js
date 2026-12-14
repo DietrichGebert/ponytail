@@ -195,6 +195,29 @@ assert.equal(
   'malformed hooks.json must be left unchanged',
 );
 
+// #1263: a hooks.json with the wrong shape (not an object) must warn, not exit 1 before the
+// settings.json cleanup runs.
+fs.writeFileSync(cursorHooksPath, JSON.stringify({ version: 1, hooks: [] }));
+fs.writeFileSync(settingsPath, JSON.stringify({
+  statusLine: { type: 'command', command: 'bash /p/ponytail-statusline.sh' },
+}));
+result = runUninstall(env);
+assert.equal(result.status, 0, `wrong-shaped hooks.json must not fail the uninstall:\n${result.stdout}${result.stderr}`);
+assert.match(result.stdout + result.stderr, /hooks\.json has an unexpected shape/);
+assert.equal(JSON.parse(fs.readFileSync(settingsPath, 'utf8')).statusLine, undefined, 'the statusLine must still be removed (#1263)');
+
+// #1394: the Claude band visibility flag is removed. #1279: Qoder's per-project mode
+// flags are removed too.
+const bandFlagPath = path.join(claudeDir, '.ponytail-band');
+const qoderModesDir = path.join(home, '.qoder', 'ponytail-modes');
+fs.writeFileSync(bandFlagPath, 'off');
+fs.mkdirSync(qoderModesDir, { recursive: true });
+fs.writeFileSync(path.join(qoderModesDir, 'abc123'), 'full');
+result = runUninstall(env);
+assert.equal(result.status, 0, result.stderr);
+assert.equal(fs.existsSync(bandFlagPath), false, 'Claude band flag must be removed (#1394)');
+assert.equal(fs.existsSync(qoderModesDir), false, 'Qoder per-project mode flags must be removed (#1279)');
+
 // Running on an already-clean machine must not throw.
 result = runUninstall({ HOME: path.join(temp, 'home-empty'), USERPROFILE: path.join(temp, 'home-empty') });
 assert.equal(result.status, 0, result.stderr);
