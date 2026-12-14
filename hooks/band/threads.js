@@ -344,8 +344,9 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     const order = (a, b) => {
       const done = Number(completed.has(b.agent)) - Number(completed.has(a.agent));
       const left = a.whole || a, right = b.whole || b;
-      // Prefer the shorter reply history. For equal replies prefer the copy with intact prompts.
+      // A log that starts mid-turn must not split the tokens from their prompt and time.
       return a.depth - b.depth || (!booked.logOnly && done)
+        || Number(a.missingPrompt) - Number(b.missingPrompt)
         || a.messages.size - b.messages.size || left.messages.size - right.messages.size
         || b.turns.length - a.turns.length || right.turns.length - left.turns.length
         || done || a.agent.localeCompare(b.agent);
@@ -419,8 +420,9 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       const rescan = full || live?.restore || (live?.agentId && importUsageRef(task.raw));
       if (rescan || previous?.savedKey !== task.key || (!saving && previous?.savedTotals !== task.totals)) {
         // Null remembers a missing historical log without keeping its numbers or admitting new live workers.
+        const sameLive = previous?.liveKey === task.key && (saving || matchesLive(previous, task));
         for (const w of previous?.agents || []) {
-          if (w.logUsage !== undefined && previous.liveKey === task.key && (saving || matchesLive(previous, task))) w.logUsage = null;
+          if (sameLive && !w.completed && (w.started || w.logUsage !== undefined)) w.logUsage = null;
           else delete w.logUsage;
         }
       }

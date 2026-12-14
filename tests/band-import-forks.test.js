@@ -948,6 +948,8 @@ test('a missing import receipt leaves worker logs visible only on the board', as
   assert.equal(saved.tokens, 31);
   assert.equal(saved.logUsage, undefined);
   fs.unlinkSync(file);
+  fs.unlinkSync(workerFile);
+  assert.ok((await board()).aaaa.agents.every(w => !w.started && !w.logUsage));
   write('aaaa/subagents/agent-worker', log);
   const resumed = await indexThreads(dir, projects, { key, restore: true });
   assert.ok(resumed.agents.every(w => !w.started));

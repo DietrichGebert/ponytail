@@ -517,15 +517,20 @@ test('the board can show a worker log without adding it to an older save or rest
   // Equal saved prefixes must not let an earlier filename take the original worker's turn.
   const shorter = [prompt('01:00'), reply('02:00', 'review', 31)];
   const longer = path.join(path.dirname(copies[0]), 'agent-a.jsonl');
-  for (const log of copies) write(log, shorter);
   write(longer, shorter.slice(1));
   write(path.join(root, 'chat.jsonl'), main);
-  for (const totals of ['5.0,100', '1.2,151']) {
-    fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', totals)].join('\n'));
-    const details = (await refresh()).projects[0].children[0].children;
-    assert.deepEqual(details.filter(n => n.rows.length).map(n => [n.label, n.rows[0].tokens]), [['Subagent review', 31]]);
-    const restored = JSON.parse(await runWriter(request)).workers;
-    assert.deepEqual(restored.map(w => [w.id, w.tokens, w.turns, w.agentMinutes]), totals === '5.0,100' ? [] : [['review', 31, 1, 1]]);
+  for (const [log, tokens, minutes, saved] of [
+    [[...shorter, reply('02:30', 'second', 11)], 42, 1.5, '1.7,162'],
+    [shorter, 31, 1, '1.2,151'],
+  ]) {
+    for (const copy of copies) write(copy, log);
+    for (const totals of ['5.0,100', saved]) {
+      fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', totals)].join('\n'));
+      const details = (await refresh()).projects[0].children[0].children;
+      assert.deepEqual(details.filter(n => n.rows.length).map(n => [n.label, n.rows[0].tokens]), [['Subagent review', tokens]]);
+      const restored = JSON.parse(await runWriter(request)).workers;
+      assert.deepEqual(restored.map(w => [w.id, w.tokens, w.turns, w.agentMinutes]), totals === saved ? [['review', tokens, 1, minutes]] : []);
+    }
   }
   for (const prefix of [shorter, shorter.slice(1)]) for (const cutoff of ['04:00', '09:00']) {
     write(longer, [...prefix, prompt('07:00'), reply('08:00', 'extra', 11)]);

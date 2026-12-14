@@ -477,7 +477,8 @@ function workerRecords(copies, agent, booked, source) {
     } else if (booked.tokens) turn.intervals = turn.intervals.filter(([id]) => booked.tokens.has(id));
     turns.push({ ...turn, start: ms(prompt) });
   }
-  return { agent, turns, messages };
+  const first = records.find(r => startsTurn(r) || (reply(r) && !booked.claimed.has(r.message.id)));
+  return { agent, turns, messages, missingPrompt: !!first && !startsTurn(first) };
 }
 
 function workerStats({ agent, turns, messages }, booked) {
