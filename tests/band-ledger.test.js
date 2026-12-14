@@ -518,13 +518,13 @@ test('the board can show a worker log without adding it to an older save or rest
   const shorter = [prompt('01:00'), reply('02:00', 'review', 31)];
   const longer = path.join(path.dirname(copies[0]), 'agent-a.jsonl');
   for (const log of copies) write(log, shorter);
-  write(longer, [...shorter, prompt('07:00'), reply('08:00', 'extra', 11)]);
   fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '1.2,151')].join('\n'));
-  for (const cutoff of ['04:00', '09:00']) {
+  for (const prefix of [shorter, shorter.slice(1)]) for (const cutoff of ['04:00', '09:00']) {
+    write(longer, [...prefix, prompt('07:00'), reply('08:00', 'extra', 11)]);
     write(path.join(root, 'chat.jsonl'), [...main, prompt(cutoff)]);
     const details = (await refresh()).projects[0].children[0].children;
     assert.deepEqual(details.find(n => n.label === 'Subagent a').rows.map(r => r.tokens), [11]);
-    assert.deepEqual(JSON.parse(await runWriter(request)).workers.map(w => [w.id, w.tokens]), [['review', 31]]);
+    assert.deepEqual(JSON.parse(await runWriter(request)).workers.map(w => [w.id, w.tokens, w.turns, w.agentMinutes]), [['review', 31, 1, 1]]);
   }
   fs.unlinkSync(longer);
   write(copies[0], worker);

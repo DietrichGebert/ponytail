@@ -341,10 +341,12 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       w.depth = seen.size;
       if (w.whole) w.whole.depth = w.depth;
     }
-    const byLength = (a, b) => a.messages.size - b.messages.size || a.turns.length - b.turns.length;
     const order = (a, b) => {
       const done = Number(completed.has(b.agent)) - Number(completed.has(a.agent));
-      const original = a.depth - b.depth || byLength(a, b) || byLength(a.whole || a, b.whole || b);
+      const left = a.whole || a, right = b.whole || b;
+      // Copies can lose their opening prompt. Compare replies before counting turns.
+      const original = a.depth - b.depth || a.messages.size - b.messages.size || left.messages.size - right.messages.size
+        || a.turns.length - b.turns.length || left.turns.length - right.turns.length;
       // A completed child can still carry its parent's replies in the raw log.
       return (booked.logOnly ? original || done : done || original) || a.agent.localeCompare(b.agent);
     };
@@ -357,11 +359,18 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       entry.model ??= detail.model;
     }
     for (const worker of workers.sort(order)) {
-      const stats = missingOwner && !completed.has(worker.agent) ? undefined : workerStats(worker, booked);
       const saved = completed.get(worker.agent);
+      const entry = agents.get(worker.agent);
+      if (missingOwner && !saved) {
+        Object.assign(entry, unknownUsage);
+        continue;
+      }
+      // A fresh check can show that the entire cached turn belongs to a different worker.
+      entry.logUsage = undefined;
+      const stats = workerStats(worker, booked);
       if (saved && (!stats || stats.tokens < saved.tokens || stats.turns < saved.turns)) missingOwner = true;
       if (!booked.tokens && !history) showLog(worker.agent, stats);
-      if (stats || booked.tokens || booked.logOnly) Object.assign(agents.get(worker.agent), booked.logOnly ? unknownUsage : stats || unknownUsage);
+      if (stats || booked.tokens || booked.logOnly) Object.assign(entry, booked.logOnly ? unknownUsage : stats || unknownUsage);
     }
     if (booked.timeline?.length) matchSavedTurns(agents, booked.timeline, task);
     if (history) {

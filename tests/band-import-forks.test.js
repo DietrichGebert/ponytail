@@ -968,6 +968,35 @@ test('a missing import receipt leaves worker logs visible only on the board', as
   assert.equal((await board()).aaaa.agents.find(w => w.id === 'worker').logUsage?.tokens, 31);
 });
 
+test('a restored receipt and parent log retire the cached copy of the same turn', async t => {
+  const { write, rows, dir, board } = fixture(t);
+  const source = write('aaaa', parent);
+  const log = [prompt('01:00', 'Work'), priced('02:00', 'worker', 31)];
+  const owner = write('aaaa/subagents/agent-owner', log);
+  const copy = write('aaaa/subagents/agent-copy', log);
+  fs.writeFileSync(copy.replace('.jsonl', '.meta.json'), JSON.stringify({ parentAgentId: 'owner' }));
+  run();
+  const [first] = rows();
+  const receipt = path.join(dir, 'import-usage', first.import_usage.slice(3) + '.json');
+  const data = fs.readFileSync(receipt);
+  fs.unlinkSync(receipt);
+  fs.unlinkSync(owner);
+  const usage = async () => (await board()).aaaa.agents.filter(w => w.started || w.logUsage).map(w => [w.id, w.tokens ?? w.logUsage.tokens]);
+  assert.deepEqual(await usage(), [['copy', 31]]);
+  const row = [first.key, first.started, 'shop', 'Resume', first.cost_usd, 2, '1.4', +first.tokens_total + 11,
+    first.tokens_output, '', '', '', '', '', 'full', first.model, ''].join(',');
+  const updated = require('../hooks/band/ledger').upsertLedger(path.join(dir, 'shop.csv'), CSV_HEADER, first.key, row);
+  await require('../hooks/band/threads').indexThreads(dir, path.dirname(path.dirname(source)), {
+    key: first.key, row: updated, transcript: source, workers: [],
+  });
+  fs.writeFileSync(receipt, data);
+  write('aaaa/subagents/agent-owner', log);
+  const refreshed = await usage();
+  fs.unlinkSync(path.join(dir, 'board-threads.json'));
+  assert.deepEqual(refreshed, await usage());
+  assert.deepEqual(refreshed, [['owner', 31]]);
+});
+
 test('a damaged receipt prevents new charges until its original contents are restored', t => {
   const { write, rows, csv, dir } = fixture(t);
   write('aaaa', parent);
