@@ -341,3 +341,106 @@ for (const [name, config] of Object.entries({
     assert.equal(fs.readFileSync(file, 'utf8'), original);
   });
 }
+
+test('concurrent Cursor workspaces with only CURSOR_PROJECT_DIR keep isolated modes', () => {
+  const home = path.join(temp, 'cursor-iso', 'home');
+  const repoA = path.join(temp, 'cursor-iso', 'repo-a');
+  const repoB = path.join(temp, 'cursor-iso', 'repo-b');
+  fs.mkdirSync(home, { recursive: true });
+  fs.mkdirSync(repoA, { recursive: true });
+  fs.mkdirSync(repoB, { recursive: true });
+
+  const base = {
+    HOME: home,
+    USERPROFILE: home,
+    XDG_CONFIG_HOME: path.join(home, '.config'),
+    CURSOR_VERSION: '3.20.17',
+  };
+  const envA = { ...base, CURSOR_PROJECT_DIR: repoA };
+  const envB = { ...base, CURSOR_PROJECT_DIR: repoB };
+  const report = (env) => parse(run('ponytail-mode-tracker.js', env, JSON.stringify({ prompt: '/ponytail' })));
+
+  parse(run('ponytail-activate.js', { ...envA, PONYTAIL_DEFAULT_MODE: 'ultra' }));
+  const offStart = run('ponytail-activate.js', { ...envB, PONYTAIL_DEFAULT_MODE: 'off' });
+  assert.equal(offStart.status, 0, offStart.stderr);
+  assert.equal(offStart.stdout, '');
+
+  assert.equal(
+    report(envA).additional_context,
+    'PONYTAIL MODE ACTIVE — level: ultra',
+    'an off Cursor workspace must not clear another workspace mode',
+  );
+
+  parse(run('ponytail-mode-tracker.js', envB, JSON.stringify({ prompt: '/ponytail lite' })));
+  assert.equal(report(envA).additional_context, 'PONYTAIL MODE ACTIVE — level: ultra');
+  assert.equal(report(envB).additional_context, 'PONYTAIL MODE ACTIVE — level: lite');
+
+  parse(run('ponytail-mode-tracker.js', envB, JSON.stringify({ prompt: '/ponytail off' })));
+  assert.equal(
+    report(envA).additional_context,
+    'PONYTAIL MODE ACTIVE — level: ultra',
+    'turning ponytail off in workspace B must leave workspace A intact',
+  );
+
+  const cursorDir = path.join(home, '.cursor');
+  const modesDir = path.join(cursorDir, 'ponytail-modes');
+  assert.ok(fs.existsSync(modesDir), 'per-project modes directory must exist under ~/.cursor');
+  assert.equal(fs.readdirSync(cursorDir).filter((f) => f.endsWith('.tmp')).length, 0);
+  assert.equal(fs.readdirSync(modesDir).filter((f) => f.endsWith('.tmp')).length, 0);
+});
+
+test('Cursor workspace path with a trailing separator resolves to the same mode file', () => {
+  const home = path.join(temp, 'cursor-slash', 'home');
+  const repo = path.join(temp, 'cursor-slash', 'repo');
+  const other = path.join(temp, 'cursor-slash', 'other');
+  fs.mkdirSync(home, { recursive: true });
+  fs.mkdirSync(repo, { recursive: true });
+  fs.mkdirSync(other, { recursive: true });
+
+  const base = {
+    HOME: home,
+    USERPROFILE: home,
+    XDG_CONFIG_HOME: path.join(home, '.config'),
+    CURSOR_VERSION: '3.20.17',
+  };
+  parse(run('ponytail-activate.js', { ...base, CURSOR_PROJECT_DIR: repo, PONYTAIL_DEFAULT_MODE: 'ultra' }));
+  // Clearing the shared flag from another workspace proves the trailing-slash lookup reads the per-project file.
+  run('ponytail-activate.js', { ...base, CURSOR_PROJECT_DIR: other, PONYTAIL_DEFAULT_MODE: 'off' });
+
+  const report = parse(run(
+    'ponytail-mode-tracker.js',
+    { ...base, CURSOR_PROJECT_DIR: repo + path.sep },
+    JSON.stringify({ prompt: '/ponytail' }),
+  ));
+  assert.equal(report.additional_context, 'PONYTAIL MODE ACTIVE — level: ultra');
+  assert.equal(fs.readdirSync(path.join(home, '.cursor', 'ponytail-modes')).length, 1);
+});
+
+test('installer writes hooks.json atomically without leaving temp files or writing through symlinks', () => {
+  const home = path.join(temp, 'cursor-atomic', 'home');
+  const cursorDir = path.join(home, '.cursor');
+  fs.mkdirSync(cursorDir, { recursive: true });
+  const env = { HOME: home, USERPROFILE: home };
+  const file = path.join(cursorDir, 'hooks.json');
+  fs.writeFileSync(file, JSON.stringify({ version: 1, hooks: { stop: [{ command: './keep.sh' }] } }));
+
+  assert.equal(cli(['install'], env).status, 0);
+  assert.equal(fs.readdirSync(cursorDir).filter((f) => f.endsWith('.tmp')).length, 0);
+
+  assert.equal(cli(['uninstall'], env).status, 0);
+  assert.equal(fs.readdirSync(cursorDir).filter((f) => f.endsWith('.tmp')).length, 0);
+
+  if (process.platform !== 'win32') {
+    const outside = path.join(temp, 'cursor-atomic', 'outside.json');
+    const original = JSON.stringify({ version: 1, hooks: { stop: [{ command: './outside.sh' }] } }) + '\n';
+    fs.writeFileSync(outside, original, 'utf8');
+    fs.unlinkSync(file);
+    fs.symlinkSync(outside, file);
+
+    const res = cli(['install'], env);
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(fs.readFileSync(outside, 'utf8'), original, 'atomic write must replace symlink rather than overwrite its target');
+    assert.equal(fs.lstatSync(file).isSymbolicLink(), false);
+    assert.equal(fs.readdirSync(cursorDir).filter((f) => f.endsWith('.tmp')).length, 0);
+  }
+});

@@ -43,17 +43,35 @@ if (isCursor) stateDir = path.join(os.homedir(), '.cursor');
 
 const statePath = path.join(stateDir, STATE_FILE);
 
-// Claude Code hands every hook its project dir, so the live mode is kept per
-// project and concurrent sessions in different repos stop overwriting each other
-// (#662, #809). Hosts without it keep the single shared flag.
+// Normalize project paths before hashing so trailing separators and (on
+// Windows) separator or case differences map to the same mode file.
+function canonicalProjectKey(dir, platform = process.platform) {
+  const trimmed = String(dir || '').trim();
+  if (!trimmed) return '';
+  const p = platform === 'win32' ? path.win32 : path.posix;
+  let normalized = p.normalize(trimmed);
+  const root = p.parse(normalized).root;
+  while (normalized.length > root.length && normalized.endsWith(p.sep)) {
+    normalized = normalized.slice(0, -1);
+  }
+  return platform === 'win32' ? normalized.toLowerCase() : normalized;
+}
+
+// Claude Code and Cursor hand hooks their project dir, so the live mode is kept
+// per project and concurrent sessions in different repos stop overwriting each
+// other (#662, #809). Hosts without it keep the single shared flag.
 // ponytail: sessions in the SAME repo still share one mode, and the statusline
 // scripts read the shared flag (last write wins); key by session_id if either matters.
-const projectDir = (process.env.CLAUDE_PROJECT_DIR || '').trim();
+const projectDir = (isCursor
+  ? (process.env.CURSOR_PROJECT_DIR || process.env.CLAUDE_PROJECT_DIR || '')
+  : (process.env.CLAUDE_PROJECT_DIR || '')
+).trim();
+const projectKey = canonicalProjectKey(projectDir);
 // Replacing separators with '_' aliases e.g. /work/a/b and /work/a_b (#662).
 // Do not read old sanitized keys: they cannot be assigned to one project safely.
-const projectStatePath = projectDir
+const projectStatePath = projectKey
   ? path.join(stateDir, 'ponytail-modes',
-    createHash('sha256').update(path.normalize(projectDir)).digest('hex'))
+    createHash('sha256').update(projectKey).digest('hex'))
   : null;
 
 // The shared flag is still written, for the statusline and project-less hosts.
@@ -163,6 +181,7 @@ function writeHookOutput(event, mode, context = '') {
 }
 
 module.exports = {
+  canonicalProjectKey,
   clearMode,
   cursorRuleNotice,
   cursorRulePath,
