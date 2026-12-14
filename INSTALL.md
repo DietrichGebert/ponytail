@@ -14,6 +14,23 @@ The Claude Code and Codex plugins (and the Cursor hooks) run two tiny Node.js li
 ```
 (You have to send two separate prompts for the install to work) 
 
+**Why the agent?** It does the work of choosing skills for you, so you don't have to. With skills alone, you remember which one fits and type its command, or hope Claude picks it up. With the agent, you say what you want in plain words and it decides which skill to run:
+
+| You say | It runs |
+|---|---|
+| "fix this bug" | `ponytail` |
+| "check my last commit" | `ponytail-review` |
+| "what can we delete?" | `ponytail-audit` |
+| "what did we put off?" | `ponytail-debt` |
+
+Start it with:
+
+```bash
+claude --agent ponytail
+```
+
+The agent's prompt replaces Claude Code's default system prompt for that session. Plain `claude` works as before.
+
 Same steps in the Claude Code Desktop app's Code tab: type the two `/plugin` commands above into the prompt box, or click the **+** button next to it, choose **Plugins** → **Add plugin** to browse your configured marketplaces, and manage marketplaces from **Customize** in the sidebar.
 
 CodeBuddy installs the same plugin with the same two `/plugin` commands and switches levels with `/ponytail ultra` and so on; it has no subagent injection.
