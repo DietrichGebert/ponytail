@@ -522,6 +522,10 @@ test('the board can show a worker log without adding it to an older save or rest
   const revision = [...shorter, reply('02:30', 'review', 42)];
   const nextReply = [...shorter, reply('03:00', 'second', 11)];
   for (const [log, fragment, tokens, minutes, saved, owner = 'review'] of [
+    [shorter, [reply('22:00', 'review', 36), reply('42:00', 'review', 42)], 42, 41, '41.2,162'],
+    [shorter, [reply('32:00', 'review', 36), reply('32:01', 'review', 42)], 42, 1861 / 60, '31.2,162'],
+    [shorter, [reply('32:01', 'review', 42)], 42, 1, '1.2,162'],
+    [shorter, [reply('42:00', 'review', 42)], 42, 1, '1.2,162'],
     [nextReply, revision, 53, 2, '2.2,173'],
     [revision, nextReply, 53, 2, '2.2,173', 'a'],
     [nextReply, revision.slice(2), 53, 2, '2.2,173'],

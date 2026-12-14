@@ -384,7 +384,7 @@ function unpaidAgentTime(turns, booked = new Map(), savedTraces = [], idleMs = I
   }
   for (const trace of savedTraces) remember(trace);
   for (const turn of turns) remember(turn.trace);
-  for (const { anchors, intervals } of turns.sort((a, b) => b.anchors.size - a.anchors.size || b.intervals.length - a.intervals.length)) {
+  for (const { anchors, intervals, checkpoints } of turns.sort((a, b) => b.anchors.size - a.anchors.size || b.intervals.length - a.intervals.length)) {
     const covered = [], prefixes = new Map();
     for (const [id, end] of anchors) {
       for (const range of claimed.get(id) || []) covered.push(range);
@@ -393,7 +393,7 @@ function unpaidAgentTime(turns, booked = new Map(), savedTraces = [], idleMs = I
         prefixes.set(old.trace, Math.max(prefixes.get(old.trace) ?? -Infinity, until));
       }
     }
-    const boundaries = new Set();
+    const boundaries = new Set(checkpoints);
     for (const [trace, until] of prefixes) {
       for (const t of trace.times) if (t <= until) boundaries.add(t);
       for (const [id] of trace.anchors) for (const [from, to] of claimed.get(id) || []) {
@@ -489,31 +489,49 @@ function workerRecords(copies, agent, booked, source) {
     }
     turns.push({ ...turn, start: ms(prompt), end, tokens });
   }
-  return { agent, turns, messages };
+  const updates = [];
+  if (!booked.tokens) for (const r of records) {
+    if (!reply(r)) continue;
+    const time = ms(r);
+    if (Number.isFinite(time)) updates.push([r.message.id, time]);
+  }
+  return { agent, turns, messages, updates };
 }
 
 function workerStats({ agent, turns, messages }, booked) {
+  // A copied prompt can prove timing for the parent without creating a turn in its log.
+  const borrowed = new Set();
+  for (const id of messages.keys()) {
+    const owner = booked.owners.get(id);
+    if (owner?.borrowed && owner.agent === agent) borrowed.add(owner.turn);
+  }
   // The prompt and replies stay together. A copy can still own tool work after a shared reply.
-  const timing = turns.map(turn => {
+  const timing = [...turns, ...borrowed].map(turn => {
     const intervals = [];
     for (let [id, from, to] of turn.intervals) {
       const owner = booked.owners.get(id);
-      if (owner && owner.agent !== agent) {
+      if (borrowed.has(turn)) {
+        if (owner?.agent !== agent) continue;
+        if (!booked.timed) to = Math.min(to, booked.best?.get(id)?.lastMs ?? turn.anchors.get(id));
+      } else if (owner && owner.agent !== agent) {
         const last = booked.best?.get(id)?.lastMs ?? owner.turn.anchors.get(id);
         from = booked.timed ? to : Math.max(from, last);
       }
       if (from < to) intervals.push([id, from, to]);
     }
     // A copy can contain the final update without the prompt that started its clock.
+    const checkpoints = [];
     let until = turn.intervals.at(-1)?.[2] ?? turn.end;
     if (booked.best && Number.isFinite(until)) for (const id of turn.anchors.keys()) {
       const owner = booked.owners.get(id), last = booked.best.get(id)?.lastMs;
-      if (owner.turn === turn && !owner.reserved && last > until) {
+      if (owner.turn !== turn || owner.agent !== agent || owner.reserved) continue;
+      for (const at of owner.checkpoints || []) checkpoints.push(at);
+      if (last > until) {
         intervals.push([id, until, last]);
         until = last;
       }
     }
-    return { ...turn, intervals };
+    return { ...turn, intervals, checkpoints };
   });
   if (booked.timed) {
     // A surviving reply can prove time without proving a turn. Exclude work already claimed as usual.

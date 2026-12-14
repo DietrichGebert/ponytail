@@ -339,15 +339,15 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     for (const w of workers) {
       const seen = new Set();
       for (let p = parents.get(w.agent); p && !seen.has(p); p = parents.get(p)) seen.add(p);
-      w.depth = seen.size;
-      if (w.whole) w.whole.depth = w.depth;
+      w.parents = seen;
+      if (w.whole) w.whole.parents = seen;
     }
     function ordered(list, book) {
       if (!list.length) return list;
       list.sort((a, b) => {
         const done = Number(completed.has(b.agent)) - Number(completed.has(a.agent));
         const left = a.whole || a, right = b.whole || b;
-        return a.depth - b.depth || (!book.logOnly && done)
+        return a.parents.size - b.parents.size || (!book.logOnly && done)
           || a.messages.size - b.messages.size || left.messages.size - right.messages.size
           || b.turns.length - a.turns.length || right.turns.length - left.turns.length
           || done || a.agent.localeCompare(b.agent);
@@ -358,10 +358,23 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       book.owners = new Map();
       for (const log of list) for (const turn of log.turns) for (const id of turn.anchors.keys()) {
         const old = book.owners.get(id);
-        if (old && (old.depth < log.depth || (!book.logOnly && completed.has(old.agent) && !completed.has(log.agent)))) continue;
+        if (old && (old.parents.size < log.parents.size || (!book.logOnly && completed.has(old.agent) && !completed.has(log.agent)))) continue;
         if (!old || compare(turn, old.turn) > 0) {
-          book.owners.set(id, { agent: log.agent, depth: log.depth, turn, reserved: book.claimed.has(id) });
+          book.owners.set(id, { agent: log.agent, parents: log.parents, turn, reserved: book.claimed.has(id) });
         }
+      }
+      // The child's copy can supply a missing prompt, but the parent's reply still belongs to it.
+      for (const log of list) for (const id of log.messages.keys()) {
+        const owner = book.owners.get(id);
+        if (owner?.parents.has(log.agent) && log.parents.size < owner.parents.size) {
+          owner.agent = log.agent;
+          owner.parents = log.parents;
+          owner.borrowed = true;
+        }
+      }
+      if (book.best) for (const log of list) for (const [id, time] of log.updates) {
+        const owner = book.owners.get(id);
+        if (owner && (owner.borrowed || owner.agent !== log.agent)) (owner.checkpoints ??= []).push(time);
       }
       return list;
     }

@@ -596,8 +596,8 @@ test('a subagent-only fork uses its own model and only a cost covering its last 
 
 for (const [original, copy] of [['a', 'b'], ['z', 'a']]) {
   test(`a parent keeps the shared turn when both workers continue (${original} to ${copy})`, async t => {
-    const { write, board } = fixture(t);
-    write('aaaa', parent);
+    const { write, board, rows, dir } = fixture(t);
+    const source = write('aaaa', parent);
     const prefix = [prompt('01:00', 'First'), priced('02:00', 'shared', 31)];
     write('aaaa/subagents/agent-' + original, [...prefix, prompt('03:00', 'Parent'), priced('04:00', 'p', 44)]);
     const log = write('aaaa/subagents/agent-' + copy, [...prefix, prompt('05:00', 'Child'), priced('06:00', 'c', 25)]);
@@ -608,6 +608,16 @@ for (const [original, copy] of [['a', 'b'], ['z', 'a']]) {
       const w = workers.find(a => a.id === id);
       return [w.tokens, w.turns, w.agentMinutes];
     }), [[75, 2, 2], [25, 1, 1]]);
+    // The parent's first reply still identifies it even when only the child has the prompt.
+    write('aaaa/subagents/agent-' + original, [prefix[1], prompt('03:00', 'Parent'), priced('04:00', 'p', 44)]);
+    const projects = path.dirname(path.dirname(source));
+    const restored = await require('../hooks/band/threads').indexThreads(dir, projects, { key: rows()[0].key, restore: true });
+    for (const snapshot of [(await board()).aaaa, restored]) {
+      assert.deepEqual([original, copy].map(id => {
+        const w = snapshot.agents.find(a => a.id === id);
+        return [w.tokens, w.agentMinutes];
+      }), [[75, 2], [25, 1]]);
+    }
   });
 
   test(`a worker that copies another worker only shows its own later work (${original} to ${copy})`, async t => {
