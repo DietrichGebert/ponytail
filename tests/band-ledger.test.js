@@ -523,6 +523,15 @@ test('the board can show a worker log without adding it to an older save or rest
   const complete = [...shorter, reply('02:30', 'second', 11)];
   const revision = [...shorter, reply('02:30', 'review', 42)];
   const nextReply = [...shorter, reply('03:00', 'second', 11)];
+  fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '1.2,151')].join('\n'));
+  for (const [log, fragment, name] of [[shorter, revision, 'review'], [revision, shorter, 'a']]) {
+    for (const copy of copies) write(copy, log);
+    write(longer, fragment);
+    const restored = JSON.parse(await runWriter(request)).workers;
+    assert.deepEqual(restored.map(w => [w.id, w.tokens, w.agentMinutes]), [[name, 31, 1]]);
+    const nodes = (await refresh()).projects[0].children[0].children;
+    assert.deepEqual(nodes.flatMap(n => n.rows.map(r => [r.tokens, r.agentMinutes])), [[31, 1]]);
+  }
   for (const [log, fragment, tokens, minutes, saved, owner = 'review'] of [
     [shorter, [reply('22:00', 'review', 36), reply('42:00', 'review', 42)], 42, 41, '41.2,162'],
     [shorter, [reply('32:00', 'review', 36), reply('32:01', 'review', 42)], 42, 1861 / 60, '31.2,162'],
@@ -600,11 +609,12 @@ test('the board can show a worker log without adding it to an older save or rest
   const saved = (await refresh()).projects[0].children[0].children[0];
   assert.deepEqual(saved.rows.map(r => r.tokens), [31]);
   assert.deepEqual(saved.children[0].rows.map(r => [r.turns, r.tokens, r.agentMinutes]), [[1, 11, 1]]);
-  for (const copy of copies) write(copy, shorter);
-  for (const [at, totals, tokens, minutes] of [
+  for (const [at, totals, tokens, minutes, log = shorter] of [
+    ['02:30', '1.2,151', 31, 1, shorter.slice(1)], ['02:30', '1.7,162', 42, 1.5, shorter.slice(1)],
     ['02:30', '1.2,151', 31, 1], ['02:30', '1.7,162', 42, 1.5],
     ['02:00', '1.2,151', 31, 1], ['02:00', '1.2,162', 42, 1],
   ]) {
+    for (const copy of copies) write(copy, log);
     write(fork, [...shorter, reply(at, 'review', 42), prompt('03:00'), reply('04:00', 'child', 11)]);
     fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', totals)].join('\n'));
     for (const cutoff of [[], [prompt('02:45')]]) {

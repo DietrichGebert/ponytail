@@ -355,9 +355,10 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
           || done || a.agent.localeCompare(b.agent);
       });
       // Choose the most complete turn for each reply. A missing prompt affects only that turn.
+      const version = book.original ? -1 : 1;
       const compare = (a, b, log, prior) => a.start - b.start || a.anchors.size - b.anchors.size
-        || bySize(prior, log) || a.end - b.end || a.tokens - b.tokens;
-      if (!book.tokens && list.length > 1) book.best = combinedMessages(list);
+        || bySize(prior, log) || version * (a.end - b.end || a.tokens - b.tokens);
+      if (!book.tokens && list.length > 1) book.best ??= combinedMessages(list);
       book.owners = new Map();
       for (const log of list) for (const turn of log.turns) for (const id of turn.anchors.keys()) {
         const old = book.owners.get(id);
@@ -396,10 +397,9 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       entry.logUsage = { started, turns, tokens, agentMinutes };
       entry.model ??= detail.model;
     }
-    ordered(workers, booked);
     const original = booked?.timeline && workers.length > 1 && booked.mainTokens <= task.tokens
-      && { claimed: new Map(booked.claimed), traces: booked.traces.slice(), timeline: [] };
-    for (const worker of workers) {
+      && { original: true, claimed: new Map(booked.claimed), traces: booked.traces.slice(), timeline: [], cutoffMs: booked.cutoffMs };
+    for (const worker of ordered(workers, booked)) {
       const saved = completed.get(worker.agent);
       const entry = agents.get(worker.agent);
       if (missingOwner && !saved) {
@@ -415,10 +415,17 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     }
     // An older save can match the owner's log before a copy updated its last reply.
     if (booked?.timeline?.length && !matchSavedTurns(agents, booked.timeline, task) && original) {
-      original.owners = booked.owners;
-      original.cutoffMs = booked.cutoffMs;
-      for (const worker of workers) workerStats(worker, original);
-      if (matchSavedTurns(agents, original.timeline, task)) booked.timeline = original.timeline;
+      original.best = booked.best;
+      const details = new Map();
+      for (const worker of ordered(workers, original)) details.set(worker.agent, workerStats(worker, original));
+      if (matchSavedTurns(agents, original.timeline, task)) {
+        booked.timeline = original.timeline;
+        if (history) history.original = true;
+        else for (const [agent, stats] of details) {
+          delete agents.get(agent).logUsage;
+          showLog(agent, stats);
+        }
+      }
     }
     if (history) {
       // Reserve saved turns first, then assign later replies before children can claim copies.

@@ -505,6 +505,7 @@ function workerRecords(copies, agent, booked, source) {
 
 function workerStats(worker, booked) {
   const { agent, turns, messages } = worker;
+  const usage = booked.original && booked.timeline ? messages : booked.best || messages;
   // A copied prompt can prove timing for the parent without creating a turn in its log.
   const borrowed = new Set();
   for (const id of messages.keys()) {
@@ -519,7 +520,7 @@ function workerStats(worker, booked) {
       if (!booked.timed && owner?.start > from) from = owner.start;
       if (borrowed.has(turn)) {
         if (owner?.log !== worker) continue;
-        if (!booked.timed) to = Math.min(to, booked.best?.get(id)?.lastMs ?? turn.anchors.get(id));
+        if (!booked.timed) to = Math.min(to, usage.get(id)?.lastMs ?? turn.anchors.get(id));
       } else if (owner && owner.log !== worker) {
         const last = booked.best?.get(id)?.lastMs ?? owner.turn.anchors.get(id);
         from = booked.timed ? to : Math.max(from, last);
@@ -530,7 +531,7 @@ function workerStats(worker, booked) {
     const checkpoints = [];
     let until = turn.intervals.at(-1)?.[2] ?? turn.end;
     if (booked.best && Number.isFinite(until)) for (const id of turn.anchors.keys()) {
-      const owner = booked.owners.get(id), last = booked.best.get(id)?.lastMs;
+      const owner = booked.owners.get(id), last = usage.get(id)?.lastMs;
       if (owner.turn !== turn || owner.log !== worker || owner.reserved) continue;
       for (const at of owner.checkpoints || []) checkpoints.push(at);
       if (last > until) {
@@ -552,10 +553,10 @@ function workerStats(worker, booked) {
   // Receipt ranges already passed the idle check, sometimes with checkpoints from other copies.
   const { earned } = unpaidAgentTime(timing, booked.claimed, booked.traces, booked.timed ? Infinity : IDLE_MS);
   const billable = new Map();
-  for (const [id, message] of messages) {
+  for (const id of messages.keys()) {
     const owner = booked.owners.get(id);
     const own = owner ? owner.log === worker && !owner.reserved : !booked.claimed.has(id);
-    if (own && (!booked.tokens || booked.tokens.has(id))) billable.set(id, booked.best?.get(id) || message);
+    if (own && (!booked.tokens || booked.tokens.has(id))) billable.set(id, usage.get(id));
   }
   const owned = new Set([...earned.keys(), ...billable.keys()]);
   const active = turns.filter(turn => [...turn.anchors.keys()].some(id => owned.has(id)));
