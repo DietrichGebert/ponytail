@@ -503,12 +503,13 @@ function workerRecords(copies, agent, booked, source) {
   return { agent, turns, messages, updates };
 }
 
-function workerStats({ agent, turns, messages }, booked) {
+function workerStats(worker, booked) {
+  const { agent, turns, messages } = worker;
   // A copied prompt can prove timing for the parent without creating a turn in its log.
   const borrowed = new Set();
   for (const id of messages.keys()) {
     const owner = booked.owners.get(id);
-    if (owner?.borrowed && owner.agent === agent) borrowed.add(owner.turn);
+    if (owner?.borrowed && owner.log === worker) borrowed.add(owner.turn);
   }
   // The prompt and replies stay together. A copy can still own tool work after a shared reply.
   const timing = [...turns, ...borrowed].map(turn => {
@@ -517,9 +518,9 @@ function workerStats({ agent, turns, messages }, booked) {
       const owner = booked.owners.get(id);
       if (!booked.timed && owner?.start > from) from = owner.start;
       if (borrowed.has(turn)) {
-        if (owner?.agent !== agent) continue;
+        if (owner?.log !== worker) continue;
         if (!booked.timed) to = Math.min(to, booked.best?.get(id)?.lastMs ?? turn.anchors.get(id));
-      } else if (owner && owner.agent !== agent) {
+      } else if (owner && owner.log !== worker) {
         const last = booked.best?.get(id)?.lastMs ?? owner.turn.anchors.get(id);
         from = booked.timed ? to : Math.max(from, last);
       }
@@ -530,7 +531,7 @@ function workerStats({ agent, turns, messages }, booked) {
     let until = turn.intervals.at(-1)?.[2] ?? turn.end;
     if (booked.best && Number.isFinite(until)) for (const id of turn.anchors.keys()) {
       const owner = booked.owners.get(id), last = booked.best.get(id)?.lastMs;
-      if (owner.turn !== turn || owner.agent !== agent || owner.reserved) continue;
+      if (owner.turn !== turn || owner.log !== worker || owner.reserved) continue;
       for (const at of owner.checkpoints || []) checkpoints.push(at);
       if (last > until) {
         intervals.push([id, until, last]);
@@ -553,7 +554,7 @@ function workerStats({ agent, turns, messages }, booked) {
   const billable = new Map();
   for (const [id, message] of messages) {
     const owner = booked.owners.get(id);
-    const own = owner ? owner.agent === agent && !owner.reserved : !booked.claimed.has(id);
+    const own = owner ? owner.log === worker && !owner.reserved : !booked.claimed.has(id);
     if (own && (!booked.tokens || booked.tokens.has(id))) billable.set(id, booked.best?.get(id) || message);
   }
   const owned = new Set([...earned.keys(), ...billable.keys()]);
@@ -587,7 +588,7 @@ function workerStats({ agent, turns, messages }, booked) {
     count++;
     for (const id of turn.anchors.keys()) {
       const owner = booked.owners.get(id);
-      if (owned.has(id) && owner.agent === agent && Number.isFinite(owner.start)) start = Math.min(start, owner.start);
+      if (owned.has(id) && owner.log === worker && Number.isFinite(owner.start)) start = Math.min(start, owner.start);
     }
     add(turn.anchors.keys(), turn.trace);
   }

@@ -578,6 +578,20 @@ test('the board can show a worker log without adding it to an older save or rest
   const updated = (await refresh()).projects[0].children[0].children;
   assert.deepEqual(updated.find(n => n.label === 'Subagent z').rows.map(r => r.tokens), [11]);
   assert.deepEqual(updated.find(n => n.label === 'Subagent review').rows.map(r => r.tokens), [31]);
+  // A fork can carry a newer version of the shared reply even without parent metadata.
+  for (const copy of copies) write(copy, shorter);
+  write(fork, [...revision, prompt('03:00'), reply('04:00', 'child', 11)]);
+  fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '1.2,151')].join('\n'));
+  for (const cutoff of [[], [prompt('02:45')]]) {
+    write(path.join(root, 'chat.jsonl'), [...main, ...cutoff]);
+    const restored = JSON.parse(await runWriter(request)).workers;
+    assert.deepEqual(restored.map(w => [w.id, w.tokens, w.agentMinutes]), [['review', 31, 1]]);
+    const nodes = (await refresh()).projects[0].children[0].children;
+    assert.deepEqual(nodes.find(n => n.label === 'Subagent z').rows.map(r => [r.tokens, r.agentMinutes]), [[11, 1]]);
+  }
+  write(copies[0], worker);
+  fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '6.3,151')].join('\n'));
+  write(path.join(root, 'chat.jsonl'), [...main, prompt('09:00')]);
   // The child also inherits its parent's work after the save.
   const parent = [...worker, prompt('10:00'), reply('11:00', 'late', 20)];
   write(copies[1], parent);
@@ -620,6 +634,14 @@ test('the board can show a worker log without adding it to an older save or rest
     write(fork, [...shorter, { ...tool, timestamp: prompt('22:00').timestamp }, last]);
     const saved = JSON.parse(await runWriter(request)).workers;
     assert.deepEqual(saved.map(w => [w.id, w.tokens, w.agentMinutes]), [['review', 42, (1860 + second) / 60]]);
+  }
+  fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '30.2,162')].join('\n'));
+  for (const second of [0, 1]) {
+    const first = prompt('02:00'), last = reply('32:0' + second, 'shared', 31);
+    for (const copy of copies) write(copy, [first, last]);
+    write(fork, [first, reply('12:00', 'middle', 11), last]);
+    const restored = JSON.parse(await runWriter(request)).workers;
+    assert.deepEqual(restored.map(w => [w.id, w.tokens, w.agentMinutes]), [['review', 31, (1800 + second) / 60], ['z', 11, 0]]);
   }
   fs.unlinkSync(fork);
   for (const log of copies) fs.unlinkSync(log);

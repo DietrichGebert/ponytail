@@ -345,39 +345,46 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     }
     function ordered(list, book) {
       if (!list.length) return list;
+      const bySize = (a, b) => a.messages.size - b.messages.size || (a.whole || a).messages.size - (b.whole || b).messages.size;
       list.sort((a, b) => {
         const done = Number(completed.has(b.agent)) - Number(completed.has(a.agent));
         const left = a.whole || a, right = b.whole || b;
         return a.parents.size - b.parents.size || (!book.logOnly && done)
-          || a.messages.size - b.messages.size || left.messages.size - right.messages.size
+          || bySize(a, b)
           || b.turns.length - a.turns.length || right.turns.length - left.turns.length
           || done || a.agent.localeCompare(b.agent);
       });
       // Choose the most complete turn for each reply. A missing prompt affects only that turn.
-      const compare = (a, b) => a.start - b.start || a.anchors.size - b.anchors.size || a.end - b.end || a.tokens - b.tokens;
+      const compare = (a, b, log, prior) => a.start - b.start || a.anchors.size - b.anchors.size
+        || bySize(prior, log) || a.end - b.end || a.tokens - b.tokens;
       if (!book.tokens && list.length > 1) book.best = combinedMessages(list);
       book.owners = new Map();
       for (const log of list) for (const turn of log.turns) for (const id of turn.anchors.keys()) {
         const old = book.owners.get(id);
         // A descendant can retain a closer prompt even when the parent owns the reply.
         if (old && turn.start > old.start) old.start = turn.start;
-        if (old && (old.parents.size < log.parents.size || (!book.logOnly && completed.has(old.agent) && !completed.has(log.agent)))) continue;
-        if (!old || compare(turn, old.turn) > 0) {
-          book.owners.set(id, { agent: log.agent, parents: log.parents, turn, start: turn.start, reserved: book.claimed.has(id) });
+        if (old && (old.log.parents.size < log.parents.size || (!book.logOnly && completed.has(old.log.agent) && !completed.has(log.agent)))) continue;
+        if (!old || compare(turn, old.turn, log, old.log) > 0) {
+          book.owners.set(id, { log, turn, start: turn.start, reserved: book.claimed.has(id) });
         }
       }
       // The child's copy can supply a missing prompt, but the parent's reply still belongs to it.
       for (const log of list) for (const id of log.messages.keys()) {
         const owner = book.owners.get(id);
-        if (owner?.parents.has(log.agent) && log.parents.size < owner.parents.size) {
-          owner.agent = log.agent;
-          owner.parents = log.parents;
+        if (owner?.log.parents.has(log.agent) && log.parents.size < owner.log.parents.size) {
+          owner.log = log;
           owner.borrowed = true;
         }
       }
-      if (book.best) for (const log of list) for (const [id, time] of log.updates) {
-        const owner = book.owners.get(id);
-        if (owner && (owner.borrowed || owner.agent !== log.agent)) (owner.checkpoints ??= []).push(time);
+      if (book.best) for (const log of list) {
+        // Make the whole copied prefix available before the owner checks for idle gaps.
+        for (const turn of log.turns) {
+          if ([...turn.anchors.keys()].some(id => book.owners.get(id).log !== log)) book.traces.push(turn.trace);
+        }
+        for (const [id, time] of log.updates) {
+          const owner = book.owners.get(id);
+          if (owner && (owner.borrowed || owner.log !== log)) (owner.checkpoints ??= []).push(time);
+        }
       }
       return list;
     }
@@ -389,9 +396,10 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       entry.logUsage = { started, turns, tokens, agentMinutes };
       entry.model ??= detail.model;
     }
+    ordered(workers, booked);
     const original = booked?.timeline && workers.length > 1 && booked.mainTokens <= task.tokens
       && { claimed: new Map(booked.claimed), traces: booked.traces.slice(), timeline: [] };
-    for (const worker of ordered(workers, booked)) {
+    for (const worker of workers) {
       const saved = completed.get(worker.agent);
       const entry = agents.get(worker.agent);
       if (missingOwner && !saved) {
