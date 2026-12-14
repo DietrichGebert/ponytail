@@ -714,10 +714,11 @@ for (const [action, own, other, expected] of [
   ['copied tool wait', [toolResult], [toolResult, priced('02:10', 'child', 11)], [[31, 60], [11, 10]]],
   ['reply update', [priced('02:10', 'own', 7)], [priced('01:50', 'shared', 40), priced('02:00', 'child', 11)], [[47, 70], [11, 10]]],
   ['parent update', [priced('01:40', 'shared', 40), priced('02:10', 'own', 7)], [priced('01:50', 'child', 11), toolResult], [[47, 70], [11, 20]]],
+  ['missing prompt', [priced('01:50', 'shared', 40)], [priced('02:20', 'child', 11)], [[40, 50], [11, 30]]],
   ['shared follow-up', [priced('02:10', 'both', 7)], [toolResult, priced('02:10', 'both', 7), prompt('02:20', 'Next'), priced('02:50', 'child', 11)], [[38, 70], [11, 30]]],
 ]) {
   for (const id of ['a', 'z']) test(`shared reply time matches on import and resume with a ${action} (parent ${id})`, async t => {
-    const { write, rows, board, dir } = fixture(t);
+    const { write, rows, board, dir, csv } = fixture(t);
     const source = write('aaaa', parent);
     const shared = [prompt('01:00', 'Work'), priced('01:20', 'shared', 31)];
     const owner = [...shared, ...own], child = [...shared, ...other];
@@ -741,14 +742,20 @@ for (const [action, own, other, expected] of [
     run();
     const [row] = rows();
     assert.equal(row.agent_minutes, (total / 60).toFixed(1));
+    if (action === 'missing prompt') write('aaaa/subagents/agent-' + id, owner.slice(1));
     const projects = path.dirname(path.dirname(source));
-    const restored = await require('../hooks/band/threads').indexThreads(dir, projects, { key: row.key, restore: true });
-    const current = (await board()).aaaa;
+    const restore = () => require('../hooks/band/threads').indexThreads(dir, projects, { key: row.key, restore: true });
+    const snapshots = [await restore(), (await board()).aaaa];
     fs.unlinkSync(path.join(dir, 'import-usage', row.import_usage.slice(3) + '.json'));
-    for (const chat of [restored, current, (await board()).aaaa]) {
+    snapshots.push((await board()).aaaa);
+    if (action === 'missing prompt') {
+      fs.writeFileSync(path.join(dir, 'shop.csv'), csv().replace(row.import_usage, '').replace(',import,', ',full,'));
+      snapshots.push(await restore());
+    }
+    for (const chat of snapshots) {
       const stats = new Map(chat.agents.map(w => [w.id, w.logUsage || w]));
       assert.deepEqual([id, 'child'].map(name => [stats.get(name).tokens, stats.get(name).agentMinutes * 60]), expected);
-      assert.deepEqual([stats.get(id).turns, stats.get('child').turns], [1, 1]);
+      assert.deepEqual([stats.get(id).turns, stats.get('child').turns], [action === 'missing prompt' ? 0 : 1, 1]);
     }
   });
 }

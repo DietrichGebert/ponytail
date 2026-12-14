@@ -624,13 +624,17 @@ function workerStats(worker, booked) {
     }
     // A copy can contain the final update without the prompt that started its clock.
     const checkpoints = [];
-    let until = turn.intervals.at(-1)?.[2] ?? turn.end;
+    let until = borrowed.has(turn)
+      ? intervals.at(-1)?.[2] ?? turn.start
+      : turn.intervals.at(-1)?.[2] ?? turn.end;
     if (booked.best && Number.isFinite(until)) for (const id of turn.anchors.keys()) {
       const owner = booked.owners.get(id), last = usage(id)?.lastMs;
       if (owner.turn !== turn || owner.log !== worker || owner.reserved) continue;
       for (const at of owner.checkpoints || []) checkpoints.push(at);
       if (last > until) {
         intervals.push([id, until, last]);
+        // A borrowed prompt has no parent turn to tell the child where its own work starts.
+        if (borrowed.has(turn)) booked.traces.push({ anchors: [[id, last]], times: [last] });
         until = last;
       }
     }
