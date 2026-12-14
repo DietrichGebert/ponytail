@@ -143,8 +143,8 @@ function merge(a, b) {
 }
 
 // Match the board's snapshot order, including file order for equal counters.
-function savedRows(dir, known, { parseCsv, taskReader, snapshots, workerTotals }) {
-  const rows = new Map(), tasks = [];
+function savedRows(dir, known, { parseCsv, taskReader, snapshots, workerTotals }, tasks = []) {
+  const rows = new Map();
   if (!fs.statSync(dir, { throwIfNoEntry: false })) return rows;
   const files = fs.readdirSync(dir, { withFileTypes: true })
     .filter(e => e.isFile() && e.name.endsWith('.csv')).map(e => e.name).sort();
@@ -279,9 +279,9 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
   const chats = full || !live?.agentId ? desktopChats(desktop) : new Map();
   const known = new Set([...Object.keys(cached || {}), ...folders.keys(), ...chats.keys()]);
   if (current) known.add(current);
-  const wanted = savedRows(dir, known, reader);
+  const tasks = [], wanted = savedRows(dir, known, reader, tasks);
   let paid;
-  const paidTokens = id => (paid ??= paidReplies(dir, wanted.values())).get(id);
+  const paidTokens = id => (paid ??= paidReplies(dir, tasks)).get(id);
   const saved = wanted.get(current);
   if (live?.restore && saved?.key === live.key && !importUsageRef(saved.raw) && matchesLive(cached?.[current], saved)) return cached[current];
   if (live?.row && wanted.get(current)?.raw !== live.row) {
@@ -493,37 +493,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       }
       // Check workers from the same snapshot together before mixing copies.
       const groups = [...worktrees.values(), earliest].filter(group => group.size > 1);
-      function* snapshots() {
-        yield* groups;
-        if (!reuse) yield new Map();
-        yield* candidates;
-        // Walk updates backwards. Keep one prefix per worker and stop at the first exact match.
-        const changes = workers.flatMap(w => (w.revisions || []).map(r => ({ ...r, w })).reverse());
-        const decreasing = !workers.some(w => w.unordered);
-        const earlier = new Map();
-        changes.sort((a, b) => b.at - a.at);
-        let tied, before;
-        for (const [i, { w, read, at }] of changes.entries()) {
-          const sameTime = i > 0 && at === changes[i - 1].at;
-          if (!sameTime) {
-            if (ceiling < task.tokens) break;
-            tied = at === changes[i + 1]?.at ? new Map(earlier) : null;
-            before = ceiling;
-          }
-          const prefix = { ...read(main), parents: w.parents, whole: w.whole || w };
-          // A timestamp cannot tell us which worker saved its update first.
-          const tokens = decreasing ? workerTokens(prefix.messages, w) : 0;
-          if (sameTime && (!decreasing || before + tokens - workerTokens((tied.get(w.agent) || w).messages, w) >= task.tokens)) {
-            yield new Map(tied).set(w.agent, prefix);
-          }
-          if (decreasing) {
-            ceiling += tokens - workerTokens((earlier.get(w.agent) || w).messages, w);
-          }
-          earlier.set(w.agent, prefix);
-          if (ceiling >= task.tokens) yield earlier;
-        }
-      }
-      for (const group of snapshots()) {
+      function measure(group) {
         const prefer = group.size === 1 ? group.keys().next().value : undefined;
         const original = { original: true, prefer, reuse, claimed: new Map(main.claimed),
           traces: main.traces.slice(), timeline: [], best: booked.best };
@@ -533,9 +503,76 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
           workerStats(w, original);
           reuse?.set(w, original.timeline.slice(start));
         }
-        if (reuse) original.timeline = versions.flatMap(w => reuse.get(w));
-        if (!matchSavedTurns(agents, original.timeline, task)) continue;
-        booked.timeline = original.timeline;
+        return reuse ? versions.flatMap(w => reuse.get(w)) : original.timeline;
+      }
+      // When updates tie, the save can include any subset. Recheck the winning logs together for shared replies.
+      function simultaneous(tied, options, at) {
+        const latest = new Map();
+        for (const { agent, stats } of measure(tied)) if (stats.end <= at) latest.set(agent, stats);
+        let states = [{ tokens: task.mainTokens, ms: task.mainMs, group: tied }];
+        for (const { agent } of workers) {
+          const choices = [{ stats: latest.get(agent) }];
+          for (const prefix of options.get(agent) || []) {
+            const steps = reuse?.get(prefix) || measure(new Map(tied).set(agent, prefix));
+            const stats = steps.findLast(s => s.agent === agent && s.stats.end <= at)?.stats;
+            choices.push({ prefix, stats });
+          }
+          const next = new Map();
+          for (const state of states) for (const { prefix, stats } of choices) {
+            const tokens = state.tokens + (stats?.tokens || 0), ms = state.ms + duration(stats);
+            if (tokens > task.tokens || csvMinutes(ms) > task.agentMinutes) continue;
+            const key = tokens + '/' + ms;
+            if (next.has(key)) continue;
+            // shortcut: keep the chronological fallback above 4096 distinct sums, split large ties if real logs reach it.
+            if (next.size >= 4096) return;
+            next.set(key, { tokens, ms, group: prefix ? new Map(state.group).set(agent, prefix) : state.group });
+          }
+          if (!next.size) return;
+          states = next.values();
+        }
+        for (const state of states) if (state.tokens === task.tokens && csvMinutes(state.ms) === task.agentMinutes) return state.group;
+      }
+      function* snapshots() {
+        yield* groups;
+        if (!reuse) yield new Map();
+        yield* candidates;
+        // Walk updates backwards. Keep one prefix per worker and stop at the first exact match.
+        const changes = workers.flatMap(w => (w.revisions || []).map(r => ({ ...r, w })).reverse());
+        const decreasing = !workers.some(w => w.unordered);
+        const earlier = new Map();
+        changes.sort((a, b) => b.at - a.at);
+        let tied, before, options;
+        for (const [i, { w, read, at }] of changes.entries()) {
+          const sameTime = i > 0 && at === changes[i - 1].at;
+          if (!sameTime) {
+            if (ceiling < task.tokens) break;
+            tied = at === changes[i + 1]?.at ? new Map(earlier) : null;
+            options = tied && new Map();
+            before = ceiling;
+          }
+          const prefix = { ...read(main), parents: w.parents, whole: w.whole || w };
+          // A timestamp cannot tell us which worker saved its update first.
+          const tokens = decreasing ? workerTokens(prefix.messages, w) : 0;
+          if (tied && (!decreasing || before + tokens - workerTokens((tied.get(w.agent) || w).messages, w) >= task.tokens)) {
+            if (!options.has(w.agent)) options.set(w.agent, []);
+            options.get(w.agent).push(prefix);
+            if (sameTime) yield new Map(tied).set(w.agent, prefix);
+          }
+          if (decreasing) {
+            ceiling += tokens - workerTokens((earlier.get(w.agent) || w).messages, w);
+          }
+          earlier.set(w.agent, prefix);
+          if (ceiling >= task.tokens) yield earlier;
+          if (options?.size >= 2 && at !== changes[i + 1]?.at) {
+            const match = simultaneous(tied, options, at);
+            if (match) yield match;
+          }
+        }
+      }
+      for (const group of snapshots()) {
+        const timeline = measure(group);
+        if (!matchSavedTurns(agents, timeline, task)) continue;
+        booked.timeline = timeline;
         // A matching save can predate other workers. Show their full logs after reserving that save.
         history = main;
         for (const entry of agents.values()) delete entry.logUsage;

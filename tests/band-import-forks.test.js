@@ -366,6 +366,8 @@ for (const kind of ['tool', 'update', 'prompt', 'untimed']) for (const missing o
     if (kind !== 'update' && kind !== 'prompt') fork.push({ type: 'user', timestamp: at('03:00'), message: { content: [{ type: 'tool_result' }] } });
     write('bbbb/subagents/agent-worker', fork);
     run();
+    const anotherTask = ['aaaa-2', rows()[0].started, 'shop', 'Next task', '', 2, '0.5', 50, 0, '', '', '', '', '', 'full', '', ''];
+    fs.appendFileSync(path.join(dir, 'shop.csv'), anotherTask.join(',') + '\n');
     const projects = path.dirname(path.dirname(source));
     const restored = await require('../hooks/band/threads').indexThreads(dir, projects, { key: rows()[1].key, restore: true });
     for (const chat of [restored, (await board()).bbbb]) {

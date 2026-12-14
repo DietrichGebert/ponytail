@@ -640,11 +640,15 @@ function workerStats(worker, booked) {
 
 // A fork can restore the missing prompt for a reply already paid for in another chat.
 function paidReplies(dir, rows) {
-  const paid = new Map();
+  const paid = new Map(), seen = new Set();
   for (const { raw } of rows) {
+    const ref = importUsageRef(raw);
+    if (!ref || seen.has(ref)) continue;
     let receipt;
     try { receipt = readReceipt(raw, dir); } catch { continue; }
-    for (const item of receipt?.items || []) {
+    if (!receipt) continue;
+    seen.add(ref);
+    for (const item of receipt.items) {
       if (Array.isArray(item) && item[1]) paid.set(item[0], (paid.get(item[0]) || 0) + item[1]);
     }
   }
