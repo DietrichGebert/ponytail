@@ -307,14 +307,14 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     for (const w of turn?.workers || []) if (w.started) completed.set(w.id, w);
     const liveSave = currentLive || Array.isArray(turn?.workers);
     const booked = logs.size && (!liveSave || hasRef) && workerReceipt(task, dir, sources, id);
-    if (logs.size && liveSave && !booked.tokens) {
-      // Keep the pre-resume snapshot while its log exists. New work needs a completed turn.
+    if (logs.size && liveSave) {
+      // The receipt can predate a completed worker. Keep the snapshot until verified counters replace it.
       const previous = cached?.[id]?.savedKey === key && cached[id].agents;
       const byId = new Map((previous || []).map(w => [w.id, w]));
       for (const agent of logs.keys()) {
         const w = byId.get(agent);
-        if (booked.logOnly && (w?.started || completed.has(agent))) continue;
         if (w?.logUsage) agents.get(agent).logUsage = w.logUsage;
+        if (booked.tokens || (booked.logOnly && (w?.started || completed.has(agent)))) continue;
         logs.delete(agent);
       }
     }

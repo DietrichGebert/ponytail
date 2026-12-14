@@ -944,10 +944,24 @@ test('a missing import receipt leaves worker logs visible only on the board', as
   assert.equal(saved.tokens, 31);
   assert.equal(saved.logUsage, undefined);
   fs.unlinkSync(file);
+  write('aaaa/subagents/agent-worker', log);
   const resumed = await indexThreads(dir, projects, { key, restore: true });
   assert.ok(resumed.agents.every(w => !w.started));
   assert.deepEqual(resumed.agents.filter(w => w.logUsage).map(w => w.id), ['worker']);
   assert.equal(csv(), original);
+  // The old receipt can return after another worker has completed a live turn.
+  const [first] = rows();
+  const row = [key, first.started, 'shop', 'Resume', first.cost_usd, 1, '2.2', +first.tokens_total + 11,
+    first.tokens_output, '', '', '', '', '', 'full', first.model, ''].join(',');
+  const paid = { id: 'running', started: first.started, turns: 1, tokens: 11, agentMinutes: 1 };
+  const updated = require('../hooks/band/ledger').upsertLedger(path.join(dir, 'shop.csv'), CSV_HEADER, key, row);
+  await indexThreads(dir, projects, { key, row: updated, transcript: source, agentId: paid.id, workers: [paid] });
+  fs.writeFileSync(file, data);
+  const after = (await board()).aaaa.agents;
+  assert.equal(after.find(w => w.id === 'worker').logUsage?.tokens, 31);
+  assert.deepEqual(after.filter(w => w.started).map(w => [w.id, w.tokens]), [['running', 11]]);
+  fs.unlinkSync(file);
+  assert.equal((await board()).aaaa.agents.find(w => w.id === 'worker').logUsage?.tokens, 31);
 });
 
 test('a damaged receipt prevents new charges until its original contents are restored', t => {
