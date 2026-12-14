@@ -713,8 +713,9 @@ for (const [action, own, other, expected] of [
   ['child tool wait', [priced('01:50', 'own', 7)], [toolResult, priced('02:10', 'child', 11)], [[38, 50], [11, 50]]],
   ['copied tool wait', [toolResult], [toolResult, priced('02:10', 'child', 11)], [[31, 60], [11, 10]]],
   ['reply update', [priced('02:10', 'own', 7)], [priced('01:50', 'shared', 40), priced('02:00', 'child', 11)], [[47, 70], [11, 10]]],
+  ['parent update', [priced('01:40', 'shared', 40), priced('02:10', 'own', 7)], [priced('01:50', 'child', 11), toolResult], [[47, 70], [11, 20]]],
 ]) {
-  test(`shared reply time matches the logs on import and resume with a ${action}`, async t => {
+  for (const id of ['a', 'z']) test(`shared reply time matches on import and resume with a ${action} (parent ${id})`, async t => {
     const { write, rows, board, dir } = fixture(t);
     const source = write('aaaa', parent);
     const shared = [prompt('01:00', 'Work'), priced('01:20', 'shared', 31)];
@@ -722,6 +723,10 @@ for (const [action, own, other, expected] of [
     const total = 10 + expected[0][1] + expected[1][1];
     const copies = [child];
     if (action === 'reply update') copies.push([shared[0], ...other]);
+    if (action === 'parent update') {
+      const partial = [prompt('01:35', 'Work'), own[0]];
+      assert.equal(sessionStats(parent, [child, partial]).agentMs, 70000);
+    }
     if (action === 'copied tool wait') {
       const last = priced('02:20', 'last', 11);
       assert.equal(sessionStats(parent, [[...shared, toolResult, last], [...shared, last]]).agentMs, 90000);
@@ -729,9 +734,9 @@ for (const [action, own, other, expected] of [
     for (const log of copies) for (const order of [[owner, log], [log, owner]]) {
       assert.equal(sessionStats(parent, order).agentMs, total * 1000);
     }
-    write('aaaa/subagents/agent-owner', owner);
+    write('aaaa/subagents/agent-' + id, owner);
     const copy = write('aaaa/subagents/agent-child', child);
-    fs.writeFileSync(copy.replace('.jsonl', '.meta.json'), JSON.stringify({ parentAgentId: 'owner' }));
+    fs.writeFileSync(copy.replace('.jsonl', '.meta.json'), JSON.stringify({ parentAgentId: id }));
     run();
     const [row] = rows();
     assert.equal(row.agent_minutes, (total / 60).toFixed(1));
@@ -741,7 +746,7 @@ for (const [action, own, other, expected] of [
     fs.unlinkSync(path.join(dir, 'import-usage', row.import_usage.slice(3) + '.json'));
     for (const chat of [restored, current, (await board()).aaaa]) {
       const stats = new Map(chat.agents.map(w => [w.id, w.logUsage || w]));
-      assert.deepEqual(['owner', 'child'].map(id => [stats.get(id).tokens, stats.get(id).agentMinutes * 60]), expected);
+      assert.deepEqual([id, 'child'].map(name => [stats.get(name).tokens, stats.get(name).agentMinutes * 60]), expected);
     }
   });
 }

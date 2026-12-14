@@ -387,12 +387,22 @@ function unpaidAgentTime(turns, booked = new Map(), savedTraces = [], idleMs = I
     }
   }
   for (const trace of savedTraces) remember(trace);
-  for (const turn of turns) remember(turn.trace);
+  const updates = new Map();
+  for (const turn of turns) {
+    remember(turn.trace);
+    if (turns.length > 1) for (const [id, from, to] of turn.intervals) {
+      if (to <= turn.anchors.get(id)) appendRange(updates, id, from, to);
+    }
+  }
   for (const { anchors, intervals, checkpoints } of turns.sort((a, b) => b.anchors.size - a.anchors.size || b.intervals.length - a.intervals.length)) {
     const covered = [], prefixes = new Map();
     // Copies can retain different updates of a reply. Only the last update ends the shared work.
     let sharedEnd = -Infinity;
     for (const [id, end] of anchors) {
+      // Reserve the rest of a streamed reply for the copy that saw it, even if it runs last.
+      if (Number.isFinite(end)) for (const [from, to] of updates.get(id) || []) {
+        if (to > end) covered.push([Math.max(from, end), to]);
+      }
       let latest = end;
       for (const old of history.get(id) || []) {
         latest = Math.max(latest, old.end);
