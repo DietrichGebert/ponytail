@@ -564,10 +564,13 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       // Another reply or tool result can keep an earlier turn open past this save.
       let until = -Infinity;
       for (const stats of saved.values()) until = Math.max(until, stats.end);
-      const claimed = new Map();
+      const claimed = new Map(), timed = new Map();
       for (const { agent, stats, claims } of timeline) {
-        if (stats.turns <= saved.get(agent)?.turns) {
-          for (const [id, , message] of claims) if (message) claimed.set(id, message);
+        const selected = saved.get(agent);
+        if (!selected || stats.turns > selected.turns) continue;
+        for (const [id, ranges, message] of claims) {
+          if (message) claimed.set(id, message);
+          if (ranges.length) timed.set(id, (timed.get(id) || []).concat(ranges));
         }
       }
       if (!match || claimed.size > match.count) match = { saved, timeline, count: claimed.size };
@@ -576,6 +579,11 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
         if (at >= until) continue;
         const selected = claimed.get(id);
         if (!selected || at > selected.lastMs || tokens > tokenCount(selected.usage || {})) return false;
+      }
+      // A tool result can finish paid work without changing a reply's timestamp or tokens.
+      const covers = (map, id, at) => map.get(id)?.some(([from, to]) => from < at && at <= to);
+      if (main) for (const w of workers) for (const turn of w.turns) for (const [id, , at] of turn.intervals) {
+        if (at < until && covers(booked.claimed, id, at) && !covers(main.claimed, id, at) && !covers(timed, id, at)) return false;
       }
       match = { saved, timeline };
       return true;
@@ -651,9 +659,8 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
         }
         // Walk updates backwards. Keep one prefix per worker and stop at the first exact match.
         const changes = workers.flatMap(w => {
-          let updates = w.revisions || [];
           const budget = task.tokens - task.mainTokens;
-          if (!w.unordered) updates = updates.filter(r => r.until <= cutoff &&
+          const updates = (w.revisions || []).filter(r => (w.unordered || r.until <= cutoff) &&
             (workers.length === 1 ? r.tokens === budget : r.tokens <= budget));
           return updates.map(r => ({ ...r, w })).reverse();
         });

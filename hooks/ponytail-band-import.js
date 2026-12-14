@@ -471,12 +471,13 @@ function workerLog(files, agent, booked) {
       if (startsTurn(r)) answered = false;
       if (r.type !== 'assistant' && !toolResult(r)) continue;
       const at = ms(r), until = latest;
-      if (!Number.isFinite(at) || at < latest) worker.unordered = true;
+      if (at < latest) worker.unordered = true;
       if (Number.isFinite(at)) latest = Math.max(latest, at);
       const id = reply(r) && r.message.id;
       // A save can fall between distinct replies or before a tool result in the same turn.
       if (answered || seen.has(id)) {
-        (worker.revisions ??= []).push({ at, until, tokens,
+        // An undated update follows the last known event in file order. Never use that hint for billing.
+        (worker.revisions ??= []).push({ at: Number.isFinite(at) ? at : until, until, tokens,
           read: main => workerRecords([history.slice(0, i)], agent, main, source) });
       }
       if (r.type === 'assistant') answered = true;
