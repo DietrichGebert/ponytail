@@ -478,9 +478,11 @@ function workerLog(files, agent, booked, paidTokens) {
   if (booked.tokens) for (const copy of saved) for (const r of copy) {
     if (!reply(r) || booked.tokens.get(r.message.id) !== 0) continue;
     const { id, usage } = r.message;
-    // Timing alone cannot distinguish a paid reply from an idle gap with missing usage.
-    const count = hasTokenCount(usage) ? tokenCount(usage) : null;
-    if (count === 0 || (booked.timed && booked.work.get(id)?.length && paidTokens(id) >= (count ?? 1))) booked.measuredZero.add(id);
+    // A later update cannot establish the count at the time of the save.
+    const ranges = booked.timed && booked.work.get(id), time = ms(r);
+    const later = ranges?.length && ranges.every(([, end]) => time > end);
+    const count = !later && hasTokenCount(usage) ? tokenCount(usage) : null;
+    if (count === 0 || (ranges?.length && paidTokens(id) >= (count ?? 1))) booked.measuredZero.add(id);
   }
   if (saved.some((rows, i) => rows.length !== copies[i].length)) worker.whole = workerRecords(copies, agent, booked, source);
   return worker;

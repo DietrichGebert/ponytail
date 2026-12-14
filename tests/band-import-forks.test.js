@@ -372,6 +372,10 @@ for (const kind of ['tool', 'update', 'prompt', 'untimed']) for (const missing o
       const [w] = chat.agents;
       assert.deepEqual([w.turns, w.tokens, w.agentMinutes], [1, 0, kind === 'untimed' ? 2 : 1]);
     }
+    write('bbbb/subagents/agent-worker', [worker[0], priced('03:30', 'shared', 42)]);
+    const later = await require('../hooks/band/threads').indexThreads(dir, projects, { key: rows()[1].key, restore: true });
+    const [saved] = later.agents;
+    assert.deepEqual([saved.turns, saved.tokens, saved.agentMinutes], [1, 0, kind === 'untimed' ? 2 : 1]);
   });
 }
 

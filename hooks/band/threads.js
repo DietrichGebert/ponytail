@@ -423,9 +423,11 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       }
     }
     let reuse, ceiling;
-    function workerTokens(messages) {
+    function workerTokens(messages, source) {
       let total = 0;
       for (const [id, message] of messages) {
+        // A shorter copy cannot lower the upper bound for a reply shared with another worker.
+        if (source && booked.best && booked.best.get(id) !== source.messages.get(id)) continue;
         if (!main.claimed.has(id)) total += tokenCount(message.usage || {});
       }
       return total;
@@ -447,8 +449,13 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
           let end = Math.max(turn.end, turn.intervals.at(-1)?.[2] ?? -Infinity);
           for (const id of turn.anchors.keys()) {
             const message = w.messages.get(id);
-            if (!message || (booked.best && booked.best.get(id) !== message)) return true;
-            end = Math.max(end, message.lastMs);
+            if (!message) {
+              // Local errors have a clock but no token record.
+              if (booked.owners.get(id)?.log !== w) return true;
+            } else {
+              if (booked.best && booked.best.get(id) !== message) return true;
+              end = Math.max(end, message.lastMs);
+            }
           }
           if (!Number.isFinite(turn.start)) return true;
           ms += Math.max(0, end - turn.start);
@@ -492,12 +499,12 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
         yield* candidates;
         // Walk updates backwards. Keep one prefix per worker and stop at the first exact match.
         const changes = workers.flatMap(w => (w.revisions || []).map(r => ({ ...r, w })).reverse());
-        const decreasing = reuse && !workers.some(w => w.unordered);
+        const decreasing = !workers.some(w => w.unordered);
         const earlier = new Map();
         for (const { w, read } of changes.sort((a, b) => b.at - a.at)) {
           const prefix = { ...read(main), parents: w.parents, whole: w.whole || w };
           if (decreasing) {
-            ceiling += workerTokens(prefix.messages) - workerTokens((earlier.get(w.agent) || w).messages);
+            ceiling += workerTokens(prefix.messages, w) - workerTokens((earlier.get(w.agent) || w).messages, w);
             if (ceiling < task.tokens) break;
           }
           earlier.set(w.agent, prefix);
