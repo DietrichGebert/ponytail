@@ -185,6 +185,7 @@ function matchSavedTurns(agents, timeline, task) {
   }
   if (!saved.size || tokens !== task.tokens || csvMinutes(ms) !== task.agentMinutes) return;
   for (const w of agents.values()) Object.assign(w, saved.get(w.id) || unknownUsage);
+  return true;
 }
 
 // A log can contain the next turn. Prefer counters from completed live saves over estimates.
@@ -388,6 +389,8 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       entry.logUsage = { started, turns, tokens, agentMinutes };
       entry.model ??= detail.model;
     }
+    const original = booked?.timeline && workers.length > 1 && booked.mainTokens <= task.tokens
+      && { claimed: new Map(booked.claimed), traces: booked.traces.slice(), timeline: [] };
     for (const worker of ordered(workers, booked)) {
       const saved = completed.get(worker.agent);
       const entry = agents.get(worker.agent);
@@ -402,7 +405,13 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       if (!booked.tokens && !history) showLog(worker.agent, stats);
       if (stats || booked.tokens || booked.logOnly) Object.assign(entry, booked.logOnly ? unknownUsage : stats || unknownUsage);
     }
-    if (booked?.timeline?.length) matchSavedTurns(agents, booked.timeline, task);
+    // An older save can match the owner's log before a copy updated its last reply.
+    if (booked?.timeline?.length && !matchSavedTurns(agents, booked.timeline, task) && original) {
+      original.owners = booked.owners;
+      original.cutoffMs = booked.cutoffMs;
+      for (const worker of workers) workerStats(worker, original);
+      if (matchSavedTurns(agents, original.timeline, task)) booked.timeline = original.timeline;
+    }
     if (history) {
       // Reserve saved turns first, then assign later replies before children can claim copies.
       fitWorkers([...agents.values()], task, false, false);
