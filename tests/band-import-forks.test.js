@@ -929,7 +929,7 @@ test('reply history stays outside the engine board size limit', t => {
 });
 
 test('a receipt keeps a zero-token turn past the idle limit', async t => {
-  const { write, board } = fixture(t);
+  const { write, board, rows, dir } = fixture(t);
   write('aaaa', parent);
   write('aaaa/subagents/agent-worker', [prompt('01:00', 'Work'), priced('31:01', 'worker', 0)]);
   const missing = priced('31:01', 'missing', 0);
@@ -942,11 +942,25 @@ test('a receipt keeps a zero-token turn past the idle limit', async t => {
   const other = agents.find(w => w.id === 'other');
   assert.deepEqual([other.logUsage?.turns, other.logUsage?.tokens, other.logUsage?.agentMinutes], [1, null, 0]);
   assert.ok(!other.started);
+  for (const [name, first] of [['worker', priced('31:01', 'worker', 0)], ['other', missing]]) {
+    write('aaaa/subagents/agent-' + name, [prompt('01:00', 'Work'), first, priced('31:31', first.message.id, 42)]);
+  }
+  const later = (await board()).aaaa.agents;
+  assert.equal(later.find(w => w.id === 'worker').tokens, 0);
+  assert.ok(!later.find(w => w.id === 'other').started);
   const copy = write('aaaa/subagents/agent-copy', [prompt('01:00', 'Work'), priced('31:01', 'missing', 0)]);
   fs.writeFileSync(copy.replace('.jsonl', '.meta.json'), JSON.stringify({ parentAgentId: 'other' }));
   const updated = (await board()).aaaa.agents;
   assert.equal(updated.find(w => w.id === 'other').tokens, 0);
   assert.ok(!updated.find(w => w.id === 'copy').started);
+  write('aaaa/subagents/agent-worker', [priced('31:01', 'worker', 0)]);
+  const partial = async () => (await board()).aaaa.agents.find(w => w.id === 'worker');
+  const verified = await partial();
+  assert.deepEqual([verified.turns, verified.tokens, verified.agentMinutes], [0, 0, 0]);
+  fs.unlinkSync(path.join(dir, 'import-usage', rows()[0].import_usage.slice(3) + '.json'));
+  const log = await partial();
+  assert.ok(!log.started);
+  assert.deepEqual([log.logUsage?.turns, log.logUsage?.tokens, log.logUsage?.agentMinutes], [0, 0, 0]);
 });
 
 test('a missing import receipt leaves worker logs visible only on the board', async t => {

@@ -420,19 +420,23 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     }
     // Test the cumulative counters of each competing log, including earlier worktree copies.
     if (booked?.timeline && !matchSavedTurns(agents, booked.timeline, task) && main) {
-      const worktrees = new Map(), candidates = [];
+      const worktrees = new Map(), earliest = new Map(), candidates = [];
       for (const w of workers) {
         if (w.versions) for (const v of w.versions) {
           const log = { ...v, parents: w.parents, whole: w.whole || w };
           if (!worktrees.has(v.folder)) worktrees.set(v.folder, new Map());
           worktrees.get(v.folder).set(w.agent, log);
+          const last = v.turns.at(-1), prior = earliest.get(w.agent)?.turns.at(-1);
+          if (Number.isFinite(last?.end) && (!prior || last.end < prior.end || (last.end === prior.end && last.tokens < prior.tokens))) {
+            earliest.set(w.agent, log);
+          }
           candidates.push(new Map([[w.agent, log]]));
         } else if ([...w.messages].some(([id, m]) => !main.claimed.has(id) && booked.best.get(id) !== m)) {
           candidates.push(new Map([[w.agent, w]]));
         }
       }
       // Check workers from the same snapshot together before mixing copies.
-      const groups = [...worktrees.values()].filter(group => group.size > 1);
+      const groups = [...worktrees.values(), earliest].filter(group => group.size > 1);
       for (const group of [...groups, new Map(), ...candidates]) {
         const prefer = group.size === 1 ? group.keys().next().value : undefined;
         const original = { original: true, prefer, claimed: new Map(main.claimed),

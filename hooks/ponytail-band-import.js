@@ -460,8 +460,11 @@ function workerLog(files, agent, booked) {
       worker.versions = versions.map((v, i) => ({ ...v, folder: path.dirname(files[i]) }));
     }
   }
-  if (booked.tokens) for (const [id, message] of worker.messages) {
-    if (booked.tokens.get(id) === 0 && hasTokenCount(message.usage)) booked.measuredZero.add(id);
+  // Later updates to the same reply can replace the original zero in the merged log.
+  if (booked.tokens) for (const copy of saved) for (const r of copy) {
+    if (!reply(r) || booked.tokens.get(r.message.id) !== 0) continue;
+    const { id, usage } = r.message;
+    if (hasTokenCount(usage) && tokenCount(usage) === 0) booked.measuredZero.add(id);
   }
   if (saved.some((rows, i) => rows.length !== copies[i].length)) worker.whole = workerRecords(copies, agent, booked, source);
   return worker;
@@ -608,9 +611,9 @@ function workerStats(worker, booked) {
     }
     add(turn.anchors.keys(), turn.trace);
   }
-  if (!Number.isFinite(start) || (!tokens && !agentMs && !count)) return;
   // Import receipts also store zero for a reply with no token fields.
   if (booked.tokens && !tokens && [...billable.keys()].some(id => !booked.measuredZero.has(id))) tokens = null;
+  if (!Number.isFinite(start) || (tokens === null && !agentMs && !count)) return;
   for (const id of owned) booked.claimed.set(id, (booked.claimed.get(id) || []).concat(earned.get(id) || []));
   for (const turn of active) booked.traces.push(turn.trace);
   return snapshot();
