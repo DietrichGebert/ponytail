@@ -514,6 +514,20 @@ test('the board can show a worker log without adding it to an older save or rest
     assert.equal(fs.readFileSync(file, 'utf8'), csv);
     assert.deepEqual(JSON.parse(await runWriter(request)).workers, []);
   }
+  // Equal saved prefixes must not let an earlier filename take the original worker's turn.
+  const shorter = [prompt('01:00'), reply('02:00', 'review', 31)];
+  const longer = path.join(path.dirname(copies[0]), 'agent-a.jsonl');
+  for (const log of copies) write(log, shorter);
+  write(longer, [...shorter, prompt('07:00'), reply('08:00', 'extra', 11)]);
+  fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '1.2,151')].join('\n'));
+  for (const cutoff of ['04:00', '09:00']) {
+    write(path.join(root, 'chat.jsonl'), [...main, prompt(cutoff)]);
+    const details = (await refresh()).projects[0].children[0].children;
+    assert.deepEqual(details.find(n => n.label === 'Subagent a').rows.map(r => r.tokens), [11]);
+    assert.deepEqual(JSON.parse(await runWriter(request)).workers.map(w => [w.id, w.tokens]), [['review', 31]]);
+  }
+  fs.unlinkSync(longer);
+  write(copies[0], worker);
   // The saved worker may grow longer than a copy after the save. It keeps its original reply.
   fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '6.3,151')].join('\n'));
   write(path.join(root, 'chat.jsonl'), [...main, prompt('09:00')]);

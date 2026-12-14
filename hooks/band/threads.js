@@ -339,8 +339,9 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       w.depth = seen.size;
       if (w.whole) w.whole.depth = w.depth;
     }
+    const byLength = (a, b) => a.messages.size - b.messages.size || a.turns.length - b.turns.length;
     const order = (a, b) => Number(completed.has(b.agent)) - Number(completed.has(a.agent))
-      || a.depth - b.depth || a.messages.size - b.messages.size || a.turns.length - b.turns.length || a.agent.localeCompare(b.agent);
+      || a.depth - b.depth || byLength(a, b) || byLength(a.whole || a, b.whole || b) || a.agent.localeCompare(b.agent);
     const history = workers.some(w => w.whole) && { claimed: new Map(booked.claimed), traces: booked.traces.slice() };
     function showLog(agent, detail) {
       if (!detail) return;
