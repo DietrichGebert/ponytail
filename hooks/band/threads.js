@@ -437,12 +437,17 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       let ms = task.mainMs;
       for (const w of workers) {
         if (w.versions) return true;
-        for (const [id, m] of w.messages) if (main.claimed.has(id) || (booked.best && booked.best.get(id) !== m)) return true;
+        if (booked.best) for (const [id, m] of w.messages) {
+          if (booked.best.get(id) !== m && !main.claimed.has(id)) return true;
+        }
         for (const turn of w.turns) {
+          // A complete copy of the main turn neither adds time nor links two workers.
+          if ([...turn.anchors.keys()].every(id => main.claimed.has(id)) &&
+              turn.intervals.every(([id, from, to]) => main.claimed.get(id)?.some(([a, b]) => a <= from && b >= to))) continue;
           let end = Math.max(turn.end, turn.intervals.at(-1)?.[2] ?? -Infinity);
           for (const id of turn.anchors.keys()) {
             const message = w.messages.get(id);
-            if (!message) return true;
+            if (!message || (booked.best && booked.best.get(id) !== message)) return true;
             end = Math.max(end, message.lastMs);
           }
           if (!Number.isFinite(turn.start)) return true;

@@ -966,6 +966,12 @@ test('a later update cannot verify missing tokens across the idle limit', async 
   for (const n of [0, 1]) write('aaaa/subagents/agent-w' + n, [...log(n), priced('32:30', 'worker' + n, 42)]);
   const agents = (await board()).aaaa.agents;
   assert.deepEqual(agents.map(w => [w.started, w.logUsage?.tokens, w.logUsage?.agentMinutes]), [[null, null, 31], [null, null, 1]]);
+  for (const n of [0, 1]) {
+    const copy = log(n);
+    copy[1] = priced('31:0' + n, 'worker' + n, 42);
+    write('aaaa/subagents/agent-w' + n, copy, 'tree');
+  }
+  assert.ok((await board()).aaaa.agents.every(w => !w.started && w.logUsage?.tokens === null));
 });
 
 test('a receipt keeps a zero-token turn past the idle limit', async t => {

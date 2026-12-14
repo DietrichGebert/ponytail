@@ -478,16 +478,9 @@ function workerLog(files, agent, booked, paidTokens) {
   if (booked.tokens) for (const copy of saved) for (const r of copy) {
     if (!reply(r) || booked.tokens.get(r.message.id) !== 0) continue;
     const { id, usage } = r.message;
-    // A fork may retain only the last update of a reply paid for in the parent.
-    const ranges = booked.timed && booked.work.get(id);
-    const times = booked.replyTimes.get(id);
+    // Timing alone cannot distinguish a paid reply from an idle gap with missing usage.
     const count = hasTokenCount(usage) ? tokenCount(usage) : null;
-    if (count === 0) booked.measuredZero.add(id);
-    else if (ranges?.length) {
-      const tail = times?.seen.has(ms(r)) && ranges.every(([from]) => from >= times.first);
-      const covered = count === null ? paidTokens(id) > 0 : tail || paidTokens(id) >= count;
-      if (covered) booked.measuredZero.add(id);
-    }
+    if (count === 0 || (booked.timed && booked.work.get(id)?.length && paidTokens(id) >= (count ?? 1))) booked.measuredZero.add(id);
   }
   if (saved.some((rows, i) => rows.length !== copies[i].length)) worker.whole = workerRecords(copies, agent, booked, source);
   return worker;
@@ -664,14 +657,6 @@ function workerReceipt({ raw: row, turns, level }, dir, sources, session, liveSa
   const tokens = saved ? new Map() : undefined, main = new Map(), traces = [];
   const legacyCopies = [];
   for (const item of saved?.items || []) if (Array.isArray(item)) tokens.set(item[0], item[1]);
-  const replyTimes = new Map();
-  if (saved?.timeMatches) for (const { anchors } of saved.agentTraces) for (const [id, at] of anchors) {
-    if (tokens.get(id) !== 0) continue;
-    if (!replyTimes.has(id)) replyTimes.set(id, { first: at, seen: new Set() });
-    const times = replyTimes.get(id);
-    times.seen.add(at);
-    times.first = Math.min(times.first, at);
-  }
   // Match a local error only when its scope and timestamp identify one saved event.
   const events = new Map();
   function remember(scope, time, id) {
@@ -772,7 +757,7 @@ function workerReceipt({ raw: row, turns, level }, dir, sources, session, liveSa
     }
   }
   return { tokens, mainTokens, mainMs, cutoffMs, logOnly, timeline: saved || logOnly ? undefined : [],
-    savedError, claimed: main, traces, work: saved?.agentWork, timed: saved?.timeMatches, replyTimes, measuredZero: saved && new Set() };
+    savedError, claimed: main, traces, work: saved?.agentWork, timed: saved?.timeMatches, measuredZero: saved && new Set() };
 }
 
 function sessionStats(records, subagentRecords = [], sessionId = '') {
