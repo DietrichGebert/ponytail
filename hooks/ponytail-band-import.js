@@ -480,7 +480,7 @@ function workerLog(files, agent, booked) {
       const id = reply(r) && r.message.id;
       const order = Number.isFinite(at) ? latest : Infinity;
       // The next prompt may already be saved while its first reply is still pending.
-      if (answered) {
+      if (answered || (id && !Number.isFinite(at))) {
         // Keep file order even if the clock moves back. Only the search uses this time.
         const revision = { at: latest, order, until, tokens, read: main => workerRecords([history.slice(0, i)], agent, main, source) };
         if (!Number.isFinite(at)) pending.push(revision);
@@ -489,10 +489,10 @@ function workerLog(files, agent, booked) {
       if (r.type === 'assistant') answered = true;
       if (!id || booked.claimed?.has(id)) continue;
       const prior = seen.get(id) || 0, next = Math.max(prior, tokenCount(r.message.usage || {}));
-      const change = { id, at, order, tokens: next };
+      tokens += next - prior;
+      const change = { id, at, order, tokens: next, total: tokens };
       if (!Number.isFinite(at)) pending.push(change);
       (worker.changes ??= []).push(change);
-      tokens += next - prior;
       seen.set(id, next);
     }
   }

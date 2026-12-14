@@ -545,6 +545,15 @@ test('the board can show a worker log without adding it to an older save or rest
   const siblings = copies.map(log => path.join(path.dirname(log), 'agent-a.jsonl'));
   const lateReply = reply('02:00', 'later', 20);
   delete lateReply.timestamp;
+  write(copies[0], [prompt('01:00'), { ...reply('02:00', 'later', 5), timestamp: undefined }]);
+  write(siblings[0], [prompt('01:00'), reply('01:40', 'other', 11), reply('02:20', 'other', 21)]);
+  fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '0.8,131')].join('\n'));
+  const pending = JSON.parse(await runWriter(request)).workers;
+  assert.deepEqual(pending.map(w => [w.id, w.tokens, w.agentMinutes * 60]), [['a', 11, 40]]);
+  const pendingLog = (await refresh()).projects[0].children[0].children.find(n => n.fromLog);
+  assert.deepEqual(pendingLog.rows.map(r => [r.tokens, r.agentMinutes]), [[5, 0]]);
+  fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '0.8,136')].join('\n'));
+  assert.deepEqual(JSON.parse(await runWriter(request)).workers.map(w => w.tokens).sort((a, b) => a - b), [5, 11]);
   for (const [next, other, minutes, seconds] of [['01:50', '01:40', '1.3', 40], ['01:40', '01:50', '1.5', 50]]) {
     write(siblings[0], [prompt('01:00'), reply(other, 'other', 11), reply('02:20', 'other', 22)]);
     fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', minutes + ',141')].join('\n'));

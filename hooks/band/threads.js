@@ -576,8 +576,9 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       if (!match || claimed.size > match.count) match = { saved, timeline, count: claimed.size };
       // An old copy can claim the right reply ID and still miss an update before the save.
       for (const w of workers) for (const { id, at, order, tokens } of w.changes || []) {
-        if (order >= until) continue;
         const selected = claimed.get(id);
+        // A save without an undated first reply is a fallback if the totals also fit with it.
+        if (order >= until && (Number.isFinite(at) || selected)) continue;
         if (!selected || at > selected.lastMs || tokens > tokenCount(selected.usage || {})) return false;
       }
       // A tool result can finish paid work without changing a reply's timestamp or tokens.
@@ -691,10 +692,9 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
         }
         // A prefix must leave a total the other independent workers can actually supply.
         function otherTotals(worker) {
-          if (!reuse.has(worker)) return;
           let sums;
           for (const [w, values] of counts) {
-            if (w === worker) continue;
+            if (w === worker || worker.messages.has(w)) continue;
             if (!sums) { sums = values; continue; }
             // shortcut: use the lower bound above 4096 combinations, split large sets if needed.
             if (sums.size * values.size > 4096) return;
@@ -709,9 +709,25 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
           if (!w.revisions) return [];
           const other = otherTotals(w);
           let limit = remaining + (required.get(w) || 0);
-          if (!reuse.has(w)) for (const id of w.messages.keys()) limit += required.get(id) || 0;
+          let covered = 0;
+          if (!reuse.has(w)) {
+            // Once this prefix covers every copy, the other logs can only add unrelated replies.
+            const missing = new Map();
+            for (const [id, message] of w.messages) {
+              limit += required.get(id) || 0;
+              for (const copy of copies.get(id) || []) {
+                if (copy !== message) missing.set(id, Math.max(missing.get(id) || 0, tokenCount(copy.usage || {})));
+              }
+            }
+            for (const { id, tokens, total } of w.changes || []) {
+              if (!missing.size) break;
+              covered = total;
+              if (tokens >= missing.get(id)) missing.delete(id);
+            }
+            if (missing.size) covered = Infinity;
+          }
           const updates = w.revisions.filter(r => r.until <= cutoff && r.tokens <= limit &&
-            (!other || other.has(budget - r.tokens)));
+            (r.tokens < covered || !other || other.has(budget - r.tokens)));
           return updates.map(r => ({ ...r, w })).reverse();
         });
         // A shared reply can change between files without either file containing two versions.
