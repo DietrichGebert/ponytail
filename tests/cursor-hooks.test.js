@@ -210,7 +210,7 @@ test('with the always-on rule in the workspace the hooks step back instead of du
   assert.doesNotMatch(start.additional_context, /PONYTAIL MODE ACTIVE/, 'no second copy of the ruleset');
   assert.equal(fs.existsSync(c.flag), false, 'no mode flag while the rule owns the ruleset');
 
-  for (const prompt of ['/ponytail ultra', '/ponytail off', 'normal mode', '/ponytail']) {
+  for (const prompt of ['/ponytail ultra', '/ponytail off', 'normal mode', '/ponytail', '@ponytail lite', '/ponytail:ponytail ultra']) {
     const out = parse(run('ponytail-mode-tracker.js', c.env, JSON.stringify({ prompt })));
     assert.equal(out.continue, true);
     assert.match(out.additional_context, /always-on Cursor rule/, `${prompt} must answer with the rule notice`);
@@ -218,9 +218,21 @@ test('with the always-on rule in the workspace the hooks step back instead of du
     assert.equal(fs.existsSync(c.flag), false);
   }
 
-  const plain = run('ponytail-mode-tracker.js', c.env, JSON.stringify({ prompt: 'hello' }));
-  assert.equal(plain.status, 0, plain.stderr);
-  assert.equal(plain.stdout, '', 'ordinary prompts stay silent');
+  for (const prompt of [
+    'hello',
+    '/ponytail-review diff',
+    '/ponytail-audit',
+    '/ponytail-debt',
+    '/ponytail-gain',
+    '/ponytail-help',
+    '/ponytail-task-to-pr',
+    '@ponytail-review',
+  ]) {
+    const silent = run('ponytail-mode-tracker.js', c.env, JSON.stringify({ prompt }));
+    assert.equal(silent.status, 0, silent.stderr);
+    assert.equal(silent.stdout, '', `${prompt} must stay silent`);
+    assert.equal(fs.existsSync(c.flag), false);
+  }
 
   // Project hooks run from the workspace root: the cwd fallback must find the rule too.
   delete c.env.CURSOR_PROJECT_DIR;
