@@ -231,7 +231,7 @@ function fitWorkers(agents, task, imported, completedOnly) {
   const order = agents.slice().sort((a, b) => priority(b) - priority(a) || (imported ? 0 : (a.end ?? Infinity) - (b.end ?? Infinity)));
   for (const w of order) {
     delete w.end;
-    if (w.completed || imported) delete w.logUsage;
+    if (w.completed) delete w.logUsage;
     const workerMs = duration(w);
     if ((completedOnly && !w.completed) || w.tokens > tokens || csvMinutes(usedMs + workerMs) > task.agentMinutes) {
       Object.assign(w, unknownUsage, { completed: false });
@@ -280,7 +280,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
   if (current) known.add(current);
   const wanted = savedRows(dir, known, reader);
   const saved = wanted.get(current);
-  if (live?.restore && saved?.key === live.key && matchesLive(cached?.[current], saved)) return cached[current];
+  if (live?.restore && saved?.key === live.key && !importUsageRef(saved.raw) && matchesLive(cached?.[current], saved)) return cached[current];
   if (live?.row && wanted.get(current)?.raw !== live.row) {
     if (!full) return;
     live = undefined;
@@ -299,21 +299,25 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     const currentLive = matchesLive(cached?.[id], task);
     const prior = currentLive || (turn?.workers && cached?.[id]?.liveKey === key) ? cached[id].agents : undefined;
     // Imported workers share one receipt. Recheck them together when it changes.
-    const scanAll = full || turn?.restore || (turn?.agentId && importUsageRef(row));
+    const hasRef = !!importUsageRef(row);
+    const scanAll = full || turn?.restore || (turn?.agentId && hasRef);
     for (const folder of sources) info = merge(info, activity(folder, id, agents, logs, scanAll ? undefined : turn));
     if (turn?.interactive && !info.kind) info.kind = 'chat';
     const completed = new Map((prior || []).filter(w => w.completed).map(w => [w.id, w]));
     for (const w of turn?.workers || []) if (w.started) completed.set(w.id, w);
-    if (!importUsageRef(row) && (currentLive || Array.isArray(turn?.workers))) {
+    const liveSave = currentLive || Array.isArray(turn?.workers);
+    const booked = logs.size && (!liveSave || hasRef) && workerReceipt(task, dir, sources, id);
+    if (logs.size && liveSave && !booked.tokens) {
       // Keep the pre-resume snapshot while its log exists. New work needs a completed turn.
-      if (full && currentLive) for (const w of prior || []) {
-        if (w.logUsage && logs.has(w.id)) agents.get(w.id).logUsage = w.logUsage;
+      const previous = cached?.[id]?.savedKey === key && cached[id].agents;
+      const byId = new Map((previous || []).map(w => [w.id, w]));
+      for (const agent of logs.keys()) {
+        const w = byId.get(agent);
+        if (booked.logOnly && (w?.started || completed.has(agent))) continue;
+        if (w?.logUsage) agents.get(agent).logUsage = w.logUsage;
+        logs.delete(agent);
       }
-      logs.clear();
     }
-    // Older imports have no receipt. Their logs can explain activity but cannot restore counters.
-    const logOnly = task.level === 'import' && !importUsageRef(row);
-    const booked = logs.size && workerReceipt(logOnly ? {} : task, dir, sources, id);
     if (booked) {
       task.mainTokens = booked.mainTokens;
       task.mainMs = booked.mainMs;
@@ -350,9 +354,9 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       const saved = completed.get(worker.agent);
       if (saved && (!stats || stats.tokens < saved.tokens || stats.turns < saved.turns)) missingOwner = true;
       if (!booked.tokens && !history) showLog(worker.agent, stats);
-      if (stats || booked.tokens || logOnly) Object.assign(agents.get(worker.agent), logOnly ? unknownUsage : stats || unknownUsage);
+      if (stats || booked.tokens || booked.logOnly) Object.assign(agents.get(worker.agent), booked.logOnly ? unknownUsage : stats || unknownUsage);
     }
-    if (!logOnly && booked.timeline?.length) matchSavedTurns(agents, booked.timeline, task);
+    if (booked.timeline?.length) matchSavedTurns(agents, booked.timeline, task);
     if (history) {
       // Reserve saved turns first, then assign later replies before children can claim copies.
       fitWorkers([...agents.values()], task, false, false);
@@ -396,7 +400,8 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       const task = wanted.get(id) || wanted.get(id.slice(0, 8));
       const previous = index[id];
       const saving = id === current && live?.workers;
-      if (full || live?.restore || previous?.savedKey !== task.key || (!saving && previous?.savedTotals !== task.totals)) {
+      const rescan = full || live?.restore || (live?.agentId && importUsageRef(task.raw));
+      if (rescan || previous?.savedKey !== task.key || (!saving && previous?.savedTotals !== task.totals)) {
         for (const w of previous?.agents || []) delete w.logUsage;
       }
       // Older writers can change the totals under the same key without updating this index.
@@ -406,7 +411,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
         for (const w of previous.agents || []) Object.assign(w, unknownUsage, { completed: false });
       }
       // Reassign all estimates together. Only completed hook counters survive a missing log.
-      if (previous?.agents && (full || live?.restore || (live?.agentId && importUsageRef(task.raw)))) {
+      if (previous?.agents && rescan) {
         for (const w of previous.agents) {
           if (!w.completed && w.started && !(live?.row && id === current && !previous.liveKey)) Object.assign(w, unknownUsage);
         }

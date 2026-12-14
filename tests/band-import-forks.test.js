@@ -918,6 +918,38 @@ test('reply history stays outside the engine board size limit', t => {
   assert.deepEqual(rows().map(r => +r.tokens_total), [1110, 1110]);
 });
 
+test('a missing import receipt leaves worker logs visible only on the board', async t => {
+  const { write, rows, csv, dir, board } = fixture(t);
+  const source = write('aaaa', parent);
+  const log = [prompt('01:00', 'Work'), priced('02:00', 'worker', 31)];
+  write('aaaa/subagents/agent-worker', log);
+  run();
+  const original = csv(), [{ key, import_usage }] = rows();
+  const file = path.join(dir, 'import-usage', import_usage.slice(3) + '.json');
+  const data = fs.readFileSync(file);
+  assert.equal((await board()).aaaa.agents[0].tokens, 31);
+  fs.unlinkSync(file);
+  const [detail] = (await board()).aaaa.agents;
+  assert.equal(detail.tokens, null);
+  assert.deepEqual([detail.logUsage?.turns, detail.logUsage?.tokens, detail.logUsage?.agentMinutes], [1, 31, 1]);
+  const { indexThreads } = require('../hooks/band/threads'), projects = path.dirname(path.dirname(source));
+  const restored = await indexThreads(dir, projects, { key, restore: true });
+  assert.ok(restored.agents.every(w => !w.started));
+  await indexThreads(dir, projects, { key, transcript: source, workers: [] });
+  write('aaaa/subagents/agent-running', [prompt('03:00', 'New'), priced('04:00', 'new', 11)]);
+  assert.deepEqual((await board()).aaaa.agents.filter(w => w.logUsage).map(w => w.id), ['worker']);
+  fs.writeFileSync(file, data);
+  write('aaaa/subagents/agent-worker', [...log, prompt('03:00', 'Later'), priced('04:00', 'later', 11)]);
+  const saved = (await board()).aaaa.agents.find(w => w.id === 'worker');
+  assert.equal(saved.tokens, 31);
+  assert.equal(saved.logUsage, undefined);
+  fs.unlinkSync(file);
+  const resumed = await indexThreads(dir, projects, { key, restore: true });
+  assert.ok(resumed.agents.every(w => !w.started));
+  assert.deepEqual(resumed.agents.filter(w => w.logUsage).map(w => w.id), ['worker']);
+  assert.equal(csv(), original);
+});
+
 test('a damaged receipt prevents new charges until its original contents are restored', t => {
   const { write, rows, csv, dir } = fixture(t);
   write('aaaa', parent);

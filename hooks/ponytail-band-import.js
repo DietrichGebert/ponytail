@@ -481,7 +481,6 @@ function workerRecords(copies, agent, booked, source) {
 }
 
 function workerStats({ agent, turns, messages }, booked) {
-  if (booked.tokens && !booked.work) return;
   const timing = turns.slice();
   if (booked.timed) {
     // A surviving reply can prove time without proving a turn. Exclude work already claimed as usual.
@@ -523,7 +522,7 @@ function workerStats({ agent, turns, messages }, booked) {
       end = Math.max(end, message.lastMs);
       model ??= message.model;
     }
-    if (!booked.tokens && Number.isFinite(start) && (tokens || agentMs)) booked.timeline?.push({ agent, stats: snapshot(), claims, trace });
+    if (Number.isFinite(start) && (tokens || agentMs)) booked.timeline?.push({ agent, stats: snapshot(), claims, trace });
   }
   if (leading.size) add(leading);
   for (const turn of active) {
@@ -538,11 +537,12 @@ function workerStats({ agent, turns, messages }, booked) {
 }
 
 // The receipt covers the whole session. Reserve the main chat's work before attributing worker time.
-function workerReceipt({ raw: row, turns }, dir, sources, session) {
-  const imported = importUsageRef(row) || /,import,[^,]*,?$/.test(row || '');
+function workerReceipt({ raw: row, turns, level }, dir, sources, session) {
   let saved;
   try { saved = readReceipt(row, dir); } catch { /* No verifiable breakdown. */ }
-  const tokens = imported ? new Map() : undefined, main = new Map(), traces = [];
+  // An import without a readable receipt can explain activity but cannot restore counters.
+  const logOnly = !saved && (level === 'import' || !!importUsageRef(row));
+  const tokens = saved ? new Map() : undefined, main = new Map(), traces = [];
   const legacyCopies = [];
   for (const item of saved?.items || []) if (Array.isArray(item)) tokens.set(item[0], item[1]);
   // Match a local error only when its scope and timestamp identify one saved event.
@@ -580,7 +580,7 @@ function workerReceipt({ raw: row, turns }, dir, sources, session) {
     const file = path.join(folder, session + '.jsonl');
     if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue;
     const records = readRecords(file);
-    if (!imported) legacyCopies.push(records);
+    if (!saved && !logOnly) legacyCopies.push(records);
     // A recorded automated run owns its main intervals just like an interactive chat.
     const info = sessionInfo(records, startsTurn);
     // A partial main log still owns verified work through its last surviving reply or tool result.
@@ -591,7 +591,7 @@ function workerReceipt({ raw: row, turns }, dir, sources, session) {
         if (reply(r)) {
           id = r.message.id;
           firstModel ??= id;
-        } else if (!imported) {
+        } else if (!saved) {
           id = partialError(r, hasPrompt ? undefined : firstModel);
         } else id = savedError(r, firstModel, records, 'main');
         partial = undefined;
@@ -606,7 +606,7 @@ function workerReceipt({ raw: row, turns }, dir, sources, session) {
       if (!partial) continue;
       const end = ms(r);
       if (!Number.isFinite(end)) continue;
-      if (!imported) {
+      if (!saved) {
         // Without a receipt the reply still bounds its copied prefix. Later tool work can be new.
         appendRange(main, partial, -Infinity, end);
         continue;
@@ -644,7 +644,8 @@ function workerReceipt({ raw: row, turns }, dir, sources, session) {
       if (message?.usage) mainTokens += tokenCount(message.usage);
     }
   }
-  return { tokens, mainTokens, mainMs, cutoffMs, timeline: [], savedError, claimed: main, traces, work: saved?.agentWork, timed: saved?.timeMatches };
+  return { tokens, mainTokens, mainMs, cutoffMs, logOnly, timeline: saved || logOnly ? undefined : [],
+    savedError, claimed: main, traces, work: saved?.agentWork, timed: saved?.timeMatches };
 }
 
 function sessionStats(records, subagentRecords = [], sessionId = '') {
