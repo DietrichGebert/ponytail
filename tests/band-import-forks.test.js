@@ -883,6 +883,29 @@ for (const mode of ['copied error', 'shared update', 'own wait']) test('a missin
   }
 });
 
+for (const error of [true, false]) test('a tagged copy preserves a partial parent turn, error ' + error, async t => {
+  const { write, workerSnapshots } = fixture(t);
+  write('aaaa', parent);
+  const prefix = [prompt('01:00', 'Work'), priced('01:20', 'shared', 31),
+    error ? { type: 'assistant', uuid: 'local-error', timestamp: at('01:45'), message: { model: '<synthetic>' } }
+      : priced('01:45', 'second', 13)].map(r => ({ ...r, agentId: 'owner' }));
+  const child = [...prefix];
+  if (error) child.push({ ...toolResult, agentId: 'child' });
+  child.push({ ...priced('02:05', 'own', 11), agentId: 'child' });
+  write('aaaa/subagents/agent-owner', prefix);
+  const copy = write('aaaa/subagents/agent-child', child);
+  fs.writeFileSync(copy.replace('.jsonl', '.meta.json'), JSON.stringify({ parentAgentId: 'owner' }));
+  run();
+  if (error) write('aaaa/subagents/agent-child', child.slice(1));
+  else write('aaaa/subagents/agent-owner', prefix.slice(0, 2));
+  for (const chat of await workerSnapshots()) {
+    assert.deepEqual(chat.agents.map(w => {
+      const u = w.logUsage || w;
+      return [w.id, u.tokens, u.agentMinutes * 60, u.turns];
+    }).sort(), [['child', 11, 20, error ? 0 : 1], ['owner', error ? 31 : 44, 45, 1]]);
+  }
+});
+
 for (const missing of ['owner', 'child']) test('an undated shared reply survives a missing prompt on ' + missing, async t => {
   const { write, workerSnapshots } = fixture(t);
   write('aaaa', parent);

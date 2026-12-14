@@ -324,10 +324,11 @@ function partialError(r, firstReply) {
 
 // A sidechain's own prompts start its clock. A local error also ends work, even when
 // Claude records no billable reply. Its event identity is used only for timing.
-function clockTurn(prompt, work, source, dropped, main, agent) {
+function clockTurn(prompt, work, source, dropped, main, agent, savedErrors) {
   const firstModel = work.find(r => reply(r) && r.message.id);
   const identify = r => {
     if (reply(r) && r.message.id) return r.message.id;
+    if (savedErrors?.has(r)) return savedErrors.get(r);
     const partial = main && partialError(r, firstModel?.message.id);
     if (partial && main.has(partial)) return partial;
     const scope = eventId(r) || prompt.uuid || r.agentId || prompt.agentId || firstModel?.message.id || source;
@@ -482,9 +483,16 @@ function workerFiles(files) {
 // Local errors have no model reply ID. Confirm both the event and its timestamp.
 const workerEvent = r => reply(r) ? r.message.id : partialError(r);
 
-// Only mixed logs need to wait for the other workers to confirm their copied replies.
+function workerParents(agent, links) {
+  const parents = new Set();
+  for (let p = links?.get(agent); p && p !== agent && !parents.has(p); p = links.get(p)) parents.add(p);
+  return parents;
+}
+
+// Only mixed logs and their recorded parents need to wait for the other files.
 function workerLogs(logs, booked, parents) {
   const workers = [], mixed = new Map(), present = new Map();
+  const linked = new Set(parents.values()), pending = new Map();
   function add(agent, readable, originals) {
     try {
       workers.push(workerLog(logs.get(agent), agent, booked, readable, originals, parents));
@@ -493,8 +501,8 @@ function workerLogs(logs, booked, parents) {
   for (const [agent, files] of logs) {
     const readable = workerFiles(files);
     if (!readable.copies.length) continue;
-    const ids = new Set(), tools = new Set();
-    for (const copy of readable.copies) {
+    const ids = new Map(), tools = new Set();
+    for (const [index, copy] of readable.copies.entries()) {
       let last;
       for (const r of copy) {
         const foreign = r.agentId && r.agentId !== agent;
@@ -502,7 +510,7 @@ function workerLogs(logs, booked, parents) {
         if (startsTurn(r)) last = undefined;
         else if (r.type === 'assistant') {
           last = workerEvent(r);
-          if (last && !foreign) ids.add(last);
+          if (last && !foreign) ids.set(last, index);
         } else if (last && !foreign && toolResult(r)) {
           const at = ms(r);
           if (Number.isFinite(at)) tools.add(JSON.stringify([last, at]));
@@ -510,17 +518,35 @@ function workerLogs(logs, booked, parents) {
       }
     }
     present.set(agent, { ids, tools });
-    if (!mixed.has(agent)) add(agent, readable);
+    if (mixed.has(agent) || linked.has(agent)) pending.set(agent, readable);
+    else add(agent, readable);
   }
-  for (const [agent, readable] of mixed) add(agent, readable, present);
+  // A child can retain the rest of a parent's turn after the newest worktree disappears.
+  for (const [agent, { copies }] of mixed) for (const parent of workerParents(agent, parents)) {
+    const target = pending.get(parent);
+    if (!target) continue;
+    const known = present.get(parent).ids;
+    for (const copy of copies) {
+      const extra = new Map();
+      for (const { work } of transcriptTurns(copy, startsTurn, {})) {
+        const inherited = work.filter(r => r.agentId === parent);
+        const ids = inherited.filter(r => r.type === 'assistant').map(workerEvent).filter(Boolean);
+        const index = known.get(ids.find(id => known.has(id)));
+        if (index === undefined || ids.every(id => known.has(id))) continue;
+        if (!extra.has(index)) extra.set(index, []);
+        for (const r of inherited) extra.get(index).push(r);
+      }
+      for (const [i, rows] of extra) target.copies[i] = mergeAgentCopies([target.copies[i], rows], true);
+    }
+  }
+  for (const [agent, readable] of pending) add(agent, readable, mixed.has(agent) ? present : undefined);
   return workers;
 }
 
 // A worker's usage is a drill-down into its owner's counters. Its transcript has no separate bill.
 function workerLog(files, agent, booked, { paths, copies } = workerFiles(files), present, links) {
   if (!copies.length) return;
-  const source = path.basename(paths[0]), parents = new Set();
-  for (let p = links?.get(agent); p && !parents.has(p); p = links.get(p)) parents.add(p);
+  const source = path.basename(paths[0]), parents = workerParents(agent, links);
   if (!links) copies = copies.map(records => records.filter(r => !r.agentId || r.agentId === agent));
   const recorded = present && new Set(parents);
   if (present) copies = copies.map(records => {
@@ -619,6 +645,7 @@ function workerRecords(copies, agent, booked, source) {
   const messages = new Map();
   for (const copy of copies) collectUsage(messages, copy);
   const records = mergeAgentCopies(copies);
+  const savedErrors = new Map();
   if (booked.timed) {
     let firstModel;
     for (const r of records) {
@@ -626,14 +653,17 @@ function workerRecords(copies, agent, booked, source) {
       else if (reply(r)) firstModel ??= r.message.id;
       else if (r.type === 'assistant') {
         const id = booked.savedError(r, firstModel, records, source);
-        if (id) messages.set(id, { lastMs: ms(r) });
+        if (id) {
+          savedErrors.set(r, id);
+          messages.set(id, { lastMs: ms(r) });
+        }
       }
     }
   }
   const turns = [], updates = [], missing = {};
   let leading;
   for (const { prompt, work } of transcriptTurns(records, startsTurn, missing)) {
-    const turn = clockTurn(prompt, work, source, undefined, booked.claimed, agent);
+    const turn = clockTurn(prompt, work, source, undefined, booked.claimed, agent, savedErrors);
     if (!turn) continue;
     // A copy can date the reply immediately before the first surviving timestamp.
     if (!Number.isFinite(ms(prompt))) {
