@@ -429,6 +429,26 @@ test('the board indexes only recorded chats, their workers and benchmark series 
   assert.deepEqual(read(), {});
 });
 
+test('a missing thread cache does not make restore or live writes scan other chats', async t => {
+  const dir = tempDir(t), projects = path.join(dir, 'projects'), folder = path.join(projects, 'shop');
+  const file = path.join(dir, 'shop.csv'), index = path.join(dir, 'board-threads.json');
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(file, [CSV_HEADER, boardRow('chat-1'), boardRow('other-1')].join('\n'));
+  fs.writeFileSync(path.join(folder, 'chat.jsonl'), '');
+  fs.writeFileSync(path.join(folder, 'other.jsonl'), '');
+  const keys = () => Object.keys(JSON.parse(fs.readFileSync(index, 'utf8'))).sort();
+
+  await runWriter({ file, key: 'chat-1', legacyKey: 'chat-1', projects, read: true, claimLegacy: true, project: 'shop' });
+  assert.deepEqual(keys(), ['chat']);
+
+  fs.unlinkSync(index);
+  await runWriter({ file, header: CSV_HEADER, projects, key: 'chat-1', row: boardRow('chat-1'), workers: [] });
+  assert.deepEqual(keys(), ['chat']);
+
+  await runWriter({ indexThreads: true, dir, projects });
+  assert.deepEqual(keys(), ['chat', 'other']);
+});
+
 test('a worker log ahead of its live save cannot replace completed usage on refresh', async t => {
   const dir = tempDir(t), projects = path.join(dir, 'projects'), folder = path.join(projects, 'shop');
   const sub = path.join(folder, 'chat', 'subagents'), transcript = path.join(folder, 'chat.jsonl');

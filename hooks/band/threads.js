@@ -250,7 +250,8 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
   }
   let cached;
   try { cached = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* Rebuild from ledgers. */ }
-  const full = !live || !cached;
+  // A missing cache must not turn a timed restore/live write into a full history scan.
+  const full = !live;
   const current = live?.key.replace(/-\d+$/, '');
   if (full || ((live.agentId || live.restore) && /^[\w-]+$/.test(current))) {
     const workers = [];
