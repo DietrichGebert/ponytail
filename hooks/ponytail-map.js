@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // ponytail — codebase map: what already exists, so "reuse first" costs no search.
 //
-// Lists the top-level functions, classes and exports of the project's source files, one line
+// Lists the top-level functions, classes and exports of the project's source files (private ones are not reusable, so left out), one line
 // per folder, inside a character budget. No model, no dependencies: `git ls-files` (or a short
 // directory walk) plus a regex per language. Tests, generated and vendored files are skipped;
 // shared code (utils, lib, services, components, hooks) is listed first when the budget is tight.
@@ -13,10 +13,14 @@ const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
 
-const BUDGET = Number(process.env.PONYTAIL_MAP_CHARS || 2000);
+// A non-integer or non-positive PONYTAIL_MAP_CHARS keeps the default (#1259). At most 3 bytes
+// per UTF-16 unit, so 20000 units stay under the 64 KiB hook buffer (#1283).
+const BUDGET_ENV = Number(process.env.PONYTAIL_MAP_CHARS);
+const BUDGET = Number.isInteger(BUDGET_ENV) && BUDGET_ENV > 0 ? Math.min(BUDGET_ENV, 20000) : 2000;
 const MAX_FILES = 4000;
-const SRC = /\.(py|js|jsx|mjs|cjs|ts|tsx|go|rs|rb|java|kt|php|swift|cs)$/;
-const SKIP_DIR = /(^|\/)(node_modules|\.git|dist|build|out|vendor|venv|\.venv|__pycache__|coverage|\.next|target|migrations|versions|fixtures|tests?|__tests__|spec)(\/|$)/;
+const SRC = /\.(py|js|jsx|mjs|cjs|ts|mts|cts|tsx|go|rs|rb|java|kt|php|swift|cs)$/;
+// Archive folders (_old, archive, deprecated...) hold dead code that would crowd the budget (#1424).
+const SKIP_DIR = /(^|\/)(node_modules|\.git|dist|build|out|vendor|venv|\.venv|__pycache__|coverage|\.next|target|migrations|versions|fixtures|tests?|__tests__|spec|_?(archives?|archived|old|deprecated|legacy|backups?))(\/|$)/;
 const SKIP_FILE = /(^|\/)(test_[^/]*|[^/]*(_test|\.test|\.spec|\.gen|\.min|\.d)\.[a-z]+)$/;
 const NAME = /^(?:type\s+)?(?:[\w$]+\s+as\s+)?([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?)$/;
 const SAFE_PATH = /^[\w.@+$()[\]\/-]+$/;
@@ -27,12 +31,16 @@ const PATTERNS = {
   js: [/^export\s+(?:default\s+)?(?:async\s+)?(?:function\*?|class|const|let|var|interface|type|enum)\s+([A-Za-z_$][\w$]*)/gm,
        /^export\s*\{([^}]*)\}/gm],
   go: [/^func\s+(?:\([^)]*\)\s*)?([A-Z]\w*)/gm, /^type\s+([A-Z]\w*)/gm],
-  rs: [/^pub\s+(?:async\s+)?(?:fn|struct|enum|trait|type)\s+(\w+)/gm],
+  rs: [/^pub(?:\([^)]*\))?\s+(?:async\s+)?(?:fn|struct|enum|trait|type)\s+(\w+)/gm],
   rb: [/^\s*(?:def|class|module)\s+([A-Za-z][\w.]*)/gm],
-  jvm: [/^\s*(?:public\s+)?(?:static\s+)?(?:final\s+)?(?:class|interface|enum|record)\s+(\w+)/gm],
+  // Kotlin top-level and extension functions ride along: no Java line starts with `fun` (#1476).
+  jvm: [/^\s*(?:public\s+)?(?:static\s+)?(?:final\s+)?(?:class|interface|enum|record)\s+(\w+)/gm,
+        /^(?:(?:public|internal)\s+)?fun\s+(?:<[^>]*>\s*)?(?:[\w.<>?,]+\.)?(\w+)\s*\(/gm],
+  php: [/^function\s+&?(\w+)/gm, /^(?:abstract\s+|final\s+)?(?:class|interface|trait)\s+(\w+)/gm],
+  swift: [/^(?:(?:public|open|internal)\s+)?(?:final\s+)?(?:func|struct|protocol|actor|class|enum)\s+(\w+)/gm],
 };
-const LANG = { py: 'py', js: 'js', jsx: 'js', mjs: 'js', cjs: 'js', ts: 'js', tsx: 'js', go: 'go', rs: 'rs',
-               rb: 'rb', java: 'jvm', kt: 'jvm', swift: 'jvm', cs: 'jvm', php: 'jvm' };
+const LANG = { py: 'py', js: 'js', jsx: 'js', mjs: 'js', cjs: 'js', ts: 'js', mts: 'js', cts: 'js', tsx: 'js', go: 'go', rs: 'rs',
+               rb: 'rb', java: 'jvm', kt: 'jvm', swift: 'swift', cs: 'jvm', php: 'php' };
 
 function listFiles(root) {
   try {
@@ -48,7 +56,9 @@ function listFiles(root) {
     const out = [];
     (function walk(dir, depth) {
       if (depth > 6 || out.length > MAX_FILES * 5) return;
-      for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      let entries;
+      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return; } // unreadable folder: skip it (#1369)
+      for (const ent of entries) {
         if (ent.name.startsWith('.')) continue;
         const rel = path.relative(root, path.join(dir, ent.name)).replace(/\\/g, '/');
         if (ent.isDirectory()) { if (!SKIP_DIR.test(rel + '/')) walk(path.join(dir, ent.name), depth + 1); }
@@ -75,15 +85,15 @@ function namesIn(file, text) {
 function buildMap(root = process.cwd()) {
   const files = listFiles(root)
     .filter((f) => SAFE_PATH.test(f) && SRC.test(f) && !SKIP_DIR.test(f) && !SKIP_FILE.test(f))
-    .slice(0, MAX_FILES)
-    .sort((a, b) => (SHARED.test(b) - SHARED.test(a)) || a.localeCompare(b));
+    .sort((a, b) => (SHARED.test(b) - SHARED.test(a)) || a.localeCompare(b))
+    .slice(0, MAX_FILES);
   // One line per directory: names are enough to know something exists; grep finds the file.
   const dirs = new Map();
   for (const f of files) {
     let text;
     try {
       if (!fs.lstatSync(path.join(root, f)).isFile()) continue;
-      text = fs.readFileSync(path.join(root, f), 'utf8').slice(0, 65536);
+      text = fs.readFileSync(path.join(root, f), 'utf8').replace(/^\uFEFF/, '').slice(0, 65536);
     } catch (e) { continue; }
     const names = namesIn(f, text);
     if (!names.length) continue;
