@@ -468,7 +468,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
         Object.assign(entry, measured ? stats : unknownUsage);
       }
     }
-    const shared = new Set(), copies = new Map();
+    const shared = new Set(), copies = new Map(), spans = new Map();
     let reuse, ceiling;
     function workerTokens(messages, source, group) {
       let total = 0;
@@ -489,13 +489,14 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       return total;
     }
     // Copies can extend a reply's clock, but cannot earn the same interval twice.
-    function fullSpan(w, turns, spans) {
+    function fullSpan(w, turns) {
       function include(id, from, to) {
         const range = spans.get(id);
-        if (!range) spans.set(id, [from, to]);
+        if (!range) spans.set(id, { from, to, sources: new Set([w.agent]) });
         else {
-          range[0] = Math.min(range[0], from);
-          range[1] = Math.max(range[1], to);
+          range.from = Math.min(range.from, from);
+          range.to = Math.max(range.to, to);
+          range.sources.add(w.agent);
         }
       }
       let ms = 0;
@@ -522,10 +523,19 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       }
       return ms;
     }
+    function enoughTime(prefixes, samples) {
+      let ms = task.mainMs;
+      for (const [id, { from, to, sources }] of spans) {
+        let last = samples?.get(id)?.lastMs ?? -Infinity;
+        // A shared reply keeps running until the last remaining copy ends.
+        for (const agent of sources) last = Math.max(last, prefixes?.get(agent)?.until ?? Infinity);
+        ms += Math.max(0, Math.min(to, last) - from);
+      }
+      return csvMinutes(ms) >= task.agentMinutes;
+    }
     function canReachTotal() {
       ceiling = task.mainTokens + workerTokens(booked.best || workers[0].messages);
       if (ceiling < task.tokens) return false;
-      const spans = new Map();
       let ms = task.mainMs;
       for (const w of workers) {
         if (booked.best) for (const [id, m] of w.messages) {
@@ -534,13 +544,13 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
           if (!copies.has(id)) copies.set(id, []);
           copies.get(id).push(m);
         }
-        let span = fullSpan(w, w.turns, spans);
-        for (const v of w.versions || []) span = Math.max(span, fullSpan(w, v.turns, spans));
+        let span = fullSpan(w, w.turns);
+        for (const v of w.versions || []) span = Math.max(span, fullSpan(w, v.turns));
         ms += span;
       }
-      let distinct = task.mainMs;
-      for (const [from, to] of spans.values()) distinct += to - from;
-      if (csvMinutes(Math.min(ms, distinct)) < task.agentMinutes) return false;
+      if (csvMinutes(ms) < task.agentMinutes || !enoughTime()) return false;
+      // Copies without a prompt can still extend a reply.
+      for (const w of workers) for (const id of w.messages.keys()) spans.get(id)?.sources.add(w.agent);
       // Independent workers keep their counters while another log is shortened.
       reuse = new WeakMap(workers.filter(w => !shared.has(w.agent)).map(w => [w, []]));
       const byAgent = new Map(workers.map(w => [w.agent, reuse.get(w)]));
@@ -551,15 +561,19 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     function matches(timeline) {
       const saved = matchSavedTurns(timeline, task);
       if (!saved) return false;
-      if (!match || saved.size > match.saved.size) match = { saved, timeline };
       // An exact sum can still skip an earlier reply hidden by a later update. Keep it as a fallback.
       let until = -Infinity;
       for (const stats of saved.values()) until = Math.max(until, stats.end);
-      for (const [id, m] of booked.best || []) {
-        if (m.firstMs >= until || m.lastMs < until || main?.claimed.has(id)) continue;
-        const owner = booked.owners.get(id);
-        if (owner && !saved.has(owner.log.agent)) return false;
+      const claimed = new Set();
+      for (const { agent, stats, claims } of timeline) {
+        if (stats.turns <= saved.get(agent)?.turns) for (const [id] of claims) claimed.add(id);
       }
+      if (!match || claimed.size > match.count) match = { saved, timeline, count: claimed.size };
+      for (const [id, m] of booked.best || workers[0]?.messages || []) {
+        if (m.firstMs >= until || m.lastMs < until || main?.claimed.has(id)) continue;
+        if (!claimed.has(id)) return false;
+      }
+      match = { saved, timeline };
       return true;
     }
     // Test the cumulative counters of each competing log, including earlier worktree copies.
@@ -634,10 +648,10 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
         const earlier = new Map();
         changes.sort((a, b) => b.at - a.at || Number(!!b.older) - Number(!!a.older));
         let tied, before, options;
-        for (const [i, { w, read, at, id, older }] of changes.entries()) {
+        for (const [i, { w, read, at, until, id, older }] of changes.entries()) {
           const sameTime = i > 0 && at === changes[i - 1].at;
           if (!sameTime) {
-            if (ceiling < task.tokens) break;
+            if (ceiling < task.tokens || !enoughTime(earlier, previous)) break;
             tied = at === changes[i + 1]?.at ? new Map(earlier) : null;
             options = tied && new Map();
             before = ceiling;
@@ -647,7 +661,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
             yield earlier;
             continue;
           }
-          const prefix = { ...read(main), parents: w.parents, whole: w.whole || w };
+          const prefix = { ...read(main), until: w.unordered ? Infinity : until, parents: w.parents, whole: w.whole || w };
           // An out-of-order worker keeps its full upper bound. Independent workers can still shrink theirs.
           const change = group => w.unordered ? 0 : workerTokens(prefix.messages, w, group)
             - workerTokens((group.get(w.agent) || w).messages, w, group);

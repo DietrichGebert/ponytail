@@ -466,12 +466,14 @@ function workerLog(files, agent, booked) {
     const complete = saved.every(copy => copy === longest || isDeepStrictEqual(copy, longest.slice(0, copy.length)));
     const history = complete ? longest : mergeAgentCopies(saved, true);
     const seen = new Set();
+    let latest = -Infinity;
     for (const [i, r] of history.entries()) {
+      const at = ms(r), until = latest;
+      if (Number.isFinite(at)) latest = Math.max(latest, at);
       if (!reply(r) || !r.message.id) continue;
       if (seen.has(r.message.id)) {
-        const at = ms(r);
         if (!Number.isFinite(at) || at < worker.revisions?.at(-1).at) worker.unordered = true;
-        (worker.revisions ??= []).push({ at, read: main => workerRecords([history.slice(0, i)], agent, main, source) });
+        (worker.revisions ??= []).push({ at, until, read: main => workerRecords([history.slice(0, i)], agent, main, source) });
       }
       seen.add(r.message.id);
     }

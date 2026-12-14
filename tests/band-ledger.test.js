@@ -535,6 +535,14 @@ test('the board can show a worker log without adding it to an older save or rest
   const third = path.join(path.dirname(copies[0]), 'agent-z.jsonl');
   const firstTurn = [prompt('00:15'), reply('00:45', 'first', 11)];
   const siblings = copies.map(log => path.join(path.dirname(log), 'agent-a.jsonl'));
+  // A later update can make the first turn and another worker add up to the whole save.
+  write(siblings[0], [prompt('01:00'), reply('02:00', 'other', 9), reply('02:30', 'other', 19)]);
+  fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '2.2,144')].join('\n'));
+  for (const update of [[], [reply('03:00', 'second', 29)]]) {
+    write(copies[0], [prompt('00:15'), reply('00:45', 'first', 5), prompt('01:00'), reply('01:30', 'second', 10), ...update]);
+    const saved = JSON.parse(await runWriter(request)).workers;
+    assert.deepEqual(saved.map(w => [w.id, w.tokens, w.turns, w.agentMinutes]).sort(), [['a', 9, 1, 1], ['review', 15, 2, 1]]);
+  }
   write(copies[0], [...main, ...revision, prompt('03:00'),
     { type: 'assistant', uuid: 'local-error', timestamp: prompt('03:01').timestamp, message: { model: '<synthetic>' } }]);
   write(siblings[0], [prompt('01:00'), reply('02:00', 'other', 17), reply('02:45', 'other', 28)]);
@@ -583,6 +591,7 @@ test('the board can show a worker log without adding it to an older save or rest
       assert.deepEqual(restored.map(w => [w.id, w.tokens, w.agentMinutes]), [['review', 42, 1.5]]);
     }
     assert.equal(prefix.revisions.length, 1);
+    assert.equal(prefix.revisions[0].until, Date.parse(shorter[1].timestamp));
     assert.ok(!prefix.unordered);
     write(copies[i], [...shorter, final]);
     write(copies[j], [...shorter, reply('02:00', 'review', 42), final]);
