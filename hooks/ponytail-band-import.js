@@ -553,10 +553,7 @@ function workerRecords(copies, agent, booked, source) {
       // Receipts group tool time by reply. Remember which log continues past the shared reply.
       for (const [id, , to] of turn.intervals) {
         if (!(to > booked.lastReply.get(id) && to > turn.anchors.get(id))) continue;
-        if (!booked.tools.has(id)) booked.tools.set(id, { end: to, byAgent: new Map() });
-        const tool = booked.tools.get(id);
-        tool.end = Math.max(tool.end, to);
-        tool.byAgent.set(agent, Math.max(tool.byAgent.get(agent) ?? to, to));
+        (turn.tools ??= new Map()).set(id, to);
       }
       // A receipt can contain a tool result that only survived in a fork.
       turn.intervals = [];
@@ -603,7 +600,7 @@ function workerStats(worker, booked) {
       const owner = booked.owners.get(id);
       if (!booked.timed && owner?.start > from) from = owner.start;
       if (borrowed.has(turn) && owner?.log !== worker) continue;
-      const tool = booked.tools?.get(id);
+      const tool = owner?.tool;
       if (tool) {
         const split = tool.byAgent.get(owner.log.agent) ?? booked.lastReply.get(id);
         if (owner.log !== worker) {
@@ -840,7 +837,7 @@ function workerReceipt({ raw: row, turns, level }, dir, sources, session, liveSa
     }
   }
   return { tokens, mainTokens, mainMs, cutoffMs, logOnly, timeline: saved || logOnly ? undefined : [],
-    savedError, claimed: main, traces, work: saved?.agentWork, timed: saved?.timeMatches, tools: new Map(), lastReply, counts, measuredZero };
+    savedError, claimed: main, traces, work: saved?.agentWork, timed: saved?.timeMatches, lastReply, counts, measuredZero };
 }
 
 function sessionStats(records, subagentRecords = [], sessionId = '') {

@@ -428,6 +428,21 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
           owner.borrowed = true;
         }
       }
+      // Only a tool result after the last copied reply proves separate work.
+      if (book.timed) for (const log of list) for (const turn of log.turns) {
+        if (!turn.tools) continue;
+        let sharedEnd = -Infinity;
+        for (const [id, at] of turn.anchors) {
+          if (book.owners.get(id).log !== log) sharedEnd = Math.max(sharedEnd, book.lastReply.get(id) ?? at);
+        }
+        for (const [id, to] of turn.tools) {
+          const owner = book.owners.get(id);
+          const agent = to <= sharedEnd ? owner.log.agent : log.agent;
+          const tool = owner.tool ??= { end: to, byAgent: new Map() };
+          tool.end = Math.max(tool.end, to);
+          tool.byAgent.set(agent, Math.max(tool.byAgent.get(agent) ?? to, to));
+        }
+      }
       if (book.best) for (const log of list) {
         // Make the whole copied prefix available before the owner checks for idle gaps.
         for (const turn of log.turns) {

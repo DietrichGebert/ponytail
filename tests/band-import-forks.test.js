@@ -714,6 +714,7 @@ for (const [action, own, other, expected] of [
   ['copied tool wait', [toolResult], [toolResult, priced('02:10', 'child', 11)], [[31, 60], [11, 10]]],
   ['reply update', [priced('02:10', 'own', 7)], [priced('01:50', 'shared', 40), priced('02:00', 'child', 11)], [[47, 70], [11, 10]]],
   ['parent update', [priced('01:40', 'shared', 40), priced('02:10', 'own', 7)], [priced('01:50', 'child', 11), toolResult], [[47, 70], [11, 20]]],
+  ['shared follow-up', [priced('02:10', 'both', 7)], [toolResult, priced('02:10', 'both', 7), prompt('02:20', 'Next'), priced('02:50', 'child', 11)], [[38, 70], [11, 30]]],
 ]) {
   for (const id of ['a', 'z']) test(`shared reply time matches on import and resume with a ${action} (parent ${id})`, async t => {
     const { write, rows, board, dir } = fixture(t);
@@ -747,6 +748,7 @@ for (const [action, own, other, expected] of [
     for (const chat of [restored, current, (await board()).aaaa]) {
       const stats = new Map(chat.agents.map(w => [w.id, w.logUsage || w]));
       assert.deepEqual([id, 'child'].map(name => [stats.get(name).tokens, stats.get(name).agentMinutes * 60]), expected);
+      assert.deepEqual([stats.get(id).turns, stats.get('child').turns], [1, 1]);
     }
   });
 }
