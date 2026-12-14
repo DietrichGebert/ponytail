@@ -405,7 +405,10 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       if (book.reuse) list = list.filter(log => !book.reuse.has(log));
       // Choose the most complete turn for each reply. A missing prompt affects only that turn.
       const version = book.original ? -1 : 1;
-      const compare = (a, b, log, prior, prefer) => a.start - b.start
+      // Only logs beside a main transcript could have supplied this reply to the importer.
+      const bySource = (log, prior, id) => Number(!!log.local?.has(id)) - Number(!!prior.local?.has(id));
+      const compare = (a, b, log, prior, prefer, id) => bySource(log, prior, id)
+        || a.start - b.start
         || Number(log.agent === prefer) - Number(prior.agent === prefer)
         || version * (a.anchors.size - b.anchors.size)
         || bySize(prior, log) || version * (a.end - b.end || a.tokens - b.tokens);
@@ -416,7 +419,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
         // A descendant can retain a closer prompt even when the parent owns the reply.
         if (old && turn.start > old.start) old.start = turn.start;
         if (old && (old.log.parents.size < log.parents.size || (!book.logOnly && completed.has(old.log.agent) && !completed.has(log.agent)))) continue;
-        if (!old || compare(turn, old.turn, log, old.log, book.saved?.get(id) || book.prefer) > 0) {
+        if (!old || compare(turn, old.turn, log, old.log, book.saved?.get(id) || book.prefer, id) > 0) {
           book.owners.set(id, { log, turn, start: turn.start, reserved: book.claimed.has(id) });
         }
       }
@@ -425,7 +428,8 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
         for (const id of log.leading.anchors.keys()) {
           const owner = book.owners.get(id);
           if (!owner) book.owners.set(id, { log, turn: log.leading, reserved: book.claimed.has(id) });
-          else if (owner.log.parents.has(log.agent) && log.parents.size < owner.log.parents.size) {
+          else if ((owner.log.parents.has(log.agent) && log.parents.size < owner.log.parents.size) ||
+              (log.parents.size === owner.log.parents.size && bySource(log, owner.log, id) > 0 && !completed.has(owner.log.agent))) {
             owner.log = log;
             owner.borrowed = true;
           }
@@ -484,7 +488,9 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     for (const worker of ordered(workers, booked)) {
       const saved = completed.get(worker.agent);
       const entry = agents.get(worker.agent);
-      const stats = workerStats(worker, booked);
+      const historicalLog = booked.tokens && !saved && ((!liveSave && task.level === 'import') ||
+        prior?.some(w => w.id === worker.agent && w.logUsage !== undefined));
+      const stats = workerStats(worker, booked, historicalLog && !booked.timed);
       if (missingOwner && !saved) {
         // A missing owner prevents new attribution. Keep only a snapshot the remaining log still supports.
         const old = entry.logUsage;
@@ -496,8 +502,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       delete entry.logUsage;
       if (saved && (!stats || stats.tokens < saved.tokens || stats.turns < saved.turns)) missingOwner = true;
       if (!history && (!booked.timed || stats?.tokens === null)) showLog(worker.agent, stats);
-      if (!stats && booked.tokens && !saved && ((!liveSave && task.level === 'import') ||
-          prior?.some(w => w.id === worker.agent && w.logUsage !== undefined))) unlisted.push(worker);
+      if (!stats && historicalLog && booked.timed) unlisted.push(worker);
       if (stats || booked.tokens || booked.logOnly) {
         const measured = !booked.logOnly && stats?.tokens != null && (booked.tokens || stats.tokens || stats.agentMinutes);
         Object.assign(entry, measured ? stats : unknownUsage);
@@ -505,9 +510,8 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     }
     // The importer only sees workers beside a main file. Other worktrees can hold additional logs.
     if (unlisted.length && !missingOwner) {
-      const display = { ...booked, timed: false, tokens: undefined, best: booked.best || combinedMessages(workers),
-        excluded: booked.listed };
-      for (const worker of unlisted) showLog(worker.agent, workerStats(worker, display));
+      const display = { ...booked, timed: false, logOnly: true, best: combinedMessages(workers) };
+      for (const worker of unlisted) showLog(worker.agent, workerStats(worker, display, true));
     }
     const shared = new Set(), copies = new Map(), spans = new Map();
     let reuse, ceiling;

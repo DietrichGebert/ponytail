@@ -583,6 +583,12 @@ function workerLog(files, agent, booked, { paths, copies } = workerFiles(files),
     });
   });
   const worker = workerRecords(saved, agent, booked, source);
+  if (booked.local) {
+    worker.local = new Set();
+    for (const [i, copy] of copies.entries()) if (booked.local.has(path.dirname(paths[i]))) {
+      for (const r of copy) if (reply(r) && r.message.id) worker.local.add(r.message.id);
+    }
+  }
   if (booked.timeline && saved.length > 1) {
     const versions = saved.map(copy => workerRecords([copy], agent, booked, source));
     if (versions.some(v => !isDeepStrictEqual(v, worker))) {
@@ -739,9 +745,10 @@ function savedToolTime(owner, ranges) {
   return assigned;
 }
 
-function workerStats(worker, booked) {
+function workerStats(worker, booked, includeLogs = false) {
   const { agent, turns, messages } = worker;
-  const eligible = id => booked.excluded ? !booked.excluded.has(id) : !booked.tokens || booked.tokens.has(id);
+  const eligible = id => !booked.tokens || booked.tokens.has(id) ||
+    (includeLogs && !booked.copied.has(id) && !booked.work.has(id));
   // A selected child copy can supply the saved count and time while the parent keeps the turn.
   const usage = id => booked.original ? booked.sample?.get(id) || messages.get(id) : (booked.best || messages).get(id);
   // A copied prompt can prove timing for the parent without creating a turn in its log.
@@ -865,8 +872,9 @@ function workerStats(worker, booked) {
       }
       if (!message) continue;
       const u = message.usage;
-      if (booked.tokens) tokens += booked.tokens.get(id);
-      else if (!hasTokenCount(u)) tokens = null;
+      if (booked.tokens?.has(id)) {
+        if (tokens !== null) tokens += booked.tokens.get(id);
+      } else if (!hasTokenCount(u)) tokens = null;
       else if (tokens !== null) tokens += tokenCount(u);
       start = Math.min(start, message.firstMs);
       end = Math.max(end, message.lastMs);
@@ -913,10 +921,10 @@ function workerReceipt({ raw: row, turns, level }, dir, sources, session, liveSa
   const logOnly = saved ? !timed : liveSave || level === 'import' || !!importUsageRef(row);
   const tokens = saved ? new Map() : undefined, main = new Map(), traces = [];
   const legacyCopies = [];
-  const listed = saved && new Set(saved.agentWork.keys());
+  const copied = new Set(), folders = new Set();
   for (const item of saved?.items || []) {
-    listed.add(Array.isArray(item) ? item[0] : item);
     if (Array.isArray(item)) tokens.set(item[0], item[1]);
+    else copied.add(item);
   }
   // The final reply can come after the last active interval when an idle gap was excluded.
   const lastReply = new Map(), counts = new Map();
@@ -967,6 +975,7 @@ function workerReceipt({ raw: row, turns, level }, dir, sources, session, liveSa
       records = readRecords(file);
     } catch { continue; }
     readable = true;
+    folders.add(path.join(folder, session, 'subagents'));
     if (!saved && !logOnly) legacyCopies.push(records);
     // A recorded automated run owns its main intervals just like an interactive chat.
     const info = sessionInfo(records, startsTurn);
@@ -1031,7 +1040,8 @@ function workerReceipt({ raw: row, turns, level }, dir, sources, session, liveSa
       if (message?.usage) mainTokens += tokenCount(message.usage);
     }
   }
-  return { tokens, listed, mainTokens, mainMs, cutoffMs, logOnly, timeline: saved || logOnly ? undefined : [],
+  const local = (saved || level === 'import') && folders.size < sources.size ? folders : undefined;
+  return { tokens, copied, local, mainTokens, mainMs, cutoffMs, logOnly, timeline: saved || logOnly ? undefined : [],
     savedError, claimed: main, traces, work: saved?.agentWork, timed, lastReply, counts, measuredZero };
 }
 

@@ -1469,6 +1469,33 @@ for (const missing of [true, false]) test('token-only receipts share reply time 
   assert.deepEqual(usage.sort(), [['child', missing ? null : 11, 30], ['owner', 31, 50]]);
 });
 
+for (const mode of ['unlinked', 'partial', 'linked', 'wait']) test('a worktree copy keeps only its own time, ' + mode, async t => {
+  const { write, rows, csv, tokensOnly, board, dir } = fixture(t);
+  const source = write('aaaa', parent);
+  const prefix = [prompt('01:00', 'Work'), priced('01:20', 'shared', 31)];
+  const linked = mode === 'linked' || mode === 'wait';
+  if (linked) for (const r of prefix) r.agentId = 'owner';
+  write('aaaa/subagents/agent-owner', prefix);
+  const child = [...prefix];
+  if (linked) child.push({ ...toolResult, agentId: 'copy' });
+  if (mode !== 'wait') child.push(priced('02:10', 'own', 11));
+  const file = write('aaaa/subagents/agent-copy', child, 'tree');
+  if (linked) fs.writeFileSync(file.replace('.jsonl', '.meta.json'), JSON.stringify({ parentAgentId: 'owner' }));
+  run();
+  if (mode === 'partial') write('aaaa/subagents/agent-owner', prefix.slice(1));
+  const [{ key }] = rows();
+  const projects = path.dirname(path.dirname(source));
+  for (const format of ['timed', 'tokens', 'missing']) {
+    if (format === 'tokens') tokensOnly('0.2');
+    if (format === 'missing') fs.writeFileSync(path.join(dir, 'shop.csv'), csv().replace(rows()[0].import_usage, ''));
+    const restored = await require('../hooks/band/threads').indexThreads(dir, projects, { key, restore: true });
+    assert.deepEqual(restored.agents.filter(w => w.started).map(w => w.id), format === 'timed' ? ['owner'] : []);
+    const agents = (await board()).aaaa.agents;
+    const copy = agents.find(w => w.id === 'copy').logUsage;
+    assert.deepEqual([copy?.tokens, copy?.agentMinutes * 60], mode === 'wait' ? [0, 40] : [11, 50], format);
+  }
+});
+
 test('a worker found only in another worktree stays outside the import and resume totals', async t => {
   const { write, rows, tokensOnly, csv, dir, board } = fixture(t);
   const source = write('aaaa', [prompt('00:00', 'Main'), priced('03:00', 'main', 11)]);
