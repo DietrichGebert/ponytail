@@ -284,6 +284,48 @@ test('/ponytail default lite saves the default and leaves the session level alon
   fs.rmSync(path.join(tmp, 'ponytail'), { recursive: true, force: true });
 });
 
+test('/ponytail default reports save failures instead of throwing in V2 and V1', async (t) => {
+  const configDir = path.join(tmp, 'ponytail');
+  const configPath = path.join(configDir, 'config.json');
+  const linkPath = path.join(configDir, 'config-link.json');
+  t.after(() => fs.rmSync(configDir, { recursive: true, force: true }));
+  fs.mkdirSync(configDir, { recursive: true });
+
+  const errors = [];
+  t.mock.method(console, 'error', (...args) => errors.push(args.join(' ')));
+  const logs = [];
+  const v1 = await loadPlugin.server({ client: { app: { log: (entry) => logs.push(entry.body) } } });
+  const { added, prompts } = await setupV2();
+
+  // Invalid JSON: both APIs report the error and keep the file intact.
+  const broken = '{ "hideStatus": true, }\n';
+  fs.writeFileSync(configPath, broken);
+  await added.commands.ponytail.execute({ sessionID: 's', prompt: { text: 'default lite' }, delivery: 'steer' });
+  await v1['command.execute.before']({ command: 'ponytail', arguments: 'default lite', sessionID: 's' });
+  assert.equal(fs.readFileSync(configPath, 'utf8'), broken);
+  assert.match(prompts.at(-1).text, /^PONYTAIL DEFAULT NOT SAVED\. .*valid JSON object/);
+  assert.equal(logs.at(-1).level, 'error');
+  assert.match(logs.at(-1).message, /^PONYTAIL DEFAULT NOT SAVED\. .*valid JSON object/);
+
+  // Multiple hard links: keeps both names intact and reports the safe message.
+  const valid = JSON.stringify({ defaultMode: 'full', hideStatus: true }, null, 2);
+  fs.writeFileSync(configPath, valid);
+  fs.linkSync(configPath, linkPath);
+  await added.commands.ponytail.execute({ sessionID: 's', prompt: { text: 'default ultra' }, delivery: 'steer' });
+  assert.equal(fs.readFileSync(configPath, 'utf8'), valid);
+  assert.equal(fs.readFileSync(linkPath, 'utf8'), valid);
+  assert.match(prompts.at(-1).text, /^PONYTAIL DEFAULT NOT SAVED\. .*multiple hard links/);
+  fs.unlinkSync(linkPath);
+
+  // Raw OS error: reports a generic notice to the model without leaking the local path.
+  fs.unlinkSync(configPath);
+  fs.mkdirSync(configPath);
+  await added.commands.ponytail.execute({ sessionID: 's', prompt: { text: 'default lite' }, delivery: 'steer' });
+  assert.equal(prompts.at(-1).text, 'PONYTAIL DEFAULT NOT SAVED. Could not update config.json.');
+  assert.ok(!prompts.at(-1).text.includes(tmp));
+  assert.ok(errors.some((line) => line.includes('PONYTAIL DEFAULT NOT SAVED.')));
+});
+
 test('unrelated commands do not touch the flag', async () => {
   try { fs.unlinkSync(statePath); } catch (e) {}
   const hooks = await loadPlugin.server({});
