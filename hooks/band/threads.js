@@ -359,7 +359,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     const liveSave = currentLive || Array.isArray(turn?.workers);
     // A restore can return one turn at a time. Recheck known historical logs on each full scan.
     const historical = scanAll && prior?.some(w => w.logUsage !== undefined && logs.has(w.id));
-    const booked = logs.size && (!liveSave || hasRef || historical) ? workerReceipt(task, dir, sources, id, liveSave) : null;
+    const booked = logs.size && (!liveSave || hasRef || historical) ? workerReceipt(task, dir, sources, id, liveSave, paidTokens) : null;
     if (logs.size && liveSave) {
       // The receipt can predate a completed worker. Keep the snapshot until verified counters replace it.
       const previous = cached?.[id]?.savedKey === key && cached[id].agents;
@@ -378,7 +378,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     }
     const workers = [];
     for (const [agent, files] of logs) {
-      try { workers.push(workerLog(files, agent, booked, paidTokens)); }
+      try { workers.push(workerLog(files, agent, booked)); }
       catch { /* A missing worker file still has a label. */ }
     }
     // Without a completed owner's log, another log may be a copy of the same replies.
@@ -486,7 +486,8 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       // An earlier prefix of an independent turn cannot exceed its full span, even with no idle gaps.
       let ms = task.mainMs;
       for (const w of workers) {
-        if (w.versions) return true;
+        // Copies can change the time bound without sharing any replies with another worker.
+        if (w.versions) ms = Infinity;
         if (booked.best) for (const [id, m] of w.messages) {
           if (booked.best.get(id) !== m && !main.claimed.has(id)) return true;
         }

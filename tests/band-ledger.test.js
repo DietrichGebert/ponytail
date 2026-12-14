@@ -578,10 +578,18 @@ test('the board can show a worker log without adding it to an older save or rest
     fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '1.2,162')].join('\n'));
     const middle = JSON.parse(await runWriter(request)).workers;
     assert.deepEqual(middle.map(w => [w.tokens, w.agentMinutes]), [[42, 1]]);
+    const other = [prompt('01:00'), reply('02:00', 'other', 17)];
+    write(copies[i], shorter);
+    for (const [updated, at] of [['02:30', '02:15'], ['02:30', '02:30'], ['02:30', '02:45'], ['02:00', '02:45']]) {
+      write(copies[j], [shorter[0], reply(updated, 'review', 42)]);
+      write(siblings[i], [...other, reply(at, 'other', 28)]);
+      fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '2.2,168')].join('\n'));
+      const restored = JSON.parse(await runWriter(request)).workers;
+      assert.deepEqual(restored.map(w => [w.id, w.tokens, w.agentMinutes]).sort(), [['a', 17, 1], ['review', 31, 1]]);
+    }
     const tail = id => [prompt('03:00'), reply('04:00', id, 5)];
     write(copies[i], [...shorter, ...tail('review2')]);
     write(copies[j], [...revision, ...tail('review2')]);
-    const other = [prompt('01:00'), reply('02:00', 'other', 17)];
     write(siblings[i], [...other, reply('02:30', 'other', 28), ...tail('other2')]);
     write(siblings[j], [...other, ...tail('other2')]);
     fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '4.2,178')].join('\n'));

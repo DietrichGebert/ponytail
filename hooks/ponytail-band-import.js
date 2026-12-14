@@ -443,7 +443,7 @@ function unpaidAgentTime(turns, booked = new Map(), savedTraces = [], idleMs = I
 const rangeMs = ranges => ranges.reduce((sum, [from, to]) => sum + to - from, 0);
 
 // A worker's usage is a drill-down into its owner's counters. Its transcript has no separate bill.
-function workerLog(files, agent, booked, paidTokens) {
+function workerLog(files, agent, booked) {
   const source = path.basename(files[0]);
   const copies = files.map(file => readRecords(file).filter(r => !r.agentId || r.agentId === agent));
   const saved = !Number.isFinite(booked.cutoffMs) ? copies : copies.map(copy => {
@@ -458,6 +458,20 @@ function workerLog(files, agent, booked, paidTokens) {
     const versions = saved.map(copy => workerRecords([copy], agent, booked, source));
     if (versions.some(v => !isDeepStrictEqual(v, worker))) {
       worker.versions = versions.map((v, i) => ({ ...v, folder: path.dirname(files[i]) }));
+      // Include replies updated only in another worktree, even if the timestamp did not change.
+      for (const version of versions) {
+        let at = Infinity;
+        for (const [id, message] of version.messages) {
+          const latest = worker.messages.get(id);
+          if (latest.lastMs > message.lastMs || tokenCount(latest.usage || {}) > tokenCount(message.usage || {})) {
+            at = Math.min(at, latest.lastMs);
+          }
+        }
+        if (Number.isFinite(at)) {
+          worker.unordered = true;
+          (worker.revisions ??= []).push({ at, read: () => version });
+        }
+      }
     }
   }
   // An older save can end between updates of one reply in the same file.
@@ -483,8 +497,9 @@ function workerLog(files, agent, booked, paidTokens) {
     const ranges = booked.timed && booked.work.get(id), time = ms(r);
     const end = booked.lastReply.get(id);
     const later = end === undefined ? ranges?.length && ranges.every(([, to]) => time > to) : time > end;
-    const count = !later && hasTokenCount(usage) ? tokenCount(usage) : null;
-    if (count === 0 || (ranges?.length && paidTokens(id) >= (count ?? 1))) booked.measuredZero.add(id);
+    if (!later && hasTokenCount(usage)) {
+      booked.counts.set(id, Math.max(booked.counts.get(id) ?? 0, tokenCount(usage)));
+    }
   }
   if (saved.some((rows, i) => rows.length !== copies[i].length)) worker.whole = workerRecords(copies, agent, booked, source);
   return worker;
@@ -632,7 +647,7 @@ function workerStats(worker, booked) {
     add(turn.anchors.keys(), turn.trace);
   }
   // Import receipts also store zero for a reply with no token fields.
-  if (booked.tokens && !tokens && [...billable.keys()].some(id => !booked.measuredZero.has(id))) tokens = null;
+  if (booked.tokens && !tokens && [...billable.keys()].some(id => !booked.measuredZero(id))) tokens = null;
   if (!Number.isFinite(start) || (tokens === null && !agentMs && !count)) return;
   for (const id of owned) booked.claimed.set(id, (booked.claimed.get(id) || []).concat(earned.get(id) || []));
   for (const turn of active) booked.traces.push(turn.trace);
@@ -656,7 +671,7 @@ function paidReplies(dir, rows) {
 }
 
 // The receipt covers the whole session. Reserve the main chat's work before attributing worker time.
-function workerReceipt({ raw: row, turns, level }, dir, sources, session, liveSave) {
+function workerReceipt({ raw: row, turns, level }, dir, sources, session, liveSave, paidTokens) {
   let saved;
   try { saved = readReceipt(row, dir); } catch { /* No verifiable breakdown. */ }
   // Only legacy saves may infer resumable counters from unverified logs.
@@ -665,7 +680,11 @@ function workerReceipt({ raw: row, turns, level }, dir, sources, session, liveSa
   const legacyCopies = [];
   for (const item of saved?.items || []) if (Array.isArray(item)) tokens.set(item[0], item[1]);
   // The final reply can come after the last active interval when an idle gap was excluded.
-  const lastReply = new Map();
+  const lastReply = new Map(), counts = new Map();
+  function measuredZero(id) {
+    const count = counts.get(id);
+    return count === 0 || (saved.timeMatches && saved.agentWork.get(id)?.length && paidTokens(id) >= (count ?? 1));
+  }
   if (saved?.timeMatches) for (const { anchors } of saved.agentTraces) {
     for (const [id, at] of anchors) if (tokens.get(id) === 0) lastReply.set(id, Math.max(at, lastReply.get(id) ?? -Infinity));
   }
@@ -769,7 +788,7 @@ function workerReceipt({ raw: row, turns, level }, dir, sources, session, liveSa
     }
   }
   return { tokens, mainTokens, mainMs, cutoffMs, logOnly, timeline: saved || logOnly ? undefined : [],
-    savedError, claimed: main, traces, work: saved?.agentWork, timed: saved?.timeMatches, lastReply, measuredZero: saved && new Set() };
+    savedError, claimed: main, traces, work: saved?.agentWork, timed: saved?.timeMatches, lastReply, counts, measuredZero };
 }
 
 function sessionStats(records, subagentRecords = [], sessionId = '') {

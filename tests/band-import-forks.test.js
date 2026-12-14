@@ -400,12 +400,20 @@ test('a live extension and its earlier receipt cover the same worker reply only 
   }) });
   assert.notEqual(rows()[0].import_usage, first.import_usage);
   assert.equal((await board()).bbbb.agents[0].tokens, 0);
-  write('bbbb/subagents/agent-worker', [log[0], priced('02:00', 'shared', 42)]);
+  const uncovered = [log[0], priced('02:00', 'shared', 42)];
+  write('bbbb/subagents/agent-worker', uncovered);
   for (const name of ['a.csv', 'z.csv']) {
     fs.writeFileSync(path.join(dir, name), original);
     const [w] = (await board()).bbbb.agents;
     assert.deepEqual([w.started, w.logUsage?.tokens, w.logUsage?.agentMinutes], [null, null, 1]);
     fs.unlinkSync(path.join(dir, name));
+  }
+  const update = priced('03:01', 'shared', 43);
+  for (const project of ['shop', 'tree']) {
+    write('bbbb/subagents/agent-worker', project === 'shop' ? [...uncovered, update] : uncovered);
+    if (project === 'tree') write('bbbb/subagents/agent-worker', [log[0], update], project);
+    const [w] = (await board()).bbbb.agents;
+    assert.deepEqual([w.started, w.logUsage?.tokens, w.logUsage?.agentMinutes], [null, null, 1]);
   }
 });
 
