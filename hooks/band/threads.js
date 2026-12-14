@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const { startsTurn, human, fromSdk, projectOf, workerLog, workerStats, workerReceipt, paidReplies, tokenCount, combinedMessages } = require('../ponytail-band-import');
+const { startsTurn, human, fromSdk, projectOf, workerLogs, workerStats, workerReceipt, paidReplies, tokenCount, combinedMessages } = require('../ponytail-band-import');
 const { updateLedger, importUsageRef } = require('./ledger');
 
 function entries(dir) {
@@ -377,20 +377,16 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     // Recorded parents own the shared prefix, even when their logs are longer than their children's.
     const parents = new Map((cached?.[id]?.agents || []).map(w => [w.id, w.parentAgentId]));
     for (const w of agents.values()) if (w.parentAgentId) parents.set(w.id, w.parentAgentId);
-    const ancestors = Array.from(logs.keys(), agent => {
-      const seen = new Set();
-      for (let p = parents.get(agent); p && !seen.has(p); p = parents.get(p)) seen.add(p);
-      return [agent, seen];
-    });
-    const workers = [], present = new Map();
-    for (const [agent, seen] of ancestors.sort((a, b) => a[1].size - b[1].size)) {
-      try {
-        const w = workerLog(logs.get(agent), agent, booked, seen, present);
-        w.parents = seen;
-        if (w.whole) w.whole.parents = seen;
-        workers.push(w);
-        present.set(agent, (w.whole || w).messages);
-      } catch { /* A missing worker file still has a label. */ }
+    const workers = workerLogs(logs, booked);
+    const present = new Map(workers.map(w => [w.agent, w]));
+    for (const w of workers) {
+      if (parents.get(w.agent)) w.parents.add(parents.get(w.agent));
+      for (const p of w.parents) {
+        if (parents.get(p)) w.parents.add(parents.get(p));
+        for (const ancestor of present.get(p)?.parents || []) w.parents.add(ancestor);
+      }
+      w.parents.delete(w.agent);
+      if (w.whole) w.whole.parents = w.parents;
     }
     // Without a completed owner's log, another log may be a copy of the same replies.
     let missingOwner = [...completed.keys()].some(agent => !present.has(agent));

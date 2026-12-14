@@ -460,20 +460,48 @@ function unpaidAgentTime(turns, booked = new Map(), savedTraces = [], idleMs = I
 
 const rangeMs = ranges => ranges.reduce((sum, [from, to]) => sum + to - from, 0);
 
+// Only mixed logs need to wait for the other workers to confirm their copied replies.
+function workerLogs(logs, booked) {
+  const workers = [], mixed = new Map(), present = new Map();
+  function add(agent, copies, originals) {
+    try {
+      const w = workerLog(logs.get(agent), agent, booked, copies, originals);
+      workers.push(w);
+      if (!originals) present.set(agent, (w.whole || w).messages);
+    } catch { /* An unreadable worker cannot block the rest of the board. */ }
+  }
+  for (const [agent, files] of logs) {
+    let copies;
+    try { copies = files.map(file => readRecords(file)); }
+    catch { continue; } // A missing worker file still has a label.
+    if (copies.some(copy => copy.some(r => r.agentId && r.agentId !== agent))) {
+      mixed.set(agent, copies);
+      const ids = new Set();
+      for (const copy of copies) for (const r of copy) {
+        if ((!r.agentId || r.agentId === agent) && reply(r) && r.message.id) ids.add(r.message.id);
+      }
+      present.set(agent, ids);
+    } else add(agent, copies);
+  }
+  for (const [agent, copies] of mixed) add(agent, copies, present);
+  return workers;
+}
+
 // A worker's usage is a drill-down into its owner's counters. Its transcript has no separate bill.
-function workerLog(files, agent, booked, parents, present) {
-  const source = path.basename(files[0]);
-  const copies = files.map(file => {
-    const records = readRecords(file);
+function workerLog(files, agent, booked, copies, present) {
+  const source = path.basename(files[0]), parents = new Set();
+  if (!copies) copies = files.map(file => readRecords(file).filter(r => !r.agentId || r.agentId === agent));
+  if (present) copies = copies.map(records => {
     // A copied reply can keep its parent's ID. It still starts the child's next tool wait.
     const shared = new Set();
     let prompt, last;
-    if (parents?.size) for (const r of records) {
+    for (const r of records) {
       if (startsTurn(r)) { prompt = r; last = undefined; }
       if (r.type === 'assistant') {
         last = undefined;
-        if (!parents.has(r.agentId) || !reply(r) || !present.get(r.agentId)?.has(r.message.id)) continue;
+        if (!r.agentId || r.agentId === agent || !reply(r) || !present.get(r.agentId)?.has(r.message.id)) continue;
         last = r.agentId;
+        parents.add(last);
         if (prompt?.agentId === last) shared.add(prompt);
         shared.add(r);
       } else if (last && r.agentId === last && toolResult(r)) shared.add(r);
@@ -543,6 +571,7 @@ function workerLog(files, agent, booked, parents, present) {
     }
   }
   if (saved.some((rows, i) => rows.length !== copies[i].length)) worker.whole = workerRecords(copies, agent, booked, source);
+  worker.parents = parents;
   return worker;
 }
 
@@ -566,6 +595,18 @@ function workerRecords(copies, agent, booked, source) {
   for (const { prompt, work } of transcriptTurns(records, startsTurn, missing)) {
     const turn = clockTurn(prompt, work, source, undefined, booked.claimed);
     if (!turn) continue;
+    // The first dated tool result can survive without its prompt or the reply's timestamp.
+    if (!Number.isFinite(ms(prompt))) {
+      const first = work.findIndex(r => Number.isFinite(ms(r)));
+      if (first > 0 && toolResult(work[first])) {
+        const id = work[first - 1].message?.id, to = ms(work[first]);
+        if (turn.anchors.get(id) === -Infinity) {
+          const range = booked.work?.get(id)?.find(([a, b]) => a < to && b >= to);
+          if (range) turn.intervals.unshift([id, range[0], to]);
+          else turn.wait = [id, to];
+        }
+      }
+    }
     if (booked.timed) {
       for (const [id, from, to] of turn.intervals) {
         if (to <= turn.anchors.get(id)) continue;
@@ -659,7 +700,12 @@ function workerStats(worker, booked) {
         booked.traces.push({ anchors: [[id, last]], times: [last] });
       }
     }
-    for (let [id, from, to] of turn.intervals) {
+    let spans = turn.intervals;
+    if (turn.wait) {
+      const [id, to] = turn.wait, from = booked.owners.get(id)?.start;
+      if (from < to) spans = [[id, from, to], ...spans];
+    }
+    for (let [id, from, to] of spans) {
       const owner = booked.owners.get(id);
       if (to < through) checkpoints.push(to);
       from = Math.max(from, through);
@@ -1733,7 +1779,7 @@ function run() {
   return { sessions: loaded.length, added };
 }
 
-module.exports = { projectOf, workerLog, workerStats, workerReceipt, paidReplies, tokenCount, combinedMessages, startsTurn, human, fromSdk, CSV_HEADER, PRICES, replyCost, sessionStats, csvRow, mergeRows, readRecords, liveReceipt, run };
+module.exports = { projectOf, workerLog, workerLogs, workerStats, workerReceipt, paidReplies, tokenCount, combinedMessages, startsTurn, human, fromSdk, CSV_HEADER, PRICES, replyCost, sessionStats, csvRow, mergeRows, readRecords, liveReceipt, run };
 
 if (require.main === module) {
   const { sessions, added } = run();

@@ -712,8 +712,10 @@ for (const [action, own, other, expected] of [
   ['parent tool wait', [toolResult], [priced('01:50', 'child', 11)], [[31, 60], [11, 30]]],
   ['child tool wait', [priced('01:50', 'own', 7)], [toolResult, priced('02:10', 'child', 11)], [[38, 50], [11, 50]]],
   ['copied parent IDs', [], [toolResult, priced('02:10', 'child', 11)], [[31, 20], [11, 50]]],
+  ['copied IDs without metadata', [priced('01:50', 'own', 7)], [toolResult, priced('02:10', 'child', 11)], [[38, 50], [11, 50]]],
   ['lost child prompt', [priced('01:50', 'own', 7)], [toolResult, priced('02:10', 'child', 11)], [[38, 50], [11, 50]]],
   ['undated shared reply', [priced('01:50', 'own', 7)], [toolResult, priced('02:10', 'child', 11)], [[38, 50], [11, 70]]],
+  ['lost child prompt and undated reply', [priced('01:50', 'own', 7)], [toolResult, priced('02:10', 'child', 11)], [[38, 50], [11, 70]]],
   ['undated parent update', [priced('01:50', 'shared', 41), priced('02:00', 'own', 7)],
     [priced('02:10', 'child', 11), { ...toolResult, timestamp: at('02:20') }], [[48, 60], [11, 30]]],
   ['undated child update', [], [priced('01:50', 'shared', 41), priced('02:10', 'child', 11)], [[41, 50], [11, 20]]],
@@ -744,9 +746,9 @@ for (const [action, own, other, expected] of [
     const { write, rows, board, dir, csv } = fixture(t);
     const source = write('aaaa', parent);
     const shared = [prompt('01:00', 'Work'), priced(action === 'sibling update' ? '01:10' : '01:20', 'shared', 31)];
-    if (action.startsWith('undated')) delete shared[1].timestamp;
+    if (action.includes('undated')) delete shared[1].timestamp;
     const owner = [...shared, ...own], child = [...shared, ...other];
-    if (action === 'copied parent IDs') {
+    if (action.includes('IDs')) {
       for (const r of shared) r.agentId = id;
       for (let i = shared.length; i < child.length; i++) child[i] = { ...child[i], agentId: 'child' };
     }
@@ -768,7 +770,7 @@ for (const [action, own, other, expected] of [
     }
     write('aaaa/subagents/agent-' + id, owner);
     const copy = write('aaaa/subagents/agent-child', child);
-    fs.writeFileSync(copy.replace('.jsonl', '.meta.json'), JSON.stringify({ parentAgentId: id }));
+    if (!action.endsWith('without metadata')) fs.writeFileSync(copy.replace('.jsonl', '.meta.json'), JSON.stringify({ parentAgentId: id }));
     if (siblingLog) {
       const sibling = write('aaaa/subagents/agent-sibling', siblingLog);
       fs.writeFileSync(sibling.replace('.jsonl', '.meta.json'), JSON.stringify({ parentAgentId: id }));
@@ -776,6 +778,9 @@ for (const [action, own, other, expected] of [
     run();
     const [row] = rows();
     assert.equal(row.agent_minutes, (total / 60).toFixed(1));
+    if (action.endsWith('without metadata')) {
+      write('aaaa/subagents/agent-child', [...child, { ...priced('02:40', 'unrelated', 123), agentId: id }]);
+    }
     if (missing) write('aaaa/subagents/agent-' + missing, (missing === id ? owner : child).slice(1));
     const projects = path.dirname(path.dirname(source));
     const restore = () => require('../hooks/band/threads').indexThreads(dir, projects, { key: row.key, restore: true });
