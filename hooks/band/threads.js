@@ -308,7 +308,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     const liveSave = currentLive || Array.isArray(turn?.workers);
     // A restore can return one turn at a time. Recheck known historical logs on each full scan.
     const historical = scanAll && prior?.some(w => w.logUsage !== undefined && logs.has(w.id));
-    const booked = logs.size && (!liveSave || hasRef || historical) && workerReceipt(task, dir, sources, id, liveSave);
+    const booked = logs.size && (!liveSave || hasRef || historical) ? workerReceipt(task, dir, sources, id, liveSave) : null;
     if (logs.size && liveSave) {
       // The receipt can predate a completed worker. Keep the snapshot until verified counters replace it.
       const previous = cached?.[id]?.savedKey === key && cached[id].agents;
@@ -316,8 +316,8 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       for (const agent of logs.keys()) {
         const w = byId.get(agent);
         if (w?.logUsage) agents.get(agent).logUsage = w.logUsage;
-        if (booked.tokens || (historical && w?.logUsage !== undefined)) continue;
-        if (booked.logOnly && (w?.started || completed.has(agent))) continue;
+        if (booked?.tokens || (historical && w?.logUsage !== undefined)) continue;
+        if (booked?.logOnly && (w?.started || completed.has(agent))) continue;
         logs.delete(agent);
       }
     }
@@ -402,7 +402,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       if (!booked.tokens && !history) showLog(worker.agent, stats);
       if (stats || booked.tokens || booked.logOnly) Object.assign(entry, booked.logOnly ? unknownUsage : stats || unknownUsage);
     }
-    if (booked.timeline?.length) matchSavedTurns(agents, booked.timeline, task);
+    if (booked?.timeline?.length) matchSavedTurns(agents, booked.timeline, task);
     if (history) {
       // Reserve saved turns first, then assign later replies before children can claim copies.
       fitWorkers([...agents.values()], task, false, false);

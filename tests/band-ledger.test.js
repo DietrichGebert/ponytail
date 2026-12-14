@@ -436,10 +436,12 @@ test('a worker log ahead of its live save cannot replace completed usage on refr
   fs.writeFileSync(transcript, '');
   const worker = { id: 'one', started: '2026-10-01 10:00', turns: 1, tokens: 11, agentMinutes: 1 };
   const row = 'chat-1,2026-10-01 10:00,shop,task,1,1,2.0,22,0,,,,,,full,test,';
-  await runWriter({ dir, file: path.join(dir, 'shop.csv'), header: CSV_HEADER,
-    key: 'chat-1', row, transcript, workers: [worker], projects });
   const reply = { type: 'assistant', timestamp: '2026-10-01T10:01:00Z', message: { id: 'm', model: 'test', usage: { input_tokens: 511 } } };
   fs.writeFileSync(path.join(sub, 'agent-one.jsonl'), JSON.stringify(reply));
+  const file = path.join(dir, 'shop.csv');
+  await runWriter({ dir, file, header: CSV_HEADER, key: 'chat-1', row, transcript, workers: [worker], projects });
+  const resumed = await runWriter({ file, key: 'chat-1', legacyKey: 'chat-1', projects, read: true, claimLegacy: true, project: 'shop' });
+  assert.deepEqual(JSON.parse(resumed).workers, [worker]);
   reply.message.usage.input_tokens = 3;
   fs.writeFileSync(path.join(sub, 'agent-two.jsonl'), JSON.stringify(reply));
   await runWriter({ indexThreads: true, dir, projects });
