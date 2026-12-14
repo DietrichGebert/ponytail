@@ -156,7 +156,28 @@ function withSharedLock(lock, deadline, starts, fn) {
   }
 }
 
-function atomicWrite(file, text, publish = fs.renameSync, createMode = 0o666) {
+// Windows refuses to replace a file another process has open, and peer sessions
+// read every ledger CSV to build their board, so a brief hold is common. Retry
+// the sharing errors for up to 2 s; check() throws if the writer lock was lost.
+function renameWithRetry(temp, target, check) {
+  const giveUp = Date.now() + 2000;
+  for (;;) {
+    try {
+      fs.renameSync(temp, target);
+      return;
+    } catch (e) {
+      if (e.code === 'ENOENT') {
+        if (check) check();
+        throw e;
+      }
+      if (!['EPERM', 'EBUSY', 'EACCES'].includes(e.code) || Date.now() >= giveUp) throw e;
+      sleep(20);
+      if (check) check();
+    }
+  }
+}
+
+function atomicWrite(file, text, publish = renameWithRetry, createMode = 0o666) {
   const temp = `${file}.tmp.${process.pid}.${Date.now()}.${++sequence}`;
   const prior = fs.statSync(file, { throwIfNoEntry: false });
   const mode = prior ? prior.mode & 0o777 : createMode;
@@ -215,12 +236,9 @@ function withLedgerWriter(dir, operation) {
       // or removes this temp, even if the peer already decided to remove our guard.
       fs.futimesSync(fd, RETIRED, RETIRED);
       if (!stillCurrent()) throw displaced;
-      try {
-        fs.renameSync(temp, target);
-      } catch (e) {
-        if (e.code === 'ENOENT' && !stillCurrent()) throw displaced;
-        throw e;
-      }
+      renameWithRetry(temp, target, () => {
+        if (!stillCurrent()) throw displaced;
+      });
       const now = new Date();
       fs.futimesSync(fd, now, now);
     }, createMode);
