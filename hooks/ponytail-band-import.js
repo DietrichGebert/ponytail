@@ -481,10 +481,8 @@ function workerLog(files, agent, booked, paidTokens) {
     const ranges = booked.timed && booked.work.get(id);
     const times = booked.replyTimes.get(id);
     const count = tokenCount(usage);
-    if (count === 0) booked.measuredZero.add(id);
-    else if (times?.seen.has(ms(r)) && ((ranges?.length && ranges.every(([from]) => from >= times.first)) || paidTokens(id) >= count)) {
-      booked.measuredZero.add(id);
-    }
+    const tail = times?.seen.has(ms(r)) && ranges?.every(([from]) => from >= times.first);
+    if (count === 0 || (ranges?.length && (tail || paidTokens(id) >= count))) booked.measuredZero.add(id);
   }
   if (saved.some((rows, i) => rows.length !== copies[i].length)) worker.whole = workerRecords(copies, agent, booked, source);
   return worker;

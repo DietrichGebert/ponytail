@@ -351,23 +351,24 @@ test('a shorter copy cannot reclaim replies after both workers have completed li
   assert.deepEqual(workers.map(w => [w.id, w.tokens, w.turns, w.agentMinutes]), [['a', 22, 2, 2], ['b', 22, 1, 1]]);
 });
 
-for (const kind of ['tool', 'update', 'prompt']) test(`a fork keeps its verified ${kind} time after a paid reply`, async t => {
+for (const kind of ['tool', 'update', 'prompt', 'untimed']) test(`a fork keeps its verified ${kind} time after a paid reply`, async t => {
   const { write, board, rows, dir } = fixture(t);
   const worker = [prompt('01:00', 'Worker'), priced('02:00', 'shared', 31)];
+  if (kind === 'untimed') delete worker[1].timestamp;
   write('aaaa', parent);
   write('aaaa/subagents/agent-worker', kind === 'prompt' ? worker.slice(1) : worker);
   run();
   const source = write('bbbb', child);
   const fork = worker.slice();
   if (kind === 'update') fork[1] = priced('03:00', 'shared', 31);
-  if (kind === 'tool') fork.push({ type: 'user', timestamp: at('03:00'), message: { content: [{ type: 'tool_result' }] } });
+  if (kind === 'tool' || kind === 'untimed') fork.push({ type: 'user', timestamp: at('03:00'), message: { content: [{ type: 'tool_result' }] } });
   write('bbbb/subagents/agent-worker', fork);
   run();
   const projects = path.dirname(path.dirname(source));
   const restored = await require('../hooks/band/threads').indexThreads(dir, projects, { key: rows()[1].key, restore: true });
   for (const chat of [restored, (await board()).bbbb]) {
     const [w] = chat.agents;
-    assert.deepEqual([w.turns, w.tokens, w.agentMinutes], [1, 0, 1]);
+    assert.deepEqual([w.turns, w.tokens, w.agentMinutes], [1, 0, kind === 'untimed' ? 2 : 1]);
   }
 });
 
