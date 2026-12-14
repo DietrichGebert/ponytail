@@ -1427,17 +1427,22 @@ test('a receipt keeps a zero-token turn past the idle limit', async t => {
   assert.deepEqual([log.logUsage?.turns, log.logUsage?.tokens, log.logUsage?.agentMinutes], [0, 0, 0]);
 });
 
-test('a token-only receipt keeps worker time beyond the saved total on the board only', async t => {
+for (const mode of ['reply', 'error', 'both']) test('a token-only receipt keeps extra time on the board for ' + mode, async t => {
   const { write, rows, csv, dir, board } = fixture(t);
   const source = write('aaaa', parent);
-  write('aaaa/subagents/agent-worker', [prompt('01:00', 'Work'), priced('02:00', 'worker', 31)]);
+  const log = [prompt('01:00', 'Work')];
+  if (mode !== 'error') log.push(priced('02:00', 'worker', 31));
+  if (mode !== 'reply') log.push({ type: 'assistant', uuid: 'local-error',
+    timestamp: at(mode === 'both' ? '03:00' : '02:00'), message: { model: '<synthetic>' } });
+  write('aaaa/subagents/agent-worker', log);
   run();
-  const [{ key, import_usage }] = rows();
+  const [{ key, import_usage, agent_minutes }] = rows();
   const receipt = JSON.parse(fs.readFileSync(path.join(dir, 'import-usage', import_usage.slice(3) + '.json')));
   const legacy = 'v1.' + Buffer.from(JSON.stringify(receipt.slice(0, 2))).toString('base64url');
-  fs.writeFileSync(path.join(dir, 'shop.csv'), csv().replace(import_usage, legacy).replace(',1.2,', ',0.2,'));
+  fs.writeFileSync(path.join(dir, 'shop.csv'), csv().replace(import_usage, legacy).replace(',' + agent_minutes + ',', ',0.2,'));
   const [worker] = (await board()).aaaa.agents;
-  assert.deepEqual([worker.logUsage?.turns, worker.logUsage?.tokens, worker.logUsage?.agentMinutes], [1, 31, 1]);
+  assert.deepEqual([worker.logUsage?.turns, worker.logUsage?.tokens, worker.logUsage?.agentMinutes],
+    [1, mode === 'error' ? 0 : 31, mode === 'both' ? 2 : 1]);
   const projects = path.dirname(path.dirname(source));
   const restored = await require('../hooks/band/threads').indexThreads(dir, projects, { key, restore: true });
   assert.ok(!restored.agents[0].started);

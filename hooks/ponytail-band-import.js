@@ -690,7 +690,6 @@ function workerRecords(copies, agent, booked, source) {
       const start = Math.max(from, booked.lastReply?.get(id) ?? from);
       if (to > start && to - start <= IDLE_MS) (turn.tools ??= []).push([id, start, to, toolAgent]);
     }
-    if (booked.tokens && !booked.timed) turn.intervals = turn.intervals.filter(([id]) => booked.tokens.has(id));
     // The first surviving replies can prove time without proving a prompt.
     if (prompt === missing) { leading = turn; continue; }
     // A streamed reply can gain time and tokens without adding another reply ID.
@@ -784,6 +783,7 @@ function workerStats(worker, booked) {
       if (id && from < to) spans = [[id, from, to], ...spans];
     }
     for (let [id, from, to, toolAgent] of spans) {
+      if (booked.tokens && !booked.tokens.has(id) && (!booked.logOnly || messages.has(id))) continue;
       if (toolAgent && toolAgent !== agent && !borrowed.has(turn)) continue;
       const owner = booked.owners.get(id);
       if (to < through) checkpoints.push(to);
@@ -971,7 +971,7 @@ function workerReceipt({ raw: row, turns, level }, dir, sources, session, liveSa
         if (reply(r)) {
           id = r.message.id;
           firstModel ??= id;
-        } else if (!saved) {
+        } else if (!saved?.timeMatches) {
           id = partialError(r, hasPrompt ? undefined : firstModel);
         } else id = savedError(r, firstModel, records, 'main');
         partial = undefined;
@@ -986,12 +986,11 @@ function workerReceipt({ raw: row, turns, level }, dir, sources, session, liveSa
       if (!partial) continue;
       const end = ms(r);
       if (!Number.isFinite(end)) continue;
-      if (!saved) {
+      if (!saved?.timeMatches) {
         // Without a receipt the reply still bounds its copied prefix. Later tool work can be new.
         appendRange(main, partial, -Infinity, end);
         continue;
       }
-      if (!saved?.timeMatches) continue;
       for (const [from, to] of saved.agentWork.get(partial) || []) {
         if (from < end) appendRange(main, partial, from, Math.min(end, to));
       }
