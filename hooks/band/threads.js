@@ -426,10 +426,16 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
           const log = { ...v, parents: w.parents, whole: w.whole || w };
           if (!worktrees.has(v.folder)) worktrees.set(v.folder, new Map());
           worktrees.get(v.folder).set(w.agent, log);
-          const last = v.turns.at(-1), prior = earliest.get(w.agent)?.turns.at(-1);
-          if (Number.isFinite(last?.end) && (!prior || last.end < prior.end || (last.end === prior.end && last.tokens < prior.tokens))) {
-            earliest.set(w.agent, log);
+          // A shared final turn can hide an update to an earlier one.
+          const prior = earliest.get(w.agent);
+          log.end = v.turns.at(-1)?.end;
+          log.tokens = log.elapsed = 0;
+          for (const turn of v.turns) {
+            log.tokens += turn.tokens;
+            for (const [, from, to] of turn.intervals) log.elapsed += to - from;
           }
+          const order = prior && (log.end - prior.end || log.tokens - prior.tokens || log.elapsed - prior.elapsed);
+          if (Number.isFinite(log.end) && (!prior || order < 0)) earliest.set(w.agent, log);
           candidates.push(new Map([[w.agent, log]]));
         } else if ([...w.messages].some(([id, m]) => !main.claimed.has(id) && booked.best.get(id) !== m)) {
           candidates.push(new Map([[w.agent, w]]));

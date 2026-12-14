@@ -351,6 +351,24 @@ test('a shorter copy cannot reclaim replies after both workers have completed li
   assert.deepEqual(workers.map(w => [w.id, w.tokens, w.turns, w.agentMinutes]), [['a', 22, 2, 2], ['b', 22, 1, 1]]);
 });
 
+test('a fork keeps its verified tool time when the parent already paid for the reply', async t => {
+  const { write, board, rows, dir } = fixture(t);
+  const worker = [prompt('01:00', 'Worker'), priced('02:00', 'shared', 31)];
+  write('aaaa', parent);
+  write('aaaa/subagents/agent-worker', worker);
+  run();
+  const source = write('bbbb', child);
+  write('bbbb/subagents/agent-worker', [...worker,
+    { type: 'user', timestamp: at('03:00'), message: { content: [{ type: 'tool_result' }] } }]);
+  run();
+  const projects = path.dirname(path.dirname(source));
+  const restored = await require('../hooks/band/threads').indexThreads(dir, projects, { key: rows()[1].key, restore: true });
+  for (const chat of [restored, (await board()).bbbb]) {
+    const [w] = chat.agents;
+    assert.deepEqual([w.turns, w.tokens, w.agentMinutes], [1, 0, 1]);
+  }
+});
+
 test('a completed zero-duration worker can later have a verified tool tail', t => {
   const { write, rows, dir } = fixture(t);
   const source = write('aaaa', parent);

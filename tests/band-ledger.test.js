@@ -529,9 +529,17 @@ test('the board can show a worker log without adding it to an older save or rest
   const firstTurn = [prompt('00:15'), reply('00:45', 'first', 11)];
   const siblings = copies.map(log => path.join(path.dirname(log), 'agent-a.jsonl'));
   for (const [i, j] of [[0, 1], [1, 0]]) {
+    const tail = id => [prompt('03:00'), reply('04:00', id, 5)];
+    write(copies[i], [...shorter, ...tail('review2')]);
+    write(copies[j], [...revision, ...tail('review2')]);
+    const other = [prompt('01:00'), reply('02:00', 'other', 17)];
+    write(siblings[i], [...other, reply('02:30', 'other', 28), ...tail('other2')]);
+    write(siblings[j], [...other, ...tail('other2')]);
+    fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '4.2,178')].join('\n'));
+    const pair = JSON.parse(await runWriter(request)).workers;
+    assert.deepEqual(pair.map(w => [w.id, w.tokens, w.agentMinutes]).sort(), [['a', 22, 2], ['review', 36, 2]]);
     write(copies[i], shorter);
     write(copies[j], revision);
-    const other = [prompt('01:00'), reply('02:00', 'other', 17)];
     for (const [older, newer] of [[j, i], [i, j]]) {
       write(siblings[older], other);
       write(siblings[newer], [...other, reply('02:30', 'other', 28)]);

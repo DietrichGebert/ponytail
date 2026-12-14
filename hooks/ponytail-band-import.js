@@ -464,7 +464,10 @@ function workerLog(files, agent, booked) {
   if (booked.tokens) for (const copy of saved) for (const r of copy) {
     if (!reply(r) || booked.tokens.get(r.message.id) !== 0) continue;
     const { id, usage } = r.message;
-    if (hasTokenCount(usage) && tokenCount(usage) === 0) booked.measuredZero.add(id);
+    if (!hasTokenCount(usage)) continue;
+    // A fork can own only the tool time after an already paid reply.
+    const ranges = booked.timed && booked.work.get(id);
+    if (tokenCount(usage) === 0 || (ranges?.length && ranges.every(([from]) => from >= ms(r)))) booked.measuredZero.add(id);
   }
   if (saved.some((rows, i) => rows.length !== copies[i].length)) worker.whole = workerRecords(copies, agent, booked, source);
   return worker;
