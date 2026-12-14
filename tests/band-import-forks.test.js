@@ -803,6 +803,31 @@ for (const [action, own, other, expected] of [
   });
 }
 
+for (const missing of ['tool result', 'file']) test('a copied parent ID keeps its time after losing the parent ' + missing, async t => {
+  const { write, rows, board, dir } = fixture(t);
+  const source = write('aaaa', parent);
+  const prefix = [prompt('01:00', 'Work'), priced('01:20', 'shared', 31)].map(r => ({ ...r, agentId: 'owner' }));
+  const wait = { ...toolResult, agentId: missing === 'file' ? 'child' : 'owner' };
+  const owner = write('aaaa/subagents/agent-owner', missing === 'file' ? prefix : [...prefix, wait]);
+  const copy = write('aaaa/subagents/agent-child', [...prefix, wait, { ...priced('02:10', 'own', 11), agentId: 'child' }]);
+  fs.writeFileSync(copy.replace('.jsonl', '.meta.json'), JSON.stringify({ parentAgentId: 'owner' }));
+  run();
+  if (missing === 'file') fs.unlinkSync(owner);
+  else write('aaaa/subagents/agent-owner', prefix);
+  const [row] = rows();
+  const projects = path.dirname(path.dirname(source));
+  const restored = await require('../hooks/band/threads').indexThreads(dir, projects, { key: row.key, restore: true });
+  const indexed = (await board()).aaaa;
+  fs.unlinkSync(path.join(dir, 'import-usage', row.import_usage.slice(3) + '.json'));
+  for (const chat of [restored, indexed, (await board()).aaaa]) {
+    const active = chat.agents.filter(w => w.started || w.logUsage).map(w => {
+      const u = w.logUsage || w;
+      return [w.id, u.tokens, u.agentMinutes * 60, u.turns];
+    });
+    assert.deepEqual(active.sort(), missing === 'file' ? [['child', 11, 50, 1]] : [['child', 11, 10, 1], ['owner', 31, 60, 1]]);
+  }
+});
+
 for (const [name, tail, receipt] of [
   ['a saved tool interval stays with the child', [toolResult, priced('02:10', 'own', 11)], true],
   ['a shared update stays with the parent without a receipt', [priced('01:35', 'shared', 42)], false],

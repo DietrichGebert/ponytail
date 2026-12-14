@@ -241,7 +241,7 @@ function* workIntervals(prompt, work, identify) {
       owner = identify(r);
     }
     if (!Number.isFinite(t)) continue;
-    if (Number.isFinite(prev) && t > prev) yield [owner, prev, t];
+    if (Number.isFinite(prev) && t > prev) yield [owner, prev, t, r.type === 'user' ? r.agentId : undefined];
     prev = Math.max(Number.isFinite(prev) ? prev : t, t);
   }
 }
@@ -342,9 +342,9 @@ function clockTurn(prompt, work, source, dropped, main) {
   if (!anchors.size) return;
   const intervals = [], times = new Set();
   const first = anchors.keys().next().value;
-  for (const [owner, start, end] of workIntervals(prompt, work, identify)) {
+  for (const [owner, start, end, toolAgent] of workIntervals(prompt, work, identify)) {
     const id = owner ?? first;
-    if (!dropped?.has(id)) intervals.push([id, start, end]);
+    if (!dropped?.has(id)) intervals.push([id, start, end, toolAgent]);
     times.add(start);
     times.add(end);
   }
@@ -461,11 +461,11 @@ function unpaidAgentTime(turns, booked = new Map(), savedTraces = [], idleMs = I
 const rangeMs = ranges => ranges.reduce((sum, [from, to]) => sum + to - from, 0);
 
 // Only mixed logs need to wait for the other workers to confirm their copied replies.
-function workerLogs(logs, booked) {
+function workerLogs(logs, booked, parents) {
   const workers = [], mixed = new Map(), present = new Map();
   function add(agent, copies, originals) {
     try {
-      const w = workerLog(logs.get(agent), agent, booked, copies, originals);
+      const w = workerLog(logs.get(agent), agent, booked, copies, originals, parents.get(agent));
       workers.push(w);
       if (!originals) present.set(agent, (w.whole || w).messages);
     } catch { /* An unreadable worker cannot block the rest of the board. */ }
@@ -488,7 +488,7 @@ function workerLogs(logs, booked) {
 }
 
 // A worker's usage is a drill-down into its owner's counters. Its transcript has no separate bill.
-function workerLog(files, agent, booked, copies, present) {
+function workerLog(files, agent, booked, copies, present, parent) {
   const source = path.basename(files[0]), parents = new Set();
   if (!copies) copies = files.map(file => readRecords(file).filter(r => !r.agentId || r.agentId === agent));
   if (present) copies = copies.map(records => {
@@ -499,7 +499,8 @@ function workerLog(files, agent, booked, copies, present) {
       if (startsTurn(r)) { prompt = r; last = undefined; }
       if (r.type === 'assistant') {
         last = undefined;
-        if (!r.agentId || r.agentId === agent || !reply(r) || !present.get(r.agentId)?.has(r.message.id)) continue;
+        if (!r.agentId || r.agentId === agent || !reply(r) || !r.message.id) continue;
+        if (!present.get(r.agentId)?.has(r.message.id) && r.agentId !== parent) continue;
         last = r.agentId;
         parents.add(last);
         if (prompt?.agentId === last) shared.add(prompt);
@@ -602,18 +603,22 @@ function workerRecords(copies, agent, booked, source) {
         const id = work[first - 1].message?.id, to = ms(work[first]);
         if (turn.anchors.get(id) === -Infinity) {
           const range = booked.work?.get(id)?.find(([a, b]) => a < to && b >= to);
-          if (range) turn.intervals.unshift([id, range[0], to]);
+          if (range) turn.intervals.unshift([id, range[0], to, work[first].agentId]);
           else turn.wait = [id, to];
         }
       }
     }
-    if (booked.timed) {
-      for (const [id, from, to] of turn.intervals) {
+    for (const r of work) {
+      if (r.agentId && r.agentId !== agent && reply(r)) (turn.copied ??= new Map()).set(r.message.id, r.agentId);
+    }
+    if (booked.timed || turn.copied) {
+      for (const [id, from, to, toolAgent] of turn.intervals) {
         if (to <= turn.anchors.get(id)) continue;
-        const start = Math.max(from, booked.lastReply.get(id) ?? from);
-        if (to > start && to - start <= IDLE_MS) (turn.tools ??= []).push([id, start, to]);
+        const start = Math.max(from, booked.lastReply?.get(id) ?? from);
+        if (to > start && to - start <= IDLE_MS) (turn.tools ??= []).push([id, start, to, toolAgent]);
       }
-    } else if (booked.tokens) turn.intervals = turn.intervals.filter(([id]) => booked.tokens.has(id));
+    }
+    if (booked.tokens && !booked.timed) turn.intervals = turn.intervals.filter(([id]) => booked.tokens.has(id));
     // The first surviving replies can prove time without proving a prompt.
     if (prompt === missing) { leading = turn; continue; }
     // A streamed reply can gain time and tokens without adding another reply ID.
@@ -705,7 +710,8 @@ function workerStats(worker, booked) {
       const [id, to] = turn.wait, from = booked.owners.get(id)?.start;
       if (from < to) spans = [[id, from, to], ...spans];
     }
-    for (let [id, from, to] of spans) {
+    for (let [id, from, to, toolAgent] of spans) {
+      if (toolAgent && toolAgent !== agent) continue;
       const owner = booked.owners.get(id);
       if (to < through) checkpoints.push(to);
       from = Math.max(from, through);
@@ -739,6 +745,10 @@ function workerStats(worker, booked) {
     }
     return { ...turn, intervals, checkpoints };
   });
+  if (!booked.timed) for (const id of messages.keys()) {
+    const owner = booked.owners.get(id);
+    if (owner?.log === worker && owner.copiedTools) timing.push({ ...owner.turn, intervals: owner.copiedTools });
+  }
   // A saved error can lose its original prompt and still have a receipt under its event ID.
   if (booked.timed) for (const [id, message] of messages) {
     const ranges = booked.work.get(id);

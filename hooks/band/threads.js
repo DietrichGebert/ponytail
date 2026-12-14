@@ -377,7 +377,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     // Recorded parents own the shared prefix, even when their logs are longer than their children's.
     const parents = new Map((cached?.[id]?.agents || []).map(w => [w.id, w.parentAgentId]));
     for (const w of agents.values()) if (w.parentAgentId) parents.set(w.id, w.parentAgentId);
-    const workers = workerLogs(logs, booked);
+    const workers = workerLogs(logs, booked, parents);
     const present = new Map(workers.map(w => [w.agent, w]));
     for (const w of workers) {
       if (parents.get(w.agent)) w.parents.add(parents.get(w.agent));
@@ -433,18 +433,24 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
           if (!book.owners.has(id)) book.owners.set(id, { log, turn: log.leading, reserved: book.claimed.has(id) });
         }
       }
+      // A missing parent's reply still bounds its child's work without transferring the parent's usage.
+      for (const [id, owner] of book.owners) {
+        const parent = owner.turn.copied?.get(id);
+        if (parent && owner.log.agent !== parent) owner.log = { agent: parent };
+      }
       // Only a tool result after the last copied reply proves separate work.
-      if (book.timed) for (const log of list) for (const turn of log.leading ? [log.leading, ...log.turns] : log.turns) {
+      for (const log of list) for (const turn of log.leading ? [log.leading, ...log.turns] : log.turns) {
         if (!turn.tools) continue;
         let sharedEnd = -Infinity;
-        for (const [id, at] of turn.anchors) {
+        if (book.timed) for (const [id, at] of turn.anchors) {
           const owner = book.owners.get(id);
           if (owner.log !== log) sharedEnd = Math.max(sharedEnd, book.lastReply.get(id) ?? at);
         }
-        for (const [id, from, to] of turn.tools) {
+        for (const [id, from, to, toolAgent] of turn.tools) {
           const owner = book.owners.get(id);
-          const agent = to <= sharedEnd ? owner.log.agent : log.agent;
-          (owner.tools ??= []).push([from, to, agent]);
+          const agent = to <= sharedEnd ? owner.log.agent : toolAgent || log.agent;
+          if (book.timed) (owner.tools ??= []).push([from, to, agent]);
+          else if (agent !== log.agent && agent === owner.log.agent) (owner.copiedTools ??= []).push([id, from, to]);
         }
       }
       if (book.best) for (const log of list) {
