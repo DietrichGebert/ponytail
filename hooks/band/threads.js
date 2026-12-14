@@ -657,9 +657,22 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
           if (total > task.tokens) { cutoff = order; break; }
           seen.set(id, tokens);
         }
+        // Reserve the smallest possible contribution when the other logs cannot cover the save.
+        const required = new Map();
+        let remaining = task.tokens - task.mainTokens;
+        for (const w of workers) {
+          if (!reuse.has(w)) continue;
+          let min = workerTokens(w.messages);
+          const need = task.tokens - (ceiling - min);
+          if (need <= 0) continue;
+          for (const { stats } of reuse.get(w)) if (stats.tokens >= need) min = Math.min(min, stats.tokens);
+          for (const r of w.revisions || []) if (r.tokens >= need) min = Math.min(min, r.tokens);
+          required.set(w, min);
+          remaining -= min;
+        }
         // Walk updates backwards. Keep one prefix per worker and stop at the first exact match.
         const changes = workers.flatMap(w => {
-          const budget = task.tokens - task.mainTokens;
+          const budget = remaining + (required.get(w) || 0);
           const updates = (w.revisions || []).filter(r => r.until <= cutoff &&
             (workers.length === 1 ? r.tokens === budget : r.tokens <= budget));
           return updates.map(r => ({ ...r, w })).reverse();
@@ -683,13 +696,23 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       function* rewind(changes, ceiling) {
         const earlier = new Map();
         changes.sort((a, b) => b.at - a.at || Number(!!b.older) - Number(!!a.older));
+        const undated = changes.filter(r => r.order > r.at);
+        const version = ({ read, w, until }) => ({ ...read(main), until, parents: w.parents, whole: w.whole || w });
         let tied, before, options;
-        for (const [i, { w, read, at, until, id, older }] of changes.entries()) {
+        for (const [i, event] of changes.entries()) {
+          const { w, at, id, older } = event;
           const sameTime = i > 0 && at === changes[i - 1].at;
           if (!sameTime) {
             if (ceiling < task.tokens || !enoughTime(earlier, previous)) break;
-            tied = at === changes[i + 1]?.at ? new Map(earlier) : null;
+            // Overlapping gaps allow a save on either side of each worker's undated update.
+            const overlap = undated.filter(r => r.at < at && at <= r.order);
+            tied = overlap.length || at === changes[i + 1]?.at ? new Map(earlier) : null;
             options = tied && new Map();
+            for (const r of overlap) {
+              const { agent } = r.w;
+              if (!options.has(agent)) options.set(agent, []);
+              options.get(agent).push(r.prefix ??= version(r));
+            }
             before = ceiling;
           }
           if (older) {
@@ -697,7 +720,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
             yield earlier;
             continue;
           }
-          const prefix = { ...read(main), until, parents: w.parents, whole: w.whole || w };
+          const prefix = event.prefix || version(event);
           const change = group => workerTokens(prefix.messages, w, group)
             - workerTokens((group.get(w.agent) || w).messages, w, group);
           if (tied && before + change(tied) >= task.tokens) {
@@ -708,7 +731,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
           ceiling += change(earlier);
           earlier.set(w.agent, prefix);
           if (ceiling >= task.tokens) yield earlier;
-          if (options?.size >= 2 && at !== changes[i + 1]?.at) {
+          if (options?.size && (options.size >= 2 || undated.length) && at !== changes[i + 1]?.at) {
             const match = simultaneous(tied, options, at);
             if (match) yield match;
           }

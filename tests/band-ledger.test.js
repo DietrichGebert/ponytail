@@ -554,6 +554,15 @@ test('the board can show a worker log without adding it to an older save or rest
       assert.deepEqual(saved.map(w => [w.id, w.tokens]).sort(), [['a', second], ['review', first]]);
     }
   }
+  const undatedOther = reply('02:10', 'other', 22);
+  delete undatedOther.timestamp;
+  write(copies[0], [prompt('01:00'), reply('01:30', 'first', 10), missingTime, reply('02:20', 'first', 30)]);
+  write(siblings[0], [prompt('01:00'), reply('01:40', 'other', 11), undatedOther, reply('02:30', 'other', 33)]);
+  for (const [first, second] of [[10, 11], [10, 22], [20, 11], [20, 22]]) {
+    fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '1.3,' + (120 + first + second))].join('\n'));
+    const saved = JSON.parse(await runWriter(request)).workers;
+    assert.deepEqual(saved.map(w => [w.id, w.tokens]).sort(), [['a', second], ['review', first]]);
+  }
   // A small clock correction cannot put a longer prefix back after a shorter one.
   write(siblings[0], [prompt('01:00'), reply('01:40', 'other', 11), reply('02:10', 'other', 31)]);
   fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '1.3,141')].join('\n'));
