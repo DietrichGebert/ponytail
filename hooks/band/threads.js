@@ -341,37 +341,26 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       w.depth = seen.size;
       if (w.whole) w.whole.depth = w.depth;
     }
-    function ordered(list, claimed) {
-      // Copies can lose the worker prompt or end partway through its replies.
-      const best = new Map();
-      for (const log of list) for (const turn of log.turns) for (const id of turn.anchors.keys()) {
-        if (claimed.has(id)) continue;
-        const old = best.get(id);
-        if (!old || turn.start > old.start || (turn.start === old.start && turn.anchors.size > old.anchors.size)) best.set(id, turn);
-      }
-      for (const log of list) {
-        log.partial = log.missingPrompt;
-        for (const turn of log.turns) {
-          for (const id of turn.anchors.keys()) {
-            const full = best.get(id);
-            if (full && (full.start > turn.start || full.anchors.size > turn.anchors.size)) log.partial = true;
-          }
-          // A copied main prompt cannot start a worker's clock. Later tool work still counts.
-          if (!booked.timed) for (const interval of turn.intervals) {
-            const start = best.get(interval[0])?.start;
-            if (start > interval[1]) interval[1] = Math.min(start, interval[2]);
-          }
-        }
-      }
-      return list.sort((a, b) => {
+    function ordered(list, book) {
+      if (!list.length) return list;
+      list.sort((a, b) => {
         const done = Number(completed.has(b.agent)) - Number(completed.has(a.agent));
         const left = a.whole || a, right = b.whole || b;
         return a.depth - b.depth || (!booked.logOnly && done)
-          || Number(a.partial) - Number(b.partial)
           || a.messages.size - b.messages.size || left.messages.size - right.messages.size
           || b.turns.length - a.turns.length || right.turns.length - left.turns.length
           || done || a.agent.localeCompare(b.agent);
       });
+      // Choose the most complete turn for each reply. A missing prompt affects only that turn.
+      book.owners = new Map();
+      for (const log of list) for (const turn of log.turns) for (const id of turn.anchors.keys()) {
+        const old = book.owners.get(id);
+        if (old && (old.depth < log.depth || (!book.logOnly && completed.has(old.agent) && !completed.has(log.agent)))) continue;
+        if (!old || turn.start > old.turn.start || (turn.start === old.turn.start && turn.anchors.size > old.turn.anchors.size)) {
+          book.owners.set(id, { agent: log.agent, depth: log.depth, turn, reserved: book.claimed.has(id) });
+        }
+      }
+      return list;
     }
     const history = workers.some(w => w.whole) && { claimed: new Map(booked.claimed), traces: booked.traces.slice() };
     function showLog(agent, detail) {
@@ -381,7 +370,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       entry.logUsage = { started, turns, tokens, agentMinutes };
       entry.model ??= detail.model;
     }
-    for (const worker of ordered(workers, booked.claimed)) {
+    for (const worker of ordered(workers, booked)) {
       const saved = completed.get(worker.agent);
       const entry = agents.get(worker.agent);
       if (missingOwner && !saved) {
@@ -389,8 +378,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
         continue;
       }
       // A fresh check can show that the entire cached turn belongs to a different worker.
-      if (worker.messages.size || worker.turns.length) entry.logUsage = undefined;
-      else delete entry.logUsage;
+      delete entry.logUsage;
       const stats = workerStats(worker, booked);
       if (saved && (!stats || stats.tokens < saved.tokens || stats.turns < saved.turns)) missingOwner = true;
       if (!booked.tokens && !history) showLog(worker.agent, stats);
@@ -406,7 +394,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
         for (const [id, ranges] of claims) history.claimed.set(id, (history.claimed.get(id) || []).concat(ranges));
         if (trace) history.traces.push(trace);
       }
-      for (const log of ordered(workers.map(w => w.whole || w), history.claimed)) {
+      for (const log of ordered(workers.map(w => w.whole || w), history)) {
         const stats = workerStats(log, history);
         if (!agents.get(log.agent).started) showLog(log.agent, stats);
       }

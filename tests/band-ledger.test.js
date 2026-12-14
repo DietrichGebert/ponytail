@@ -522,6 +522,7 @@ test('the board can show a worker log without adding it to an older save or rest
   for (const [log, fragment, tokens, minutes, saved] of [
     [complete, shorter.slice(1), 42, 1.5, '1.7,162'],
     [complete, shorter, 42, 1.5, '1.7,162'],
+    [[reply('00:20', 'old', 5), ...complete], shorter, 47, 1.5, '1.7,167'],
     [[...main, ...shorter], [...main, shorter[1]], 31, 1, '1.2,151'],
     [shorter, shorter.slice(1), 31, 1, '1.2,151'],
   ]) {
@@ -546,6 +547,11 @@ test('the board can show a worker log without adding it to an older save or rest
   write(longer, [...main, shorter[1], tool]);
   const tail = (await refresh()).projects[0].children[0].children.find(n => n.label === 'Subagent a');
   assert.deepEqual(tail.rows.map(r => [r.tokens, r.agentMinutes * 60]), [[0, 10]]);
+  write(path.join(root, 'chat.jsonl'), [...main, prompt('04:00')]);
+  for (const log of copies) write(log, [...main, ...shorter]);
+  write(longer, [...main, shorter[1], prompt('05:00'), reply('05:10', 'own', 11)]);
+  const later = (await refresh()).projects[0].children[0].children.find(n => n.label === 'Subagent a');
+  assert.deepEqual(later.rows.map(r => [r.tokens, r.turns, r.agentMinutes * 60]), [[11, 1, 10]]);
   fs.unlinkSync(longer);
   write(copies[0], worker);
   // The saved worker may grow longer than a copy after the save. It keeps its original reply.
@@ -608,7 +614,11 @@ test('a live save keeps historical worker details separate from new work', async
     fs.writeFileSync(old, turn('prior', '01', '02', 31).split('\n')[0]);
     await runWriter({ indexThreads: true, dir, projects });
     assert.ok(read().every(w => !w.logUsage));
-    fs.writeFileSync(old, turn('prior', '01', '02', 31));
+    const prefix = turn('main', '00', '03', 120) + '\n';
+    fs.writeFileSync(old, prefix + turn('prior', '01', '02', 31).split('\n')[0]);
+    await runWriter({ indexThreads: true, dir, projects });
+    assert.ok(read().every(w => !w.logUsage));
+    fs.writeFileSync(old, prefix + turn('prior', '01', '02', 31));
     await runWriter({ indexThreads: true, dir, projects });
     assert.deepEqual(read().filter(w => w.logUsage).map(w => [w.id, w.logUsage.tokens]), [['old', 31]]);
     assert.deepEqual(JSON.parse(await runWriter(request)).workers, completed ? [child] : []);

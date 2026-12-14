@@ -477,18 +477,25 @@ function workerRecords(copies, agent, booked, source) {
     } else if (booked.tokens) turn.intervals = turn.intervals.filter(([id]) => booked.tokens.has(id));
     turns.push({ ...turn, start: ms(prompt) });
   }
-  const first = records.find(r => startsTurn(r) || (reply(r) && !booked.claimed.has(r.message.id)));
-  return { agent, turns, messages, missingPrompt: !!first && !startsTurn(first) };
+  return { agent, turns, messages };
 }
 
 function workerStats({ agent, turns, messages }, booked) {
-  const timing = turns.slice();
+  // The prompt and replies stay together. A copy can still own tool work after a shared reply.
+  const timing = turns.map(turn => {
+    const intervals = [];
+    for (let [id, from, to] of turn.intervals) {
+      const owner = booked.owners.get(id);
+      if (owner && owner.agent !== agent) from = booked.timed ? to : Math.max(from, owner.turn.anchors.get(id));
+      if (from < to) intervals.push([id, from, to]);
+    }
+    return { ...turn, intervals };
+  });
   if (booked.timed) {
     // A surviving reply can prove time without proving a turn. Exclude work already claimed as usual.
-    const seen = new Set(turns.flatMap(t => [...t.anchors.keys()]));
     for (const [id, message] of messages) {
       const ranges = booked.work.get(id);
-      if (seen.has(id) || !ranges?.length) continue;
+      if (booked.owners.has(id) || !ranges?.length) continue;
       timing.push({ anchors: new Map([[id, message.lastMs]]), intervals: ranges.map(([from, to]) => [id, from, to]),
         trace: { anchors: [], times: [] } });
     }
@@ -497,7 +504,9 @@ function workerStats({ agent, turns, messages }, booked) {
   const { earned } = unpaidAgentTime(timing, booked.claimed, booked.traces, booked.timed ? Infinity : IDLE_MS);
   const billable = new Map();
   for (const [id, message] of messages) {
-    if (!booked.claimed.has(id) && (!booked.tokens || booked.tokens.has(id))) billable.set(id, message);
+    const owner = booked.owners.get(id);
+    const own = owner ? owner.agent === agent && !owner.reserved : !booked.claimed.has(id);
+    if (own && (!booked.tokens || booked.tokens.has(id))) billable.set(id, message);
   }
   const owned = new Set([...earned.keys(), ...billable.keys()]);
   const active = turns.filter(turn => [...turn.anchors.keys()].some(id => owned.has(id)));
