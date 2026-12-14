@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const { startsTurn, human, fromSdk, projectOf, workerLog, workerStats, workerReceipt } = require('../ponytail-band-import');
+const { startsTurn, human, fromSdk, projectOf, workerLog, workerStats, workerReceipt, combinedMessages } = require('../ponytail-band-import');
 const { updateLedger, importUsageRef } = require('./ledger');
 
 function entries(dir) {
@@ -354,6 +354,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       });
       // Choose the most complete turn for each reply. A missing prompt affects only that turn.
       const compare = (a, b) => a.start - b.start || a.anchors.size - b.anchors.size || a.end - b.end || a.tokens - b.tokens;
+      if (!book.tokens && list.length > 1) book.best = combinedMessages(list);
       book.owners = new Map();
       for (const log of list) for (const turn of log.turns) for (const id of turn.anchors.keys()) {
         const old = book.owners.get(id);
@@ -433,9 +434,9 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       const rescan = full || live?.restore || (live?.agentId && importUsageRef(task.raw));
       if (rescan || previous?.savedKey !== task.key || (!saving && previous?.savedTotals !== task.totals)) {
         // Null remembers a missing historical log without keeping its numbers or admitting new live workers.
-        const sameLive = previous?.liveKey === task.key && (saving || matchesLive(previous, task));
+        const sameSave = previous?.savedKey === task.key && (saving || previous.savedTotals === task.totals);
         for (const w of previous?.agents || []) {
-          if (sameLive && !w.completed && (w.started || w.logUsage !== undefined)) w.logUsage = null;
+          if (sameSave && !w.completed && (w.started || w.logUsage !== undefined)) w.logUsage = null;
           else delete w.logUsage;
         }
       }

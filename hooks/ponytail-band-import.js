@@ -181,17 +181,23 @@ function combineUsage(a, b) {
   return usage;
 }
 
+function mergeMessage(a, b, model = b.model) {
+  if (!a) return b;
+  return {
+    model,
+    usage: a.usage && b.usage ? combineUsage(a.usage, b.usage) : a.usage || b.usage,
+    firstMs: Math.min(a.firstMs, b.firstMs),
+    lastMs: Math.max(a.lastMs, b.lastMs),
+  };
+}
+
 function collectUsage(messages, records) {
   for (const r of records) {
     if (!reply(r) || !r.message.id) continue;
     const { id, model, usage } = r.message;
-    const prior = messages.get(id);
     const t = ms(r);
-    messages.set(id, {
-      model, usage: prior?.usage && usage ? combineUsage(prior.usage, usage) : usage || prior?.usage,
-      firstMs: Math.min(prior?.firstMs ?? Infinity, Number.isFinite(t) ? t : Infinity),
-      lastMs: Math.max(prior?.lastMs ?? -Infinity, Number.isFinite(t) ? t : -Infinity),
-    });
+    messages.set(id, mergeMessage(messages.get(id), { model, usage,
+      firstMs: Number.isFinite(t) ? t : Infinity, lastMs: Number.isFinite(t) ? t : -Infinity }));
   }
 }
 
@@ -492,8 +498,20 @@ function workerStats({ agent, turns, messages }, booked) {
     const intervals = [];
     for (let [id, from, to] of turn.intervals) {
       const owner = booked.owners.get(id);
-      if (owner && owner.agent !== agent) from = booked.timed ? to : Math.max(from, owner.turn.anchors.get(id));
+      if (owner && owner.agent !== agent) {
+        const last = booked.best?.get(id)?.lastMs ?? owner.turn.anchors.get(id);
+        from = booked.timed ? to : Math.max(from, last);
+      }
       if (from < to) intervals.push([id, from, to]);
+    }
+    // A copy can contain the final update without the prompt that started its clock.
+    let until = turn.intervals.at(-1)?.[2] ?? turn.end;
+    if (booked.best && Number.isFinite(until)) for (const id of turn.anchors.keys()) {
+      const owner = booked.owners.get(id), last = booked.best.get(id)?.lastMs;
+      if (owner.turn === turn && !owner.reserved && last > until) {
+        intervals.push([id, until, last]);
+        until = last;
+      }
     }
     return { ...turn, intervals };
   });
@@ -512,7 +530,7 @@ function workerStats({ agent, turns, messages }, booked) {
   for (const [id, message] of messages) {
     const owner = booked.owners.get(id);
     const own = owner ? owner.agent === agent && !owner.reserved : !booked.claimed.has(id);
-    if (own && (!booked.tokens || booked.tokens.has(id))) billable.set(id, message);
+    if (own && (!booked.tokens || booked.tokens.has(id))) billable.set(id, booked.best?.get(id) || message);
   }
   const owned = new Set([...earned.keys(), ...billable.keys()]);
   const active = turns.filter(turn => [...turn.anchors.keys()].some(id => owned.has(id)));
@@ -852,8 +870,7 @@ function combinedMessages(sessions) {
   for (const session of sessions) {
     for (const [id, message] of session.messages) {
       const prior = best.get(id);
-      if (!prior?.usage) best.set(id, message);
-      else if (message.usage) best.set(id, { ...prior, usage: combineUsage(prior.usage, message.usage) });
+      best.set(id, mergeMessage(prior, message, prior?.usage ? prior.model : message.model));
     }
   }
   return best;
@@ -1488,7 +1505,7 @@ function run() {
   return { sessions: loaded.length, added };
 }
 
-module.exports = { projectOf, workerLog, workerStats, workerReceipt, startsTurn, human, fromSdk, CSV_HEADER, PRICES, replyCost, sessionStats, csvRow, mergeRows, readRecords, liveReceipt, run };
+module.exports = { projectOf, workerLog, workerStats, workerReceipt, combinedMessages, startsTurn, human, fromSdk, CSV_HEADER, PRICES, replyCost, sessionStats, csvRow, mergeRows, readRecords, liveReceipt, run };
 
 if (require.main === module) {
   const { sessions, added } = run();

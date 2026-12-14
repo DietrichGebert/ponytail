@@ -520,7 +520,12 @@ test('the board can show a worker log without adding it to an older save or rest
   write(path.join(root, 'chat.jsonl'), main);
   const complete = [...shorter, reply('02:30', 'second', 11)];
   const revision = [...shorter, reply('02:30', 'review', 42)];
+  const nextReply = [...shorter, reply('03:00', 'second', 11)];
   for (const [log, fragment, tokens, minutes, saved, owner = 'review'] of [
+    [nextReply, revision, 53, 2, '2.2,173'],
+    [revision, nextReply, 53, 2, '2.2,173', 'a'],
+    [nextReply, revision.slice(2), 53, 2, '2.2,173'],
+    [shorter, revision.slice(2), 42, 1.5, '1.7,162'],
     [revision, shorter, 42, 1.5, '1.7,162'],
     [shorter, revision, 42, 1.5, '1.7,162', 'a'],
     [[...shorter, reply('02:00', 'review', 42)], shorter, 42, 1, '1.2,162'],
@@ -596,13 +601,16 @@ test('a live save keeps historical worker details separate from new work', async
   fs.writeFileSync(transcript, turn('main', '00', '03', 120));
   const second = '\n' + turn('second', '02', '03', 11);
   fs.writeFileSync(old, turn('prior', '01', '02', 31) + second);
+  await runWriter({ indexThreads: true, dir, projects });
+  fs.unlinkSync(old);
   const workers = JSON.parse(await runWriter(request)).workers;
   assert.deepEqual(workers, []);
   fs.appendFileSync(transcript, '\n' + turn('next', '04', '05', 33));
   fs.writeFileSync(path.join(sub, 'agent-running.jsonl'), [turn('prior', '01', '02', 31), turn('new', '05', '06', 11)].join('\n'));
   await runWriter({ file, key, projects, transcript, header: CSV_HEADER, workers, row: boardRow(key).replace(',1,5.0,100,', ',2,6.0,133,') });
   const read = () => JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8')).chat.agents;
-  assert.equal(read().find(w => w.id === 'old').logUsage?.tokens, 42);
+  assert.ok(read().every(w => !w.logUsage));
+  fs.writeFileSync(old, turn('prior', '01', '02', 31) + second);
   await runWriter({ indexThreads: true, dir, projects });
   assert.deepEqual(read().filter(w => w.logUsage).map(w => [w.id, w.logUsage.tokens]), [['old', 42]]);
   assert.deepEqual(JSON.parse(await runWriter(request)).workers, []);
