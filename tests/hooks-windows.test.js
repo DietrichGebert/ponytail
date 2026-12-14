@@ -102,6 +102,38 @@ test('hooks.json omits commandWindows for marketplace validation (#593)', () => 
   }
 });
 
+// Issue #1536: a shell-string command makes Claude Code look for Git Bash on
+// Windows and warn on every session when it is absent, even though the hooks
+// only start node. Claude Code therefore gets exec-form hooks (command + args,
+// spawned directly, no shell), while Codex and CodeBuddy keep the shell-form
+// file their runners require.
+test('Claude hooks use exec form and shell hosts keep the shell form (#1536)', () => {
+  const claudeManifest = JSON.parse(fs.readFileSync(path.join(root, '.claude-plugin/plugin.json'), 'utf8'));
+  assert.ok(claudeManifest.hooks.includes('./hooks/claude-hooks.json'));
+  assert.ok(!claudeManifest.hooks.includes('./hooks/claude-codex-hooks.json'));
+  const codexManifest = JSON.parse(fs.readFileSync(path.join(root, '.codex-plugin/plugin.json'), 'utf8'));
+  assert.equal(codexManifest.hooks, './hooks/claude-codex-hooks.json');
+  const codeBuddyManifest = JSON.parse(fs.readFileSync(path.join(root, '.codebuddy-plugin/plugin.json'), 'utf8'));
+  assert.ok(codeBuddyManifest.hooks.includes('./hooks/claude-codex-hooks.json'));
+
+  const claude = JSON.parse(fs.readFileSync(path.join(root, 'hooks/claude-hooks.json'), 'utf8'));
+  const hooks = Object.values(claude.hooks).flat().flatMap((entry) => entry.hooks);
+  assert.equal(hooks.length, 3);
+  for (const hook of hooks) {
+    assert.equal(hook.command, 'node');
+    assert.ok(Array.isArray(hook.args), 'exec form needs an args array');
+    assert.equal(hook.args[0], '-e');
+    assert.doesNotMatch(hook.args[1], PLUGIN_ROOT_PLACEHOLDER);
+    const script = path.join(root, hook.args[2]);
+    assert.ok(fs.existsSync(script), `args reference a missing hook script: ${hook.args[2]}`);
+  }
+  // Same events and scripts as the shell form, so the two files cannot drift.
+  const shellScripts = commandHooks().map((h) => h.command.match(HOOK_SCRIPT)[1]).sort();
+  const execScripts = hooks.map((h) => path.basename(h.args[2])).sort();
+  assert.deepEqual(execScripts, shellScripts);
+  assert.deepEqual(Object.keys(claude.hooks).sort(), Object.keys(JSON.parse(fs.readFileSync(path.join(root, HOOKS_JSON), 'utf8')).hooks).sort());
+});
+
 test('shared hook commands avoid POSIX-only guard syntax', () => {
   const commands = commandHooks()
     .map((h) => h.command)
