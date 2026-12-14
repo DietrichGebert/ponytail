@@ -442,8 +442,7 @@ const rangeMs = ranges => ranges.reduce((sum, [from, to]) => sum + to - from, 0)
 function workerLog(files, agent, booked) {
   const source = path.basename(files[0]);
   const copies = files.map(file => readRecords(file).filter(r => !r.agentId || r.agentId === agent));
-  if (!Number.isFinite(booked.cutoffMs)) return workerRecords(copies, agent, booked, source);
-  const saved = copies.map(copy => {
+  const saved = !Number.isFinite(booked.cutoffMs) ? copies : copies.map(copy => {
     let start;
     return copy.filter(r => {
       if (startsTurn(r)) start = ms(r);
@@ -451,6 +450,7 @@ function workerLog(files, agent, booked) {
     });
   });
   const worker = workerRecords(saved, agent, booked, source);
+  if (booked.timeline && saved.length > 1) worker.versions = saved.map(copy => workerRecords([copy], agent, booked, source));
   if (saved.some((rows, i) => rows.length !== copies[i].length)) worker.whole = workerRecords(copies, agent, booked, source);
   return worker;
 }
@@ -597,7 +597,7 @@ function workerStats(worker, booked) {
     }
     add(turn.anchors.keys(), turn.trace);
   }
-  if (!Number.isFinite(start) || (!tokens && !agentMs)) return;
+  if (!Number.isFinite(start) || (!tokens && !agentMs && (!count || booked.tokens))) return;
   for (const id of owned) booked.claimed.set(id, (booked.claimed.get(id) || []).concat(earned.get(id) || []));
   for (const turn of active) booked.traces.push(turn.trace);
   return snapshot();

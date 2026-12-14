@@ -523,8 +523,30 @@ test('the board can show a worker log without adding it to an older save or rest
   const complete = [...shorter, reply('02:30', 'second', 11)];
   const revision = [...shorter, reply('02:30', 'review', 42)];
   const nextReply = [...shorter, reply('03:00', 'second', 11)];
+  const third = path.join(path.dirname(copies[0]), 'agent-z.jsonl');
+  for (const [totals, tokens, minutes, name] of [
+    ['1.2,151', 31, 1, 'review'], ['1.7,162', 42, 1.5, 'a'], ['2.2,170', 50, 2, 'z'],
+  ]) {
+    fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', totals)].join('\n'));
+    for (const copy of copies) write(copy, shorter);
+    write(longer, revision);
+    write(third, [...revision, reply('03:00', 'review', 50)]);
+    const read = async () => JSON.parse(await runWriter(request)).workers.map(w => [w.id, w.tokens, w.agentMinutes]);
+    assert.deepEqual(await read(), [[name, tokens, minutes]]);
+    fs.unlinkSync(third);
+    fs.unlinkSync(longer);
+    if (tokens !== 50) {
+      write(copies[1], revision);
+      assert.deepEqual(await read(), [['review', tokens, minutes]]);
+    }
+  }
+  const incomplete = [...shorter, reply('02:30', 'second', 11)];
+  delete incomplete[2].message.usage;
   fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '1.2,151')].join('\n'));
-  for (const [log, fragment, name] of [[shorter, revision, 'review'], [revision, shorter, 'a'], [shorter, complete, 'review'], [complete, shorter, 'a']]) {
+  for (const [log, fragment, name] of [
+    [shorter, revision, 'review'], [revision, shorter, 'a'], [shorter, incomplete, 'review'],
+    [shorter, complete, 'review'], [complete, shorter, 'a'],
+  ]) {
     for (const copy of copies) write(copy, log);
     write(longer, fragment);
     const restored = JSON.parse(await runWriter(request)).workers;
@@ -533,7 +555,7 @@ test('the board can show a worker log without adding it to an older save or rest
     const saved = nodes.find(n => n.label === 'Subagent ' + name);
     assert.deepEqual(saved.rows.map(r => [r.tokens, r.agentMinutes]), [[31, 1]]);
     const other = nodes.filter(n => n !== saved).flatMap(n => n.rows.map(r => [r.tokens, r.agentMinutes]));
-    assert.deepEqual(other, [log, fragment].includes(complete) ? [[11, 0.5]] : []);
+    assert.deepEqual(other, fragment === incomplete ? [[null, 0.5]] : [log, fragment].includes(complete) ? [[11, 0.5]] : []);
   }
   for (const [log, fragment, tokens, minutes, saved, owner = 'review'] of [
     [shorter, [reply('22:00', 'review', 36), reply('42:00', 'review', 42)], 42, 41, '41.2,162'],

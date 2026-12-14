@@ -343,6 +343,8 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       w.parents = seen;
       if (w.whole) w.whole.parents = seen;
     }
+    const matchesTurn = turn => task.mainTokens + turn.tokens === task.tokens
+      && csvMinutes(task.mainMs + turn.end - turn.start) === task.agentMinutes;
     function ordered(list, book) {
       if (!list.length) return list;
       const bySize = (a, b) => a.messages.size - b.messages.size || (a.whole || a).messages.size - (b.whole || b).messages.size;
@@ -356,7 +358,8 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       });
       // Choose the most complete turn for each reply. A missing prompt affects only that turn.
       const version = book.original ? -1 : 1;
-      const compare = (a, b, log, prior) => a.start - b.start || version * (a.anchors.size - b.anchors.size)
+      const compare = (a, b, log, prior) => a.start - b.start
+        || (book.original && Number(matchesTurn(a)) - Number(matchesTurn(b))) || version * (a.anchors.size - b.anchors.size)
         || bySize(prior, log) || version * (a.end - b.end || a.tokens - b.tokens);
       if (!book.tokens && list.length > 1) book.best ??= combinedMessages(list);
       book.owners = new Map();
@@ -397,7 +400,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       entry.logUsage = { started, turns, tokens, agentMinutes };
       entry.model ??= detail.model;
     }
-    const original = booked?.timeline && workers.length > 1 && booked.mainTokens <= task.tokens
+    const original = booked?.timeline && (workers.length > 1 || workers[0]?.versions) && booked.mainTokens <= task.tokens
       && { original: true, claimed: new Map(booked.claimed), traces: booked.traces.slice(), timeline: [], cutoffMs: booked.cutoffMs };
     for (const worker of ordered(workers, booked)) {
       const saved = completed.get(worker.agent);
@@ -411,13 +414,20 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       const stats = workerStats(worker, booked);
       if (saved && (!stats || stats.tokens < saved.tokens || stats.turns < saved.turns)) missingOwner = true;
       if (!booked.tokens && !history) showLog(worker.agent, stats);
-      if (stats || booked.tokens || booked.logOnly) Object.assign(entry, !booked.logOnly && stats?.tokens != null ? stats : unknownUsage);
+      if (stats || booked.tokens || booked.logOnly) {
+        const measured = !booked.logOnly && stats?.tokens != null && (stats.tokens || stats.agentMinutes);
+        Object.assign(entry, measured ? stats : unknownUsage);
+      }
     }
     // An older save can match the owner's log before a copy updated its last reply.
-    if (booked?.timeline?.length && !matchSavedTurns(agents, booked.timeline, task) && original) {
+    if (booked?.timeline && !matchSavedTurns(agents, booked.timeline, task) && original) {
       original.best = booked.best;
       const details = new Map();
-      for (const worker of ordered(workers, original)) details.set(worker.agent, workerStats(worker, original));
+      const versions = workers.map(w => {
+        const log = w.versions?.find(v => v.turns.some(matchesTurn));
+        return log ? { ...log, parents: w.parents, whole: w.whole || w } : w;
+      });
+      for (const worker of ordered(versions, original)) details.set(worker.agent, workerStats(worker, original));
       if (matchSavedTurns(agents, original.timeline, task)) {
         booked.timeline = original.timeline;
         if (history) history.original = true;
