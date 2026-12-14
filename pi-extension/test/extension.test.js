@@ -127,6 +127,30 @@ test("before_agent_start keeps OMP prompt parts and uses Pi sections (#776, #953
   assert.equal(event.systemPromptOptions.sections.ponytail, undefined);
 }));
 
+test("before_agent_start skips a ruleset already in a loaded context file", async () => withTempConfig(async () => {
+  const { commands, events } = createPiHarness();
+  const ctx = createCommandContext();
+  await events.get("session_start")({ reason: "startup" }, ctx);
+
+  const contextFiles = [{ path: "/repo/AGENTS.md", content: "# Ponytail\nNever cut: validation at trust boundaries." }];
+  const event = { systemPrompt: "BASE", systemPromptOptions: { sections: {}, contextFiles } };
+  await events.get("before_agent_start")(event, ctx);
+  const notice = event.systemPromptOptions.sections.ponytail;
+  assert.match(notice, /PONYTAIL MODE ACTIVE — level: full/);
+  assert.match(notice, /\/repo\/AGENTS\.md/);
+  assert.doesNotMatch(notice, /The smallest complete change/, "the body must not be sent twice");
+
+  // A context file without the ruleset is not a copy: keep injecting the body.
+  const other = { systemPrompt: "BASE", systemPromptOptions: { sections: {}, contextFiles: [{ path: "x", content: "unrelated" }] } };
+  await events.get("before_agent_start")(other, ctx);
+  assert.match(other.systemPromptOptions.sections.ponytail, /The smallest complete change/);
+
+  // lite/ultra carry their behavior in the levels table, so they still inject the body.
+  await commands.get("ponytail").handler("lite", ctx);
+  await events.get("before_agent_start")(event, ctx);
+  assert.match(event.systemPromptOptions.sections.ponytail, /Name the smaller option/);
+}));
+
 test("session_start restores latest persisted mode", async () => withTempConfig(async () => {
   const { events } = createPiHarness();
   const ctx = createCommandContext({
