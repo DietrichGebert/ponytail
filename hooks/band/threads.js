@@ -357,7 +357,10 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     const liveSave = currentLive || Array.isArray(turn?.workers);
     // A restore can return one turn at a time. Recheck known historical logs on each full scan.
     const historical = scanAll && prior?.some(w => w.logUsage !== undefined && logs.has(w.id));
-    const booked = logs.size && (!liveSave || hasRef || historical) ? workerReceipt(task, dir, sources, id, liveSave, paidTokens) : null;
+    const scanWorkers = logs.size && (!liveSave || hasRef || historical);
+    const booked = scanWorkers && workerReceipt(task, dir, sources, id, liveSave, paidTokens);
+    // Without a readable main log, only confirmed live counters can be trusted.
+    if (scanWorkers && !booked) logs.clear();
     if (logs.size && liveSave) {
       // The receipt can predate a completed worker. Keep the snapshot until verified counters replace it.
       const previous = cached?.[id]?.savedKey === key && cached[id].agents;

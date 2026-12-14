@@ -387,11 +387,16 @@ function unpaidAgentTime(turns, booked = new Map(), savedTraces = [], idleMs = I
     }
   }
   for (const trace of savedTraces) remember(trace);
-  const updates = new Map();
+  const updates = new Map(), undated = new Map();
   for (const turn of turns) {
     remember(turn.trace);
     if (turns.length > 1) for (const [id, from, to] of turn.intervals) {
       if (to <= turn.anchors.get(id)) appendRange(updates, id, from, to);
+      // An undated reply still has tool checkpoints for the copy that saw its final update.
+      else if (turn.anchors.get(id) === -Infinity) {
+        if (!undated.has(id)) undated.set(id, new Set());
+        undated.get(id).add(from).add(to);
+      }
     }
   }
   for (const { anchors, intervals, checkpoints } of turns.sort((a, b) => b.anchors.size - a.anchors.size || b.intervals.length - a.intervals.length)) {
@@ -418,6 +423,9 @@ function unpaidAgentTime(turns, booked = new Map(), savedTraces = [], idleMs = I
     }
     for (const id of anchors.keys()) cover(id, through.get(id) ?? sharedEnd);
     const boundaries = new Set(checkpoints);
+    for (const [id, end] of anchors) for (const at of undated.get(id) || []) {
+      if (at <= end) boundaries.add(at);
+    }
     for (const [trace, until] of prefixes) {
       for (const t of trace.times) if (t <= until) boundaries.add(t);
       for (const [id] of trace.anchors) if (!anchors.has(id)) cover(id, until);
@@ -891,10 +899,15 @@ function workerReceipt({ raw: row, turns, level }, dir, sources, session, liveSa
     }
     return match;
   }
+  let readable = false;
   for (const folder of sources) {
     const file = path.join(folder, session + '.jsonl');
-    if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue;
-    const records = readRecords(file);
+    let records;
+    try {
+      if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue;
+      records = readRecords(file);
+    } catch { continue; }
+    readable = true;
     if (!saved && !logOnly) legacyCopies.push(records);
     // A recorded automated run owns its main intervals just like an interactive chat.
     const info = sessionInfo(records, startsTurn);
@@ -935,6 +948,7 @@ function workerReceipt({ raw: row, turns, level }, dir, sources, session, liveSa
     for (const [id, ranges] of info.agentWork) main.set(id, (main.get(id) || []).concat(ranges));
     for (const trace of info.agentTraces) traces.push(trace);
   }
+  if (!readable) return;
   let mainTokens = 0, mainMs = 0, cutoffMs;
   if (legacyCopies.length && turns) {
     // The saved turn count applies once to the whole session, even across worktrees.

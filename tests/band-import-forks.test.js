@@ -318,7 +318,21 @@ test('continuing an imported worker keeps its first turn and owns the reply ahea
   const w = workers.find(w => w.id === 'worker');
   assert.deepEqual([w.tokens, w.agentMinutes, w.turns, w.started], [33, 2, 2, before.agents[0].started]);
   assert.equal(workers.find(w => w.id === 'copy').tokens, null);
-  write('aaaa', parent, 'tree');
+  const duplicate = write('aaaa', parent, 'tree');
+  const open = fs.openSync, unreadable = new Set();
+  const blocked = t.mock.method(fs, 'openSync', (file, ...args) => {
+    if (unreadable.has(file)) throw new Error('unreadable main log');
+    return open(file, ...args);
+  });
+  const projects = path.dirname(path.dirname(transcript));
+  for (const file of [duplicate, transcript]) {
+    unreadable.add(file);
+    const restored = await require('../hooks/band/threads').indexThreads(dir, projects, { key: first.key, restore: true });
+    for (const chat of [restored, (await board()).aaaa]) {
+      assert.deepEqual(chat.agents.filter(w => w.started).map(w => [w.id, w.tokens, w.agentMinutes, w.turns]), [['worker', 33, 2, 2]]);
+    }
+  }
+  blocked.mock.restore();
   const partial = write('aaaa/subagents/agent-worker', log.slice(0, 2), 'tree');
   fs.unlinkSync(original);
   assert.equal((await board()).aaaa.agents.find(w => w.id === 'copy').tokens, null);
@@ -719,6 +733,8 @@ for (const [action, own, other, expected] of [
   ['undated parent update', [priced('01:50', 'shared', 41), priced('02:00', 'own', 7)],
     [priced('02:10', 'child', 11), { ...toolResult, timestamp: at('02:20') }], [[48, 60], [11, 30]]],
   ['undated child update', [], [priced('01:50', 'shared', 41), priced('02:10', 'child', 11)], [[41, 50], [11, 20]]],
+  ...[['31:59', 1859], ['32:00', 1860], ['32:01', 60]].map(([time, seconds]) =>
+    ['undated reply before update at ' + time, [toolResult], [priced(time, 'shared', 42)], [[42, seconds]]]),
   ['lost child prompt during parent wait', [toolResult], [priced('01:50', 'child', 11)], [[31, 60], [11, 30]]],
   ['lost child prompt before update', [priced('31:21', 'shared', 41)], [toolResult], [[41, 1821]]],
   ['tool before update', [{ ...toolResult, timestamp: at('16:20') }],
