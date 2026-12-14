@@ -381,6 +381,34 @@ for (const kind of ['tool', 'update', 'prompt', 'untimed']) for (const missing o
   });
 }
 
+test('a live extension and its earlier receipt cover the same worker reply only once', async t => {
+  const { write, rows, csv, dir, board } = fixture(t);
+  const transcript = write('aaaa', parent);
+  const log = [prompt('01:00', 'Worker'), priced('02:00', 'shared', 31)];
+  write('aaaa/subagents/agent-worker', log);
+  run();
+  const original = csv(), first = rows()[0];
+  write('bbbb', child);
+  write('bbbb/subagents/agent-worker', [...log,
+    { type: 'user', timestamp: at('03:00'), message: { content: [{ type: 'tool_result' }] } }]);
+  run();
+  write('aaaa', [...parent, prompt('04:00', 'Resume'), priced('04:10', 'extra', 11)]);
+  const row = [first.key, first.started, 'shop', 'Resume', first.cost_usd, 2, '1.3', +first.tokens_total + 11,
+    first.tokens_output, '', '', '', '', '', 'full', first.model, ''].join(',');
+  require('node:child_process').execFileSync(process.execPath, [require.resolve('../hooks/band/ledger')], { input: JSON.stringify({
+    file: path.join(dir, 'shop.csv'), header: CSV_HEADER, row, key: first.key, restoredKey: first.key, transcript,
+  }) });
+  assert.notEqual(rows()[0].import_usage, first.import_usage);
+  assert.equal((await board()).bbbb.agents[0].tokens, 0);
+  write('bbbb/subagents/agent-worker', [log[0], priced('02:00', 'shared', 42)]);
+  for (const name of ['a.csv', 'z.csv']) {
+    fs.writeFileSync(path.join(dir, name), original);
+    const [w] = (await board()).bbbb.agents;
+    assert.deepEqual([w.started, w.logUsage?.tokens, w.logUsage?.agentMinutes], [null, null, 1]);
+    fs.unlinkSync(path.join(dir, name));
+  }
+});
+
 test('a completed zero-duration worker can later have a verified tool tail', t => {
   const { write, rows, dir } = fixture(t);
   const source = write('aaaa', parent);
@@ -978,6 +1006,22 @@ test('a later update cannot verify missing tokens across the idle limit', async 
     write('aaaa/subagents/agent-w' + n, copy, 'tree');
   }
   assert.ok((await board()).aaaa.agents.every(w => !w.started && w.logUsage?.tokens === null));
+});
+
+test('an explicit zero at the last saved reply survives the idle limit', async t => {
+  const { write, board, rows, dir } = fixture(t);
+  const source = write('aaaa', parent);
+  for (const n of [0, 1]) {
+    const id = 'worker' + n, first = priced('02:00', id, 0);
+    delete first.message.usage;
+    write('aaaa/subagents/agent-' + id, [prompt('01:00', 'Work'), first, priced('32:0' + n, id, 0)]);
+  }
+  run();
+  const projects = path.dirname(path.dirname(source));
+  const restored = await require('../hooks/band/threads').indexThreads(dir, projects, { key: rows()[0].key, restore: true });
+  for (const chat of [restored, (await board()).aaaa]) {
+    assert.deepEqual(chat.agents.map(w => [w.turns, w.tokens, w.agentMinutes]), [[1, 0, 31], [1, 0, 1]]);
+  }
 });
 
 test('a receipt keeps a zero-token turn past the idle limit', async t => {

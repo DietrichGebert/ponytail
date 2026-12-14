@@ -481,7 +481,8 @@ function workerLog(files, agent, booked, paidTokens) {
     const { id, usage } = r.message;
     // A later update cannot establish the count at the time of the save.
     const ranges = booked.timed && booked.work.get(id), time = ms(r);
-    const later = ranges?.length && ranges.every(([, end]) => time > end);
+    const end = booked.lastReply.get(id);
+    const later = end === undefined ? ranges?.length && ranges.every(([, to]) => time > to) : time > end;
     const count = !later && hasTokenCount(usage) ? tokenCount(usage) : null;
     if (count === 0 || (ranges?.length && paidTokens(id) >= (count ?? 1))) booked.measuredZero.add(id);
   }
@@ -645,9 +646,8 @@ function paidReplies(dir, rows) {
     const ref = importUsageRef(raw);
     if (!ref || seen.has(ref)) continue;
     let receipt;
-    try { receipt = readReceipt(raw, dir); } catch { continue; }
+    try { receipt = readReceipt(raw, dir, undefined, seen); } catch { continue; }
     if (!receipt) continue;
-    seen.add(ref);
     for (const item of receipt.items) {
       if (Array.isArray(item) && item[1]) paid.set(item[0], (paid.get(item[0]) || 0) + item[1]);
     }
@@ -664,6 +664,11 @@ function workerReceipt({ raw: row, turns, level }, dir, sources, session, liveSa
   const tokens = saved ? new Map() : undefined, main = new Map(), traces = [];
   const legacyCopies = [];
   for (const item of saved?.items || []) if (Array.isArray(item)) tokens.set(item[0], item[1]);
+  // The final reply can come after the last active interval when an idle gap was excluded.
+  const lastReply = new Map();
+  if (saved?.timeMatches) for (const { anchors } of saved.agentTraces) {
+    for (const [id, at] of anchors) if (tokens.get(id) === 0) lastReply.set(id, Math.max(at, lastReply.get(id) ?? -Infinity));
+  }
   // Match a local error only when its scope and timestamp identify one saved event.
   const events = new Map();
   function remember(scope, time, id) {
@@ -764,7 +769,7 @@ function workerReceipt({ raw: row, turns, level }, dir, sources, session, liveSa
     }
   }
   return { tokens, mainTokens, mainMs, cutoffMs, logOnly, timeline: saved || logOnly ? undefined : [],
-    savedError, claimed: main, traces, work: saved?.agentWork, timed: saved?.timeMatches, measuredZero: saved && new Set() };
+    savedError, claimed: main, traces, work: saved?.agentWork, timed: saved?.timeMatches, lastReply, measuredZero: saved && new Set() };
 }
 
 function sessionStats(records, subagentRecords = [], sessionId = '') {
@@ -1147,7 +1152,7 @@ function rowUsage(raw) {
   return fields && { turns: Number(fields[1]), minutes: Number(fields[2]), tokens: Number(fields[3]), output: Number(fields[4]) };
 }
 
-function readReceipt(raw, dir, session) {
+function readReceipt(raw, dir, session, counted) {
   let ref = importUsageRef(raw);
   if (!ref) return;
   const merged = new Map(), visited = new Set(), agentWork = new Map(), agentTraces = [];
@@ -1195,6 +1200,8 @@ function readReceipt(raw, dir, session) {
         || !count(item[1]) || !count(item[2]) || !money(item[3])) return;
       tokens += item[1];
       output += item[2];
+      // Validate the full chain, but count a shared receipt only once across snapshots.
+      if (counted?.has(ref)) continue;
       const prior = merged.get(item[0]);
       if (Array.isArray(prior)) {
         prior[1] += item[1]; prior[2] += item[2];
@@ -1205,6 +1212,7 @@ function readReceipt(raw, dir, session) {
   }
   const totals = rowUsage(raw);
   if (!totals || tokens > totals.tokens || output > totals.output) return;
+  if (counted) for (const ref of visited) counted.add(ref);
   const timeMatches = verifiedMinutes === totals.minutes;
   const items = [...merged.values()];
   if (session && tokens < totals.tokens) {
