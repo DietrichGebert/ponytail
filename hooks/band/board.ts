@@ -372,7 +372,8 @@ const APP = `(function () {
     var note = [overview ? plural(threadCount(list), 'thread') : single ? (item.owner || item.rows[0]).project : plural(list.length, bench ? 'run' : 'session'),
       subchats && plural(subchats, 'subchat'),
       workers && plural(workers, 'subagent')].filter(Boolean).join(' · ')
-    if (item.kind === 'agent') note += item.rows.length ? ' · Included in thread totals' : ' · No separate usage recorded'
+    if (item.kind === 'agent') note += item.fromLog ? ' · From the subagent log · Thread totals unchanged'
+      : item.rows.length ? ' · Included in thread totals' : ' · No separate usage recorded'
     byId('subtitle').textContent = note
     byId('list-title').textContent = overview ? 'Threads' : item.kind === 'benchmarks' ? 'Benchmark series' : 'Activity'
     byId('item').textContent = overview ? 'Thread' : item.kind === 'benchmarks' ? 'Series' : 'Activity'
@@ -772,7 +773,7 @@ export function boardHtml(tasks: Task[], now: number, metadata = ''): string {
 <div class="heroes"><div><div class="hero-label"><i style="color:#5fe08a">✦</i>Active days</div><div class="hero-value num" id="h-active"></div><div class="hero-sub" id="h-active-sub"></div></div>
 <div><div class="hero-label"><i style="color:#ffd166">◆</i>Streak</div><div class="hero-value num" id="h-streak"></div><div class="hero-sub" id="h-streak-sub"></div></div></div><div id="facts"></div></section>
 </div>
-<footer>Measured by ponytail's band in Claude Code. Cost is the API-priced cost Claude Code reports (/cost), not a bill. Subagent usage is included in the thread. Separate subagent prices are unavailable.</footer>
+<footer>Measured by ponytail's band in Claude Code. Cost is the API-priced cost Claude Code reports (/cost), not a bill. Subagent details never add to the saved total. Separate subagent prices are unavailable.</footer>
 </main></div>
 <dialog id="share-dialog"><div class="dlg-head"><b>Share card</b><div class="dlg-actions"><button type="button" class="btn" id="save-png">Save PNG</button><button type="button" class="btn" id="save-svg">Save SVG</button><button type="button" class="btn" id="share-close">Close</button></div></div><div class="dlg-body">${CARD}</div></dialog>
 <script type="application/json" id="board-data">${json({ now, tasks: threads(tasks, metadata) })}</script>

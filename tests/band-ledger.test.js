@@ -458,6 +458,49 @@ test('a worker log ahead of its live save cannot replace completed usage on refr
   assert.ok(next.agents.every(w => !w.completed && w.tokens === null));
 });
 
+test('the board can show a worker log without adding it to an older save or restoring it', async t => {
+  const { navigation } = await import('../hooks/band/navigation.mjs');
+  const dir = tempDir(t), projects = path.join(dir, 'projects'), file = path.join(dir, 'shop.csv');
+  const key = 'chat-1', request = { file, key, legacyKey: key, projects, read: true, claimLegacy: true, project: 'shop' };
+  const prompt = time => ({ type: 'user', turnOrigin: 'human', timestamp: '2026-10-01T10:' + time + 'Z' });
+  const reply = (time, id, tokens) => ({ type: 'assistant', timestamp: '2026-10-01T10:' + time + 'Z',
+    message: { id, model: 'test', usage: { input_tokens: tokens } } });
+  const write = (file, rows) => fs.writeFileSync(file, rows.map(r => JSON.stringify(r)).join('\n'));
+  const root = path.join(projects, 'shop'), main = [prompt('00:00'), reply('00:10', 'main', 120)];
+  const worker = [...main, prompt('01:00'), reply('07:06', 'review', 31)];
+  const copies = ['shop', 'tree'].map(project => {
+    const sub = path.join(projects, project, 'chat', 'subagents');
+    fs.mkdirSync(sub, { recursive: true });
+    const log = path.join(sub, 'agent-review.jsonl');
+    write(log, worker);
+    return log;
+  });
+  const refresh = async () => {
+    await runWriter({ indexThreads: true, dir, projects });
+    const { chat } = JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8'));
+    return navigation([{ ...chat, id: 'chat', project: 'shop', started: '2026-10-01 10:00', tokens: 100 }]);
+  };
+  fs.writeFileSync(file, [CSV_HEADER, boardRow(key), ''].join('\n'));
+  write(path.join(root, 'chat.jsonl'), [...main, prompt('00:30')]);
+  write(copies[1], [...main, prompt('00:10'), reply('00:20', 'early', 11), ...worker.slice(2)]);
+  const mixed = (await refresh()).projects[0].children[0].children[0];
+  assert.deepEqual(mixed.rows.map(r => [r.turns, r.tokens, r.agentMinutes * 60]), [[2, 42, 376]]);
+  write(copies[1], worker);
+  for (const [level, later] of [['full', false], ['full', true], ['import', false]]) {
+    write(path.join(root, 'chat.jsonl'), later ? [...main, prompt('00:30')] : main);
+    const csv = [CSV_HEADER, boardRow(key).replace(',full,', ',' + level + ','), ''].join('\n');
+    fs.writeFileSync(file, csv);
+    const tree = await refresh(), thread = tree.projects[0].children[0], detail = thread.children[0];
+    assert.deepEqual(detail.rows.map(r => [r.turns, r.tokens, r.agentMinutes * 60, r.cost]), [[1, 31, 366, null]]);
+    assert.ok(detail.fromLog);
+    for (const node of [thread, tree.home, tree.more[3]]) assert.deepEqual(node.rows.map(r => r.tokens), [100]);
+    assert.equal(fs.readFileSync(file, 'utf8'), csv);
+    assert.deepEqual(JSON.parse(await runWriter(request)).workers, []);
+  }
+  for (const log of copies) fs.unlinkSync(log);
+  assert.deepEqual((await refresh()).projects[0].children[0].children[0].rows, []);
+});
+
 test('resume counts each main reply once before estimating older worker usage', async t => {
   const dir = tempDir(t), projects = path.join(dir, 'projects'), file = path.join(dir, 'shop.csv');
   const key = 'chat-1', request = { file, key, legacyKey: key, projects, read: true, claimLegacy: true, project: 'shop' };

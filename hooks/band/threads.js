@@ -228,6 +228,7 @@ function liveWorkers(info, previous, task, live) {
   const order = info.agents.slice().sort((a, b) => priority(b) - priority(a) || (imported ? 0 : (a.end ?? Infinity) - (b.end ?? Infinity)));
   for (const w of order) {
     delete w.end;
+    if (completedOnly || imported) delete w.logUsage;
     const workerMs = duration(w);
     if ((completedOnly && !w.completed) || w.tokens > tokens || csvMinutes(usedMs + workerMs) > task.agentMinutes) {
       Object.assign(w, unknownUsage, { completed: false });
@@ -235,6 +236,7 @@ function liveWorkers(info, previous, task, live) {
     }
     tokens -= w.tokens || 0;
     usedMs += workerMs;
+    if (w.started) delete w.logUsage;
   }
 }
 
@@ -300,7 +302,9 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     const completed = new Map((prior || []).filter(w => w.completed).map(w => [w.id, w]));
     for (const w of turn?.workers || []) if (w.started) completed.set(w.id, w);
     if (!importUsageRef(row) && (currentLive || Array.isArray(turn?.workers))) logs.clear();
-    const booked = logs.size && workerReceipt(task, dir, sources, id);
+    // Older imports have no receipt. Their logs can explain activity but cannot restore counters.
+    const logOnly = task.level === 'import' && !importUsageRef(row);
+    const booked = logs.size && workerReceipt(logOnly ? {} : task, dir, sources, id);
     if (booked) {
       task.mainTokens = booked.mainTokens;
       task.mainMs = booked.mainMs;
@@ -323,13 +327,24 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     }
     workers.sort((a, b) => Number(completed.has(b.agent)) - Number(completed.has(a.agent))
       || a.depth - b.depth || a.messages.size - b.messages.size || a.turns.length - b.turns.length || a.agent.localeCompare(b.agent));
+    // A worker can span the last save. Keep its full log independent of the resume cutoff.
+    const history = workers.some(w => w.whole) && { claimed: new Map(booked.claimed), traces: booked.traces.slice(), timeline: [] };
     for (const worker of workers) {
       const stats = missingOwner && !completed.has(worker.agent) ? undefined : workerStats(worker, booked);
       const saved = completed.get(worker.agent);
       if (saved && (!stats || stats.tokens < saved.tokens || stats.turns < saved.turns)) missingOwner = true;
-      if (stats || booked.tokens) Object.assign(agents.get(worker.agent), stats || unknownUsage);
+      const entry = agents.get(worker.agent);
+      if (!booked.tokens) {
+        const detail = history ? workerStats(worker.whole || worker, history) : stats;
+        if (detail) {
+          const { started, turns, tokens, agentMinutes } = detail;
+          entry.logUsage = { started, turns, tokens, agentMinutes };
+          entry.model ??= detail.model;
+        }
+      }
+      if (stats || booked.tokens || logOnly) Object.assign(entry, logOnly ? unknownUsage : stats || unknownUsage);
     }
-    if (booked.timeline?.length) matchSavedTurns(agents, booked.timeline, task);
+    if (!logOnly && booked.timeline?.length) matchSavedTurns(agents, booked.timeline, task);
     if (agents.size) info.agents = [...agents.values()];
     found.set(id, info);
   }
@@ -358,6 +373,9 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     for (const [id, info] of found) {
       const task = wanted.get(id) || wanted.get(id.slice(0, 8));
       const previous = index[id];
+      if (full || live?.restore || previous?.savedTotals !== task.totals || previous?.savedKey !== task.key) {
+        for (const w of previous?.agents || []) delete w.logUsage;
+      }
       // Older writers can change the totals under the same key without updating this index.
       const stale = previous?.liveKey && !(id === current && live?.workers) && !matchesLive(previous, task);
       if (stale || (previous?.savedKey && previous.savedKey !== task.key)) {

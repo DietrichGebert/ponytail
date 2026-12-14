@@ -434,18 +434,24 @@ const rangeMs = ranges => ranges.reduce((sum, [from, to]) => sum + to - from, 0)
 
 // A worker's usage is a drill-down into its owner's counters. Its transcript has no separate bill.
 function workerLog(files, agent, booked) {
-  const messages = new Map();
-  const copies = files.map(file => {
+  const source = path.basename(files[0]);
+  const copies = files.map(file => readRecords(file).filter(r => !r.agentId || r.agentId === agent));
+  if (!Number.isFinite(booked.cutoffMs)) return workerRecords(copies, agent, booked, source);
+  const saved = copies.map(copy => {
     let start;
-    const records = readRecords(file).filter(r => {
-      if (r.agentId && r.agentId !== agent) return false;
-      if (!Number.isFinite(booked.cutoffMs)) return true;
+    return copy.filter(r => {
       if (startsTurn(r)) start = ms(r);
       return (Number.isFinite(start) ? start : ms(r)) < booked.cutoffMs;
     });
-    collectUsage(messages, records);
-    return records;
   });
+  const worker = workerRecords(saved, agent, booked, source);
+  if (saved.some((rows, i) => rows.length !== copies[i].length)) worker.whole = workerRecords(copies, agent, booked, source);
+  return worker;
+}
+
+function workerRecords(copies, agent, booked, source) {
+  const messages = new Map();
+  for (const copy of copies) collectUsage(messages, copy);
   const records = mergeAgentCopies(copies);
   if (booked.timed) {
     let firstModel;
@@ -453,14 +459,14 @@ function workerLog(files, agent, booked) {
       if (startsTurn(r)) firstModel = undefined;
       else if (reply(r)) firstModel ??= r.message.id;
       else if (r.type === 'assistant') {
-        const id = booked.savedError(r, firstModel, records, path.basename(files[0]));
+        const id = booked.savedError(r, firstModel, records, source);
         if (id) messages.set(id, { lastMs: ms(r) });
       }
     }
   }
   const turns = [];
   for (const { prompt, work } of transcriptTurns(records, startsTurn)) {
-    const turn = clockTurn(prompt, work, path.basename(files[0]), undefined, booked.claimed);
+    const turn = clockTurn(prompt, work, source, undefined, booked.claimed);
     if (!turn) continue;
     if (booked?.timed) {
       // A receipt can contain a tool result that only survived in a fork.
