@@ -471,19 +471,18 @@ function workerLog(files, agent, booked) {
       if (startsTurn(r)) answered = false;
       if (r.type !== 'assistant' && !toolResult(r)) continue;
       const at = ms(r), until = latest;
-      if (at < latest) worker.unordered = true;
       if (Number.isFinite(at)) latest = Math.max(latest, at);
       const id = reply(r) && r.message.id;
       // A save can fall between distinct replies or before a tool result in the same turn.
       if (answered || seen.has(id)) {
-        // An undated update follows the last known event in file order. Never use that hint for billing.
-        (worker.revisions ??= []).push({ at: Number.isFinite(at) ? at : until, until, tokens,
+        // Keep file order even if the clock moves back. Only the search uses this time.
+        (worker.revisions ??= []).push({ at: latest, until, tokens,
           read: main => workerRecords([history.slice(0, i)], agent, main, source) });
       }
       if (r.type === 'assistant') answered = true;
       if (!id || booked.claimed?.has(id)) continue;
       const prior = seen.get(id) || 0, next = Math.max(prior, tokenCount(r.message.usage || {}));
-      if (Number.isFinite(at)) (worker.changes ??= []).push({ id, at, tokens: next });
+      if (Number.isFinite(at)) (worker.changes ??= []).push({ id, at, order: latest, tokens: next });
       tokens += next - prior;
       seen.set(id, next);
     }

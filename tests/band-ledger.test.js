@@ -543,6 +543,14 @@ test('the board can show a worker log without adding it to an older save or rest
   const third = path.join(path.dirname(copies[0]), 'agent-z.jsonl');
   const firstTurn = [prompt('00:15'), reply('00:45', 'first', 11)];
   const siblings = copies.map(log => path.join(path.dirname(log), 'agent-a.jsonl'));
+  // A small clock correction cannot put a longer prefix back after a shorter one.
+  write(siblings[0], [prompt('01:00'), reply('01:40', 'other', 11), reply('02:10', 'other', 31)]);
+  fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '1.3,141')].join('\n'));
+  for (const at of ['02:29.900', '02:30', '02:30.100']) {
+    write(copies[0], [prompt('01:00'), reply('01:30', 'first', 10), reply('02:30', 'first', 20), reply(at, 'first', 30)]);
+    const saved = JSON.parse(await runWriter(request)).workers;
+    assert.deepEqual(saved.map(w => [w.id, w.tokens, w.agentMinutes * 60]).sort(), [['a', 11, 40], ['review', 10, 30]]);
+  }
   // A later update can make the first turn and another worker add up to the whole save.
   write(siblings[0], [prompt('01:00'), reply('02:00', 'other', 9), reply('02:30', 'other', 19)]);
   fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '2.2,144')].join('\n'));
@@ -612,7 +620,6 @@ test('the board can show a worker log without adding it to an older save or rest
     assert.equal(prefix.revisions.length, 1);
     assert.equal(prefix.revisions[0].tokens, 31);
     assert.equal(prefix.revisions[0].until, Date.parse(shorter[1].timestamp));
-    assert.ok(!prefix.unordered);
     write(copies[i], [...shorter, final]);
     write(copies[j], [...shorter, reply('02:00', 'review', 42), final]);
     fs.writeFileSync(file, [CSV_HEADER, boardRow(key).replace('5.0,100', '1.2,162')].join('\n'));

@@ -479,7 +479,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
         if (source && booked.best && booked.best.get(id) !== source.messages.get(id)) {
           for (const w of workers) {
             if (w === source) continue;
-            const log = w.unordered ? w : group.get(w.agent) || w;
+            const log = group.get(w.agent) || w;
             const copy = log.messages.get(id);
             if (copy) other = Math.max(other, tokenCount(copy.usage || {}));
           }
@@ -647,20 +647,20 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
         if (shared.size) yield new Map();
         yield* candidates;
         // After the combined count exceeds the save, only ties at that instant can still fit.
-        const events = workers.flatMap(w => w.unordered ? [] : w.changes || []);
+        const events = workers.flatMap(w => w.changes || []);
         const seen = new Map();
         let cutoff = Infinity, total = task.mainTokens;
-        for (const { id, at, tokens } of events.sort((a, b) => a.at - b.at)) {
+        for (const { id, order, tokens } of events.sort((a, b) => a.order - b.order)) {
           const prior = seen.get(id) || 0;
           if (tokens <= prior) continue;
           total += tokens - prior;
-          if (total > task.tokens) { cutoff = at; break; }
+          if (total > task.tokens) { cutoff = order; break; }
           seen.set(id, tokens);
         }
         // Walk updates backwards. Keep one prefix per worker and stop at the first exact match.
         const changes = workers.flatMap(w => {
           const budget = task.tokens - task.mainTokens;
-          const updates = (w.revisions || []).filter(r => (w.unordered || r.until <= cutoff) &&
+          const updates = (w.revisions || []).filter(r => r.until <= cutoff &&
             (workers.length === 1 ? r.tokens === budget : r.tokens <= budget));
           return updates.map(r => ({ ...r, w })).reverse();
         });
@@ -689,9 +689,8 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
             yield earlier;
             continue;
           }
-          const prefix = { ...read(main), until: w.unordered ? Infinity : until, parents: w.parents, whole: w.whole || w };
-          // An out-of-order worker keeps its full upper bound. Independent workers can still shrink theirs.
-          const change = group => w.unordered ? 0 : workerTokens(prefix.messages, w, group)
+          const prefix = { ...read(main), until, parents: w.parents, whole: w.whole || w };
+          const change = group => workerTokens(prefix.messages, w, group)
             - workerTokens((group.get(w.agent) || w).messages, w, group);
           if (tied && before + change(tied) >= task.tokens) {
             if (!options.has(w.agent)) options.set(w.agent, []);
