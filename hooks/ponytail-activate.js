@@ -7,6 +7,7 @@
 //   2. Emits ponytail ruleset as hidden SessionStart context
 //   3. Detects missing statusline config and emits setup nudge
 
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
@@ -28,7 +29,7 @@ const {
 const claudeDir = getClaudeDir();
 const settingsPath = path.join(claudeDir, 'settings.json');
 
-function activate(mode) {
+function activate(mode, source, session) {
   // "off" mode — skip activation entirely, don't write flag or emit rules
   if (mode === 'off') {
     clearMode();
@@ -69,6 +70,17 @@ function activate(mode) {
     }).trimEnd();
     if (map) output += '\n\n' + map;
   } catch (e) { /* no map */ }
+
+  // Compaction re-runs SessionStart with the same ruleset; emitting it again only
+  // spends context. Keep the last text per session and skip an unchanged repeat (#1454).
+  const stampPath = path.join(claudeDir, '.ponytail-context');
+  const stamp = session ? JSON.stringify([session, crypto.createHash('sha256').update(output).digest('hex')]) : '';
+  if (stamp) {
+    let last = null;
+    try { last = fs.readFileSync(stampPath, 'utf8'); } catch (e) { /* first emission */ }
+    if (source === 'compact' && last === stamp) process.exit(0);
+    try { fs.writeFileSync(stampPath, stamp); } catch (e) { /* best-effort */ }
+  }
 
   // 3. Detect missing statusline config — nudge Claude to help set it up
   if (!isCodex && !isCopilot && !isCursor && !isCodeBuddy) try {
@@ -184,13 +196,16 @@ function finish() {
   if (done) return;
   done = true;
   let source = '';
+  let session = '';
   try {
     // Strip UTF-8 BOM some shells prepend when piping (breaks JSON.parse)
-    source = JSON.parse(input.replace(/^\uFEFF/, '')).source;
+    const payload = JSON.parse(input.replace(/^\uFEFF/, ''));
+    source = payload.source;
+    if (typeof payload.session_id === 'string') session = payload.session_id;
   } catch (e) {
     // No payload, or an unparseable one: treat it as a fresh session
   }
-  activate(source === 'compact' ? (readMode() || 'off') : getDefaultMode());
+  activate(source === 'compact' ? (readMode() || 'off') : getDefaultMode(), source, session);
 }
 
 process.stdin.setEncoding('utf8');
