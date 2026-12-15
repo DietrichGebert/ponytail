@@ -10,7 +10,7 @@
 const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const { getDefaultMode, getClaudeDir, isShellSafe } = require('./ponytail-config');
+const { getDefaultMode, getClaudeDir, getStatuslineNudge, isShellSafe } = require('./ponytail-config');
 const { getPonytailInstructions } = require('./ponytail-instructions');
 const {
   clearMode,
@@ -113,7 +113,8 @@ function activate(mode) {
     const nudgeFlagPath = path.join(claudeDir, '.ponytail-statusline-nudged');
     let nudged = null;
     try { nudged = fs.readFileSync(nudgeFlagPath, 'utf8'); } catch (e) { /* not nudged yet */ }
-    const nudge = stalePath ? nudged !== stalePath : statusCommand === null && nudged === null;
+    // statuslineNudge: false declines the setup hint; a broken path still warns once.
+    const nudge = stalePath ? nudged !== stalePath : statusCommand === null && getStatuslineNudge() && nudged === null;
 
     // Refresh the copy every session so script fixes ship with plugin updates.
     // Copy to a new temp file, then rename: the rename replaces a symlink at
