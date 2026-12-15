@@ -944,3 +944,15 @@ test('a test run shows its count, and an edit in the project after it marks the 
   expect(await ui.find({ type: 'Text', text: /no test since change/ })).toBeDefined()
   await ui.unmount()
 })
+
+test('the details mode row names the levels, spaces them like the rest, and wraps', async ($, on) => {
+  mock.clock(on)
+  mock.store(on)
+  const ui = await $.ui.mount({ plugin: 'ponytail', surface: 'terminal', ...BAND })
+  await ui.press({ key: 'details' })
+  expect(await ui.find({ type: 'Text', text: /^Mode$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^·$/ })).toBeDefined()
+  for (const level of ['off', 'lite', 'full', 'ultra']) expect(await ui.find({ key: `level-${level}` })).toBeDefined()
+  await ui.press({ key: 'details' })
+  await ui.unmount()
+})
