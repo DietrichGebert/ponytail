@@ -2,7 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { createHash } = require('crypto');
-const { getClaudeDir, getQoderDir } = require('./ponytail-config');
+const { getClaudeDir, getQoderDir, readModeFlag, writeModeFlag } = require('./ponytail-config');
 
 const STATE_FILE = '.ponytail-active';
 
@@ -70,9 +70,7 @@ const sessionStatePath = sessionId
 // without a session id.
 function setMode(mode) {
   for (const file of [sessionStatePath, projectStatePath, statePath]) {
-    if (!file) continue;
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, mode);
+    if (file) writeModeFlag(file, mode);
   }
 }
 
@@ -86,14 +84,13 @@ function clearMode() {
 }
 
 // Live mode written by activate/mode-tracker. Absent flag = ponytail off.
+// Anything but a known mode counts as absent: callers echo it into the model's context.
 // ownOnly: this session's record or nothing, never another session's flag.
 function readMode(ownOnly = false) {
   const files = ownOnly ? [sessionStatePath] : [sessionStatePath, projectStatePath || statePath];
   for (const file of files) {
-    if (!file) continue;
-    try {
-      return fs.readFileSync(file, 'utf8').trim() || null;
-    } catch (e) {}
+    const mode = file && readModeFlag(file);
+    if (mode) return mode;
   }
   return null;
 }
