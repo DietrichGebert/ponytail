@@ -1,10 +1,10 @@
 // Pure helpers for the band: no `$`, so the tests call them directly.
 
-import { definitionRules } from './definition-search.mjs'
+import { CALL_NAME, definitionRules } from './definition-search.mjs'
 import { duration, elapsed, fmtTokens, parseCsv } from './board'
 import type { Band, Tokens } from './types'
 
-export { DEF_PATH_ENV, DEF_PATHS, GREP_DEFS } from './definition-search.mjs'
+export { DEF_PATH_ENV, DEF_PATHS, GREP_DEFS, callPattern, callerGrepArgs } from './definition-search.mjs'
 export { duration, elapsed, fmtTokens }
 
 // Same skip rules as ponytail-map.js: tests, vendored and generated code are not "reuse".
@@ -55,7 +55,7 @@ export function addedLines(before: string, after: string): string {
 // Known names the added code calls, skipping its own new definitions.
 export function callsIn(text: string, known: Map<string, string>, own: string[]): string[] {
   const names = new Set<string>()
-  for (const m of text.matchAll(/(?<![\w$])([A-Za-z_$][\w$]*)\s*\(/g)) {
+  for (const m of text.matchAll(CALL_NAME)) {
     const name = m[1] ?? ''
     if (known.has(name) && !own.includes(name) && !GENERIC.has(name.toLowerCase())) names.add(name)
   }
