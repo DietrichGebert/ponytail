@@ -11,6 +11,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { randomBytes } = require('crypto');
 const { isShellSafe } = require('../hooks/ponytail-config');
 
 const ROOT = path.join(__dirname, '..');
@@ -53,7 +54,17 @@ function readConfig(file) {
 
 function writeConfig(file, config) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(config, null, 2) + '\n', 'utf8');
+  const data = JSON.stringify(config, null, 2) + '\n';
+  // Write a sibling temp file with exclusive creation and rename into place so
+  // readers never observe a half-written config and symlinks are replaced.
+  const temp = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+  try {
+    fs.writeFileSync(temp, data, { encoding: 'utf8', flag: 'wx' });
+    fs.renameSync(temp, file);
+  } catch (error) {
+    try { fs.unlinkSync(temp); } catch (_) { /* Preserve the write error. */ }
+    throw error;
+  }
 }
 
 // The template's PONYTAIL_DIR placeholder becomes this checkout's absolute
