@@ -13,6 +13,7 @@ const root = path.join(__dirname, '..');
 // embedded in a shell command.
 const { DEFAULT_MODE, getDefaultMode, isShellSafe, writeDefaultMode } = require('../hooks/ponytail-config');
 const { getPonytailInstructions } = require('../hooks/ponytail-instructions');
+const { readMode } = require('../hooks/ponytail-runtime');
 assert.equal(isShellSafe('C:\\Users\\x\\.claude\\plugins\\ponytail\\hooks\\ponytail-statusline.ps1'), true);
 assert.equal(isShellSafe('/home/u/.claude/plugins/ponytail/hooks/ponytail-statusline.sh'), true);
 assert.equal(isShellSafe('/tmp/a"&calc.exe&"/x.sh'), false);
@@ -542,15 +543,17 @@ assert.equal(result.status, 0, result.stderr);
 output = JSON.parse(result.stdout);
 assert.match(output.hookSpecificOutput.additionalContext, /PONYTAIL MODE ACTIVE — level: full/);
 
-// Invalid regex → must not crash; fall back to injecting everywhere.
+// Invalid regex → must not crash, report the bad scope, and inject nothing:
+// falling back to "inject everywhere" would widen the scope the user asked to
+// narrow (#1540).
 result = run(
   'ponytail-subagent.js',
   { ...scopeEnv, PONYTAIL_SUBAGENT_MATCHER: '(' },
   JSON.stringify({ agent_type: 'anything' }),
 );
 assert.equal(result.status, 0, result.stderr);
-output = JSON.parse(result.stdout);
-assert.equal(output.hookSpecificOutput.hookEventName, 'SubagentStart');
+assert.equal(result.stdout, '', 'an invalid matcher must not inject into every subagent');
+assert.match(result.stderr, /invalid PONYTAIL_SUBAGENT_MATCHER/);
 
 // Catastrophic-backtracking matcher → must not hang the hook (#658); the
 // match is time-boxed and a timeout fails open and injects.
@@ -1031,6 +1034,77 @@ assert.equal(
   // Every other source still starts at the default level.
   for (const source of ['startup', 'resume', 'clear']) {
     assert.match(start(source).stdout, /PONYTAIL MODE ACTIVE — level: full/, `${source} must start at the default level`);
+  }
+}
+
+// #1540: a read that fails for a reason other than "absent" must be reported
+// with its path, not silently treated as an empty file.
+{
+  const warnings = [];
+  const realStderrWrite = process.stderr.write;
+  const realReadFileSync = fs.readFileSync;
+  const realLstatSync = fs.lstatSync;
+  process.stderr.write = (chunk) => { warnings.push(String(chunk)); return true; };
+
+  const accessError = (file) => {
+    const error = new Error('EACCES: permission denied, open ' + file);
+    error.code = 'EACCES';
+    error.path = String(file);
+    return error;
+  };
+
+  try {
+    // config.json exists but cannot be read: report it, still fall back to a default.
+    const readFailConfigDir = path.join(temp, 'read-fail-home', '.config');
+    const readFailConfig = path.join(readFailConfigDir, 'ponytail', 'config.json');
+    fs.mkdirSync(path.dirname(readFailConfig), { recursive: true });
+    fs.writeFileSync(readFailConfig, JSON.stringify({ defaultMode: 'lite' }));
+    const prevXdg = process.env.XDG_CONFIG_HOME;
+    process.env.XDG_CONFIG_HOME = readFailConfigDir;
+    fs.readFileSync = function (file, ...args) {
+      if (String(file) === readFailConfig) throw accessError(file);
+      return realReadFileSync.call(this, file, ...args);
+    };
+    try {
+      assert.equal(getDefaultMode(), DEFAULT_MODE);
+      assert.ok(
+        warnings.some(w => w.includes(readFailConfig) && w.includes('EACCES')),
+        'an unreadable config.json must be reported with its path',
+      );
+    } finally {
+      fs.readFileSync = realReadFileSync;
+      if (prevXdg === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = prevXdg;
+    }
+
+    // SKILL.md exists but cannot be read: report it, keep the built-in fallback.
+    warnings.length = 0;
+    fs.readFileSync = function (file, ...args) {
+      if (String(file).endsWith(path.join('skills', 'ponytail', 'SKILL.md'))) throw accessError(file);
+      return realReadFileSync.call(this, file, ...args);
+    };
+    try {
+      assert.match(getPonytailInstructions('full'), /PONYTAIL MODE ACTIVE/);
+      assert.ok(warnings.some(w => w.includes('SKILL.md') && w.includes('EACCES')), 'an unreadable SKILL.md must be reported');
+    } finally {
+      fs.readFileSync = realReadFileSync;
+    }
+
+    // The live mode flag exists but cannot be read: report it instead of "off".
+    warnings.length = 0;
+    fs.lstatSync = function (file, ...args) {
+      if (String(file).endsWith('.ponytail-active')) throw accessError(file);
+      return realLstatSync.call(this, file, ...args);
+    };
+    try {
+      assert.equal(readMode(), null);
+      assert.ok(warnings.some(w => w.includes('.ponytail-active') && w.includes('EACCES')), 'an unreadable mode flag must be reported');
+    } finally {
+      fs.lstatSync = realLstatSync;
+    }
+  } finally {
+    process.stderr.write = realStderrWrite;
+    fs.readFileSync = realReadFileSync;
+    fs.lstatSync = realLstatSync;
   }
 }
 
