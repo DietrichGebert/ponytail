@@ -1016,13 +1016,14 @@ assert.equal(
   const compactHome = path.join(temp, 'compact-home');
   const compactFlag = path.join(compactHome, '.claude', '.ponytail-active');
   const compactEnv = { HOME: compactHome, USERPROFILE: compactHome };
-  const start = (source) => run('ponytail-activate.js', compactEnv, JSON.stringify({ source }));
+  const start = (source) => run('ponytail-activate.js', compactEnv, JSON.stringify({ source, session_id: 'compact-session' }));
   const compact = () => start('compact');
 
   start('startup');
   run('ponytail-mode-tracker.js', compactEnv, JSON.stringify({ prompt: '/ponytail ultra' }));
   assert.match(compact().stdout, /PONYTAIL MODE ACTIVE — level: ultra/);
   assert.equal(fs.readFileSync(compactFlag, 'utf8'), 'ultra', 'compaction must keep the live level');
+  assert.equal(compact().stdout, '', 'a second compaction of the same ruleset emits nothing (#1454)');
 
   run('ponytail-mode-tracker.js', compactEnv, JSON.stringify({ prompt: 'stop ponytail' }));
   assert.equal(compact().stdout, '', 'compaction must not switch a stopped session back on');
