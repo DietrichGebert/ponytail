@@ -8,6 +8,11 @@
 //      - ~/.config/ponytail/config.json (macOS / Linux fallback)
 //      - %APPDATA%\ponytail\config.json (Windows fallback)
 //   3. 'full'
+//
+// Resolution order for the output language:
+//   1. PONYTAIL_LANGUAGE environment variable
+//   2. Config file language field
+//   3. English (no instruction added)
 
 const fs = require('fs');
 const path = require('path');
@@ -144,6 +149,19 @@ function getDefaultMode() {
 
   // 3. Default
   return DEFAULT_MODE;
+}
+
+// The language for ponytail's replies and report headings (#1631). Empty means
+// English, so the ruleset stays exactly as it was for everyone who sets nothing.
+function getLanguage() {
+  const env = process.env.PONYTAIL_LANGUAGE;
+  if (env !== undefined && env.trim()) return env.trim();
+  try {
+    const config = JSON.parse(fs.readFileSync(getConfigPath(), 'utf8').replace(/^\uFEFF/, ''));
+    return typeof config.language === 'string' ? config.language.trim() : '';
+  } catch (_) {
+    return '';
+  }
 }
 
 // Silence the pi "Ponytail loaded" startup toast while keeping ponytail active.
@@ -291,6 +309,7 @@ module.exports = {
   VALID_MODES,
   RUNTIME_MODES,
   getDefaultMode,
+  getLanguage,
   getConfigDir,
   getConfigPath,
   getClaudeDir,
