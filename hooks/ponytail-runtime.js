@@ -162,6 +162,26 @@ function writeHookOutput(event, mode, context = '') {
   writeOut(context);
 }
 
+const PENDING_DIR = 'ponytail-pending';
+const PENDING_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+// A band level pick waits in <claude dir>/ponytail-pending/<session id> for the session's
+// next prompt. A session that ends, is cleared, resumed or branched first never reads it
+// back, and a taken-back pick leaves an empty file, so they pile up one per abandoned
+// session (#1345). The tracker runs on every prompt: sweep the picks no session will read
+// again; the band cannot, its fs API has no delete.
+function sweepPendingModes(now = Date.now()) {
+  const dir = path.join(getClaudeDir(), PENDING_DIR);
+  let names;
+  try { names = fs.readdirSync(dir); } catch (e) { return; } // no pick ever written
+  for (const name of names) {
+    const file = path.join(dir, name);
+    try {
+      if (now - fs.statSync(file).mtimeMs > PENDING_MAX_AGE_MS) fs.unlinkSync(file);
+    } catch (e) { /* a session took it, or another sweep did */ }
+  }
+}
+
 module.exports = {
   clearMode,
   cursorRuleNotice,
@@ -173,5 +193,6 @@ module.exports = {
   isQoder,
   readMode,
   setMode,
+  sweepPendingModes,
   writeHookOutput,
 };
