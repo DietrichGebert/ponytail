@@ -384,6 +384,16 @@ test('the row takes bodyColumns only in the terminal, where a Button is as wide 
   }
 })
 
+test('off the terminal the compact row puts the buttons on their own line', async ($, on) => {
+  mock.clock(on)
+  mock.store(on)
+  for (const [surface, direction] of [['terminal', 'row'], ['vscode', 'column']] as const) {
+    const ui = await $.ui.mount({ plugin: 'ponytail', surface, ...BAND })
+    expect((await ui.find({ key: 'compact' }))?.props.flexDirection).toBe(direction)
+    await ui.unmount()
+  }
+})
+
 test('the details view has its line without empty rows, and off the terminal its columns share the row', async ($, on) => {
   mock.clock(on)
   mock.store(on)
