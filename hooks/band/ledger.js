@@ -413,7 +413,8 @@ if (require.main === module) main();
 async function main() {
   try {
     const input = JSON.parse(fs.readFileSync(0, 'utf8'));
-    if (input.indexThreads) await require('./threads').indexThreads(input.dir, input.projects);
+    if (input.board) atomicWrite(input.board, input.html);
+    else if (input.indexThreads) await require('./threads').indexThreads(input.dir, input.projects);
     else if (input.read && input.claimLegacy && input.project !== undefined) {
       const restored = adoptTask(input);
       if (restored.csv && input.projects) {

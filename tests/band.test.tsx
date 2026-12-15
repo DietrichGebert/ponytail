@@ -705,6 +705,41 @@ for (const fail of ['list', 'read', 'board'] as const) {
   })
 }
 
+test('a board over the 4 MiB write limit is written by the Node ledger writer', async ($, on) => {
+  // Every row is a task on the board: enough of them pass 1 MiB as a long history does.
+  const rows = Array.from({ length: 6000 }, (_, i) => `k${i},2026-01-01 00:00,/repo/shop,task ${i},1,1,1,1,1,,0,0,0,not run,full,m\n`).join('')
+  const boards: string[] = []
+  mock.clock(on)
+  mock.store(on)
+  on('env.get', ($, e) => ({ value: e.name === 'XDG_CONFIG_HOME' ? '/cfg' : undefined }))
+  on('session.repo', () => ({ value: { root: '/repo/shop' } }) as never)
+  on('session.id', () => ({ value: 's1' }))
+  on('session.turns', () => ({ value: 1 }))
+  on('session.usage', () => ({ value: { startedAt: 0, cost: { usd: 0.5 } } }) as never)
+  on('process.run', ($, e) => {
+    if (e.argv[0] !== 'node') return { value: { exitCode: 1, stdout: '', stderr: '' } } as never
+    const input = JSON.parse(e.init!.stdin!)
+    if (input.read) return { value: { exitCode: 0, stdout: JSON.stringify({ csv: '', changed: false }), stderr: '' } } as never
+    if (input.board) boards.push(input.board.split(/[\\/]/).pop())
+    return { value: { exitCode: 0, stdout: '', stderr: '' } } as never
+  })
+  on('fs.exists', ($, e) => ({ value: /[\\/]band$/.test(e.path) }))
+  on('fs.list', ($, e) => ({ value: /[\\/]band$/.test(e.path) ? [{ kind: 'file', name: 'shop.csv' }] : [] }) as never)
+  on('fs.read', ($, e) => /shop\.csv$/.test(e.path)
+    ? { value: `${CSV_HEADER}\n${rows}` }
+    : { deny: 'cannot read' } as never)
+  on('fs.write', ($, e) => /board\.html$/.test(e.path) ? { deny: 'over 4 MiB' } as never : { value: undefined })
+  const status: (string | undefined)[] = []
+  on('ui.status', ($, e) => { status.push(e.text); return { value: undefined } })
+  on('session.start', ($, e) => ({ cwd: e.cwd }))
+  on('turn.complete', () => ({ text: '' }))
+  await $.session.start({ cwd: '/repo/shop', surface: null } as never)
+  await $.turn.complete({ answer: '', durationMs: 1000, usage: undefined } as never)
+  expect(boardHtml([], 0).length).toBeLessThan(1024 * 1024)
+  expect(boards).toEqual(['board.html'])
+  expect(status).not.toContain('ponytail band: could not write the board')
+})
+
 for (const [scenario, opts, warning] of [
   ['an empty session', { usd: 0 }, undefined],
   ['a failed board write', { usd: 0.5, fail: 'board' }, 'ponytail band: could not write the board'],

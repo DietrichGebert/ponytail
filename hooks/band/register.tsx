@@ -234,7 +234,13 @@ async function writeBoard($: EngineInterface, dir: string) {
   const texts = await Promise.all(names.map(name => $.fs.read(`${dir}/${name}`)))
   const file = `${dir}/board.html`
   const metadata = await $.fs.read(`${dir}/board-threads.json`).catch(() => '')
-  await $.fs.write(file, boardHtml(texts.flatMap(tasksFrom), await $.clock.now(), metadata))
+  const html = boardHtml(texts.flatMap(tasksFrom), await $.clock.now(), metadata)
+  // $.fs.write refuses files over 4 MiB and a long history passes that, so Node writes a big board.
+  if (html.length < 1024 * 1024) await $.fs.write(file, html)
+  else {
+    const written = await $.process.run(['node', ledgerWriter], { stdin: JSON.stringify({ board: file, html }) })
+    if (written.exitCode !== 0) throw new Error(written.stderr || 'board writer failed')
+  }
   return file
 }
 
