@@ -132,7 +132,7 @@ assert.equal(merged.added, 1);
 assert.equal(merged.text.split('\n')[0], CSV_HEADER);
 assert.equal(mergeRows('', [row], new Set(['abcd1234'])).added, 0, 'a session in another project file is not imported again');
 
-// End to end: transcripts under CLAUDE_CONFIG_DIR, the ledger under XDG_CONFIG_HOME.
+// End to end: transcripts under CLAUDE_CONFIG_DIR, the ledger under XDG_STATE_HOME.
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'ponytail-import-'));
 const projects = path.join(temp, 'claude', 'projects', '-work-shop');
 const firstId = 'abcd1234-1111-4111-8111-111111111111';
@@ -160,9 +160,10 @@ for (const [unmarked, marked] of [[projects, worktree], [worktree, projects]]) {
   fs.writeFileSync(path.join(unmarked, name), jsonl(legacy.map(withCwd)));
   fs.writeFileSync(path.join(marked, name), jsonl([withCwd({ type: 'user', turnOrigin: 'automation' })]));
 }
-const env = { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME };
+const env = { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, XDG_STATE_HOME: process.env.XDG_STATE_HOME };
 process.env.CLAUDE_CONFIG_DIR = path.join(temp, 'claude');
 process.env.XDG_CONFIG_HOME = path.join(temp, 'config');
+process.env.XDG_STATE_HOME = path.join(temp, 'config');
 try {
   assert.deepEqual(run(), { sessions: 1, added: 1 }, 'the typed session is imported, the automated one is not');
   const ledger = path.join(temp, 'config', 'ponytail', 'band', 'shop.csv');
@@ -198,6 +199,7 @@ try {
   // The live hook can finish in a worktree file just before the importer gets the directory lock.
   const liveDir = path.join(temp, 'live-first', 'ponytail', 'band');
   process.env.XDG_CONFIG_HOME = path.join(temp, 'live-first');
+  process.env.XDG_STATE_HOME = path.join(temp, 'live-first');
   const mkdtemp = fs.mkdtempSync;
   fs.mkdtempSync = (...args) => {
     fs.mkdtempSync = mkdtemp;
@@ -213,6 +215,7 @@ try {
   }
 
   process.env.XDG_CONFIG_HOME = path.join(temp, 'config');
+  process.env.XDG_STATE_HOME = path.join(temp, 'config');
   const legacyId = 'feed0000-1111';
   const legacyFile = legacyId + '.jsonl';
   fs.writeFileSync(path.join(projects, legacyFile), jsonl(separateReplies(legacy, legacyId).map(withCwd)));

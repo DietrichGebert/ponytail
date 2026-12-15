@@ -413,6 +413,8 @@ if (require.main === module) main();
 async function main() {
   try {
     const input = JSON.parse(fs.readFileSync(0, 'utf8'));
+    // Older versions kept the band next to the config; copy that history once (#1457).
+    if (input.legacyDir) require('../ponytail-band-dir').migrateBandDir(input.legacyDir, input.dir || path.dirname(input.file));
     if (input.indexThreads) await require('./threads').indexThreads(input.dir, input.projects);
     else if (input.read && input.claimLegacy && input.project !== undefined) {
       const restored = adoptTask(input);

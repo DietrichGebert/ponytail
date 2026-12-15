@@ -1309,3 +1309,20 @@ test('worktree copies keep the first origin, repository and each distinct worker
     assert.deepEqual([chat.agents[1].tokens, chat.agents[1].turns], [7, 1]);
   }
 });
+
+test('a migrate request copies the old config ledger into the state folder', async t => {
+  const dir = tempDir(t);
+  const from = path.join(dir, 'config', 'ponytail', 'band');
+  const to = path.join(dir, 'state', 'ponytail', 'band');
+  fs.mkdirSync(from, { recursive: true });
+  fs.writeFileSync(path.join(from, 'shop.csv'), HEADER + '\nold,1');
+  fs.writeFileSync(path.join(from, 'board-threads.json'), '{}');
+  fs.mkdirSync(to, { recursive: true });
+  fs.writeFileSync(path.join(to, 'shop.csv'), HEADER + '\nnew,2');
+  const projects = path.join(dir, 'projects');
+  fs.mkdirSync(projects, { recursive: true });
+  await runWriter({ legacyDir: from, dir: to, indexThreads: true, projects });
+  assert.equal(fs.readFileSync(path.join(to, 'shop.csv'), 'utf8'), HEADER + '\nnew,2', 'a newer ledger is not overwritten');
+  assert.equal(fs.readFileSync(path.join(to, 'board-threads.json'), 'utf8'), '{}');
+  assert.equal(fs.readFileSync(path.join(from, 'shop.csv'), 'utf8'), HEADER + '\nold,1', 'the old folder is left in place');
+});
