@@ -29,14 +29,25 @@ function inject() {
   }
 }
 
-// A bad regex must never crash the hook; treat it as "no matcher" and inject.
+// A bad regex must never crash the hook, but it must not widen the scope to
+// every subagent either: report it and inject nothing (#1540).
 let matcherRe = null;
+let matcherError = null;
 try {
   if (process.env.PONYTAIL_SUBAGENT_MATCHER) {
     matcherRe = new RegExp(process.env.PONYTAIL_SUBAGENT_MATCHER, 'i');
   }
 } catch (e) {
-  matcherRe = null;
+  matcherError = e;
+}
+
+if (matcherError) {
+  try {
+    process.stderr.write('ponytail: invalid PONYTAIL_SUBAGENT_MATCHER: ' + matcherError.message + '\n');
+  } catch (e) {
+    // A closed stderr must not turn a bad matcher into a hook failure.
+  }
+  process.exit(0);
 }
 
 // No matcher → keep the original synchronous, stdin-independent path. On Windows

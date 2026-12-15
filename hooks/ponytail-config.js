@@ -36,6 +36,17 @@ function normalizePersistedMode(mode) {
 // The flag holds one mode, with room for whitespace from older writers.
 const MAX_MODE_BYTES = 64;
 
+// An absent file is normal; any other read error is not. Report it with its path
+// instead of silently swapping the configured mode or instructions (#1540).
+function warnReadFailure(error, file) {
+  if (!error || !error.code || error.code === 'ENOENT') return;
+  try {
+    process.stderr.write('ponytail: could not read ' + file + ': ' + (error.message || error.code) + '\n');
+  } catch (_) {
+    // A closed stderr must not turn a read failure into a hook failure.
+  }
+}
+
 function readModeFlag(file) {
   let fd;
   try {
@@ -53,7 +64,8 @@ function readModeFlag(file) {
     const count = fs.readSync(fd, bytes, 0, bytes.length, 0);
     if (count > MAX_MODE_BYTES || BigInt(count) !== opened.size) return null;
     return normalizePersistedMode(bytes.toString('utf8', 0, count));
-  } catch (_) {
+  } catch (error) {
+    warnReadFailure(error, file);
     return null;
   } finally {
     if (fd !== undefined) fs.closeSync(fd);
@@ -130,8 +142,8 @@ function getDefaultMode() {
   }
 
   // 2. Config file
+  const configPath = getConfigPath();
   try {
-    const configPath = getConfigPath();
     // Strip UTF-8 BOM (common on Windows-saved files) so JSON.parse doesn't choke
     const config = JSON.parse(fs.readFileSync(configPath, 'utf8').replace(/^\uFEFF/, ''));
     const configMode = normalizeMode(config.defaultMode);
@@ -139,7 +151,8 @@ function getDefaultMode() {
       return configMode;
     }
   } catch (e) {
-    // Config file doesn't exist or is invalid — fall through
+    // An absent or invalid file falls through; an unreadable one is reported (#1540).
+    warnReadFailure(e, configPath);
   }
 
   // 3. Default
@@ -301,6 +314,7 @@ module.exports = {
   normalizeMode,
   normalizeConfigMode,
   normalizePersistedMode,
+  warnReadFailure,
   readModeFlag,
   writeModeFlag,
   isDeactivationCommand,
