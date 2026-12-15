@@ -167,6 +167,22 @@ describe('board', () => {
     expect(page.indexOf('id="stream"') < page.indexOf('class="grid2"')).toBe(true)
   })
 
+  test('a verified thread status becomes a badge on its card, unknown ones stay blank', () => {
+    const html = boardHtml(tasksFrom(CSV), 0, JSON.stringify({
+      a: { kind: 'chat', status: 'waiting', statusAt: 123 },
+      b: { status: 'bogus' },
+    }))
+    const tasks = dataOf(html).tasks
+    expect(tasks.map((t: { status?: string }) => t.status)).toEqual(['waiting', undefined])
+    expect(html).not.toContain('"statusAt"')
+    for (const label of ['Running', 'Waiting for input', 'Completed']) expect(html).toContain(label)
+    expect(html).toContain('.pill.waiting')
+    expect(html).toContain('.pill.run')
+    expect(html).toContain('tr.needs-input td')
+    expect(html).toContain('statusOf(item.rows)')
+    expect(html).toContain('side-status')
+  })
+
   test('the board carries every task as data no name can break out of', () => {
     const html = boardHtml(tasksFrom(CSV), Date.UTC(2026, 9, 15, 12, 0))
     const data = dataOf(html)

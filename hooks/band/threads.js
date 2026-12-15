@@ -83,6 +83,60 @@ function origin(file, id) {
   return info;
 }
 
+// What Claude is doing, from the transcript's last step: still answering, stopped for the user
+// (a question tool, a tool call nobody approved, or a final question), or done with the turn.
+// shortcut: only the last 1 MiB is read and a pending tool (or a message with no stop_reason)
+// older than two minutes reads as stopped, so a tool that legitimately runs longer is
+// mislabelled until its result lands; read the tail again when that bites.
+function lastStatus(file) {
+  let fd;
+  try {
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!stat?.isFile() || !stat.size) return;
+    fd = fs.openSync(file, 'r');
+    const start = Math.max(0, stat.size - 1024 * 1024);
+    const buf = Buffer.alloc(stat.size - start);
+    if (fs.readSync(fd, buf, 0, buf.length, start) !== buf.length) return;
+    let text = buf.toString('utf8');
+    if (start) text = text.slice(text.indexOf('\n') + 1);
+    const lines = text.split('\n');
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (!lines[i].startsWith('{')) continue;
+      let r;
+      try { r = JSON.parse(lines[i]); } catch { continue; }
+      if (!r || r.isSidechain || r.isMeta) continue;
+      const at = Date.parse(r.timestamp);
+      const statusAt = Number.isFinite(at) ? at : undefined;
+      const raw = r.message?.content;
+      const blocks = Array.isArray(raw) ? raw : [];
+      if (r.type === 'user') {
+        // A fresh prompt or a tool result both mean Claude still owes the next step.
+        if (blocks.some(b => b?.type === 'tool_result') || typeof raw === 'string'
+          || blocks.some(b => b?.type === 'text')) return { status: 'running', statusAt };
+        continue;
+      }
+      if (r.type !== 'assistant' || r.message?.model === '<synthetic>') continue;
+      const tools = blocks.filter(b => b?.type === 'tool_use').map(b => b?.name);
+      if (tools.length) {
+        if (tools.includes('AskUserQuestion') || tools.includes('ExitPlanMode')) return { status: 'waiting', statusAt };
+        // A pending tool call is executing, unless it has sat unanswered: approval writes nothing more.
+        return { status: statusAt !== undefined && Date.now() - statusAt > 120000 ? 'waiting' : 'running', statusAt };
+      }
+      if (r.message?.stop_reason === 'tool_use') return { status: 'running', statusAt };
+      // No stop_reason yet means the message is still being written; an old one whose writer
+      // never recorded it is a finished turn, judged by its text below.
+      if (r.message?.stop_reason == null && (statusAt === undefined || Date.now() - statusAt <= 120000)) {
+        return { status: 'running', statusAt };
+      }
+      const body = (typeof raw === 'string' ? raw
+        : blocks.filter(b => b?.type === 'text').map(b => b.text || '').join('')).trim();
+      const waiting = /[?][\s`*_~"')\]]*$/.test(body);
+      return { status: waiting ? 'waiting' : 'done', statusAt };
+    }
+  } catch { /* A transcript still being written has no readable last step. */ }
+  finally { if (fd !== undefined) fs.closeSync(fd); }
+}
+
 function applyDesktop(info, chat, roots) {
   if (!chat) return;
   if (chat.from) {
@@ -101,6 +155,11 @@ function activity(dir, id, agents, logs, live) {
   if (info.kind !== 'chat' && run && /--.+--.+--\d+$/.test(path.basename(dir))) {
     info.batch = run[1];
     if (run[2]) info.parent = run[2];
+  }
+  const state = lastStatus(path.join(dir, id + '.jsonl'));
+  if (state) {
+    info.status = state.status;
+    if (state.statusAt !== undefined) info.statusAt = state.statusAt;
   }
   const session = path.join(dir, id), sub = path.join(session, 'subagents');
   if (!fs.lstatSync(session, { throwIfNoEntry: false })?.isDirectory() ||
@@ -135,6 +194,10 @@ function merge(a, b) {
   const confirmed = !b.kind && a?.kind && (a.firstTurn === b.firstTurn || a.firstTurn === undefined);
   if (a?.kind === 'child' || (b.kind !== 'child' && (earlier || confirmed))) {
     b = { ...b, firstTurn: a.firstTurn ?? b.firstTurn, kind: a.kind };
+  }
+  // A worktree copy can hold an older last step than another copy of the same chat.
+  if (a?.status && (!b.status || (a.statusAt ?? 0) > (b.statusAt ?? 0))) {
+    b = { ...b, status: a.status, ...(a.statusAt !== undefined ? { statusAt: a.statusAt } : {}) };
   }
   if (!Array.isArray(a?.agents) || !b.agents) return { ...a, ...b };
   const agents = new Map(a.agents.filter(worker => worker?.id).map(worker => [worker.id, worker]));
