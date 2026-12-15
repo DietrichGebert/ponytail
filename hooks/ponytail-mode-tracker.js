@@ -17,6 +17,7 @@ const {
   isQoder,
   readMode,
   setMode,
+  sweepPendingModes,
   writeHookOutput,
 } = require('./ponytail-runtime');
 const { getPonytailInstructions } = require('./ponytail-instructions');
@@ -27,6 +28,8 @@ let done = false;
 function finish() {
   if (done) return;
   done = true;
+  // Picks abandoned by sessions that never sent their next prompt (#1345).
+  sweepPendingModes();
   try {
     // Strip UTF-8 BOM some shells prepend when piping (breaks JSON.parse)
     const data = JSON.parse(input.replace(/^\uFEFF/, ''));

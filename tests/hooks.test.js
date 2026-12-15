@@ -1034,4 +1034,26 @@ assert.equal(
   }
 }
 
+// A band level pick waits in <claude dir>/ponytail-pending/<session id> for the session's
+// next prompt. A session that ends, is cleared, resumed or branched first never reads it
+// back, so the files pile up one per abandoned session (#1345). The tracker runs on every
+// prompt: sweep picks older than a day, keep the recent ones.
+{
+  const sweepHome = path.join(temp, 'pending-sweep-home');
+  const sweepDir = path.join(sweepHome, '.claude', 'ponytail-pending');
+  const sweepEnv = { HOME: sweepHome, USERPROFILE: sweepHome };
+  fs.mkdirSync(sweepDir, { recursive: true });
+  const stalePick = path.join(sweepDir, 'abandoned-session');
+  const freshPick = path.join(sweepDir, 'live-session');
+  fs.writeFileSync(stalePick, 'ultra');
+  fs.writeFileSync(freshPick, 'lite');
+  const dayAndHourAgo = new Date(Date.now() - 25 * 60 * 60 * 1000);
+  fs.utimesSync(stalePick, dayAndHourAgo, dayAndHourAgo);
+
+  run('ponytail-mode-tracker.js', sweepEnv, JSON.stringify({ prompt: 'hello' }));
+
+  assert.equal(fs.existsSync(stalePick), false, 'a pick older than a day must be swept (#1345)');
+  assert.equal(fs.existsSync(freshPick), true, 'a recent pick must be kept for its session (#1345)');
+}
+
 console.log('hook compatibility checks passed');
