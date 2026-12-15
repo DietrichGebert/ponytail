@@ -42,7 +42,7 @@ export function tasksFrom(text: string): Task[] {
 }
 
 type Worker = { started?: string, turns?: number, tokens?: number, agentMinutes?: number, id: string, agentType?: string, description?: string, model?: string, parentAgentId?: string }
-type Activity = { kind?: string, project?: string, title?: string, agents?: Worker[], batch?: string, parent?: string }
+type Activity = { kind?: string, project?: string, title?: string, agents?: Worker[], batch?: string, parent?: string, status?: string }
 type Thread = Task & Activity & { id?: string, snapshots?: Task[] }
 
 // Only a unique transcript can expand an old eight-character ID. Never join chats by title or time.
@@ -55,9 +55,10 @@ function threads(tasks: Task[], metadata: string): Thread[] {
       result.push(others.length ? { ...main, snapshots: others } : main)
       continue
     }
-    const { kind, project, title, batch, parent, agents, savedKey, savedTotals } = index[id] ?? {}
+    const { kind, project, title, batch, parent, agents, savedKey, savedTotals, status } = index[id] ?? {}
     const thread: Thread = { ...main, id }
     if (kind === 'chat' || kind === 'child' || kind === 'automated') thread.kind = kind
+    if (status === 'running' || status === 'waiting' || status === 'done') thread.status = status
     if (typeof project === 'string' && project) thread.project = project
     if (typeof title === 'string' && title) thread.name = title
     if (typeof parent === 'string' && parent) thread.parent = parent
@@ -95,11 +96,11 @@ const day = (ms: number) => {
 // Project colours, in sidebar order; the share card carries a gradient for each.
 const PALETTE = ['#5fe08a', '#7c8cff', '#2fd4c0', '#ff8a3d', '#ff6fb5', '#ffd166', '#4cc3ff', '#b26bff']
 
-const LIGHT = 'color-scheme:light;--bg:#f5f5f3;--panel:#fff;--card:#fff;--line:#ebeae6;--line2:#dedcd6;--text:#1d1c1a;--muted:#77756f;--faint:#a9a7a0;--track:#f2f1ed;--segOn:#fff;--tip:#1d1c1a;--tipText:#fff;--ok:#2f7d3b;--okbg:#e8f5e9;--bad:#b4401b;--badbg:#fcebe4;--warn:#946200;--warnbg:#fbf2d7;--nonebg:#f2f1ed;--empty:#eeede9;--tint:.12;--glow:.45;--shadow:0 1px 2px rgba(25,25,15,.05)'
+const LIGHT = 'color-scheme:light;--bg:#f5f5f3;--panel:#fff;--card:#fff;--line:#ebeae6;--line2:#dedcd6;--text:#1d1c1a;--muted:#77756f;--faint:#a9a7a0;--track:#f2f1ed;--segOn:#fff;--tip:#1d1c1a;--tipText:#fff;--ok:#2f7d3b;--okbg:#e8f5e9;--bad:#b4401b;--badbg:#fcebe4;--warn:#946200;--warnbg:#fbf2d7;--run:#4059d9;--runbg:#e7eafc;--nonebg:#f2f1ed;--empty:#eeede9;--tint:.12;--glow:.45;--shadow:0 1px 2px rgba(25,25,15,.05)'
 const MONO_CSS = '"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace'
 
 // Dark is the default; light (chosen, or the system's when "system" is chosen) keeps the same layout.
-const CSS = `:root{color-scheme:dark;--bg:#060606;--panel:#0c0c0c;--card:linear-gradient(180deg,#0f0f0f,#090909);--line:#1c1c1b;--line2:#262624;--text:#f3f2ee;--muted:#8d8b84;--faint:#5e5c55;--track:#141413;--segOn:#1f1f1d;--tip:#050505;--tipText:#f3f2ee;--ok:#5fe08a;--okbg:#122016;--bad:#ff6b5b;--badbg:#2a1210;--warn:#f1c96b;--warnbg:#2a2412;--nonebg:#161615;--empty:#151514;--tint:.2;--glow:1;--shadow:inset 0 1px 0 rgba(255,255,255,.035),0 20px 50px rgba(0,0,0,.35)}
+const CSS = `:root{color-scheme:dark;--bg:#060606;--panel:#0c0c0c;--card:linear-gradient(180deg,#0f0f0f,#090909);--line:#1c1c1b;--line2:#262624;--text:#f3f2ee;--muted:#8d8b84;--faint:#5e5c55;--track:#141413;--segOn:#1f1f1d;--tip:#050505;--tipText:#f3f2ee;--ok:#5fe08a;--okbg:#122016;--bad:#ff6b5b;--badbg:#2a1210;--warn:#f1c96b;--warnbg:#2a2412;--run:#7c8cff;--runbg:#141a33;--nonebg:#161615;--empty:#151514;--tint:.2;--glow:1;--shadow:inset 0 1px 0 rgba(255,255,255,.035),0 20px 50px rgba(0,0,0,.35)}
 :root[data-theme=light]{${LIGHT}}
 @media (prefers-color-scheme:light){:root[data-theme=system]{${LIGHT}}}
 *{box-sizing:border-box}html,body{margin:0}body{background:var(--bg);color:var(--text);font:14px/1.5 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;-webkit-font-smoothing:antialiased}
@@ -130,6 +131,7 @@ const CSS = `:root{color-scheme:dark;--bg:#060606;--panel:#0c0c0c;--card:linear-
 #title{overflow-wrap:anywhere;outline-offset:3px}.top>div:first-child{min-width:0}
 
 .dot{width:8px;height:8px;border-radius:50%;flex:none;background:var(--c);box-shadow:0 0 10px var(--c)}
+.side-status{margin-left:2px}
 .side-foot{margin-top:auto;display:flex;align-items:center;gap:10px;font-size:12px;color:var(--faint);padding:12px 2px 0 10px;border-top:1px solid var(--line)}.foot-text{flex:1;min-width:0}.foot-sep{width:1px;align-self:stretch;margin:4px 0;background:var(--line)}
 .theme{display:grid;place-items:center;width:34px;height:34px;flex:none;border:0;border-radius:9px;background:transparent;color:var(--muted);cursor:pointer}.theme:hover{background:var(--track);color:var(--text)}.theme svg{display:none}.theme[data-choice=system] .i-system,.theme[data-choice=light] .i-light,.theme[data-choice=dark] .i-dark{display:block}
 main{padding:26px 32px 56px;min-width:0;max-width:1400px;width:100%;margin:0 auto}
@@ -190,6 +192,8 @@ td.name{white-space:normal;min-width:140px;width:100%;max-width:0}.task{overflow
 .pill{display:inline-flex;align-items:center;gap:6px;font-size:12px;padding:3px 9px;border-radius:999px;background:var(--nonebg);color:var(--muted)}
 .pill i{width:6px;height:6px;border-radius:50%;background:currentColor}
 .pill.ok{background:var(--okbg);color:var(--ok)}.pill.bad{background:var(--badbg);color:var(--bad)}.pill.warn{background:var(--warnbg);color:var(--warn)}
+.pill.run{background:var(--runbg);color:var(--run)}.pill.waiting{background:var(--warnbg);color:var(--warn)}.pill.done{background:var(--okbg);color:var(--ok)}
+tr.needs-input td{background:var(--warnbg)}
 td.empty{text-align:center;color:var(--faint);padding:32px}
 .heat{padding:20px 22px}.heat .sub{margin:2px 0 14px}
 #heat{display:block;width:100%;height:auto}.cell-empty{fill:var(--empty)}.glow-cell{opacity:calc(var(--glow) * .45)}.day{fill:var(--faint);font:12px ${MONO_CSS}}
@@ -337,6 +341,15 @@ const APP = `(function () {
         var dot = h('span', 'dot'); dot.style.setProperty('--c', colorOf(item.label)); label.append(dot)
       }
       label.append(h('span', 'name', item.label))
+      if (['chat', 'child', 'session'].includes(item.kind)) {
+        var liveStatus = statusOf(item.rows)
+        if (liveStatus === 'waiting' || liveStatus === 'running') {
+          var liveDot = h('span', 'dot side-status'); liveDot.setAttribute('aria-hidden', 'true')
+          liveDot.style.setProperty('--c', liveStatus === 'waiting' ? 'var(--warn)' : 'var(--run)')
+          label.append(liveDot)
+          label.setAttribute('aria-label', item.label + (liveStatus === 'waiting' ? ', waiting for input' : ', running'))
+        }
+      }
       var amount = children.length
       if (item.kind === 'home' || item.kind === 'project') amount = threadCount(inDays(item.rows, keys))
       if (item.kind === 'all') amount = active.size
@@ -484,6 +497,19 @@ const APP = `(function () {
     var p = h('span', 'pill ' + kind); p.append(h('i'), document.createTextNode(text || 'not run')); return p
   }
 
+  // What Claude is doing on a thread, from its transcript's last step. Waiting outranks running
+  // when a thread groups several sessions, so the one needing the user wins the badge.
+  var STATUS = { running: ['run', 'Running'], waiting: ['waiting', 'Waiting for input'], done: ['done', 'Completed'] }
+  function statusOf(rows) {
+    if (rows.some(function (t) { return t.status === 'waiting' })) return 'waiting'
+    if (rows.some(function (t) { return t.status === 'running' })) return 'running'
+    return rows.some(function (t) { return t.status === 'done' }) ? 'done' : undefined
+  }
+  function statusBadge(t) {
+    var s = STATUS[t.status]; if (!s) return null
+    var p = h('span', 'pill ' + s[0]); p.append(h('i'), document.createTextNode(s[1])); return p
+  }
+
   function stats(t) {
     return h('span', 'stats', time(t.agentMinutes * 60000) + ' · ' + money(t.cost) + ' · ' + tok(t.tokens) + ' tokens · ' + plural(t.turns, 'turn'))
   }
@@ -498,7 +524,7 @@ const APP = `(function () {
     var main = rows[0], agents = rows.flatMap(function (t) { return t.agents || [] })
     var tests = rows.every(function (t) { return t.tests === main.tests }) ? main.tests : 'mixed'
     var model = rows.every(function (t) { return t.model === main.model }) ? main.model : ''
-    return { name: item.label, node: item, project: main.project, started: first(rows), model: model,
+    return { name: item.label, node: item, project: main.project, started: first(rows), model: model, status: statusOf(rows),
       turns: total(rows, function (t) { return t.turns }), agentMinutes: total(rows, function (t) { return t.agentMinutes }),
       tokens: total(rows, METRICS.tokens.pick), cost: costSummary(rows).total, tests: tests, level: main.level,
       snapshots: main.snapshots, runs: item.kind === 'batch' && rows.length, agents: agents.length ? agents : undefined }
@@ -540,7 +566,7 @@ const APP = `(function () {
     }
     var max = Math.max.apply(null, list.map(function (t) { return t.agentMinutes })) || 1
     list.forEach(function (t) {
-      var tr = h('tr'), name = h('td', 'name'), bar = h('div', 'bar'), tests = h('td')
+      var tr = h('tr', t.status === 'waiting' ? 'needs-input' : ''), name = h('td', 'name'), bar = h('div', 'bar'), tests = h('td')
       var parts = [t.project, shortDate(t.started.slice(0, 10)) + ', ' + t.started.slice(11), t.model && modelName(t.model)]
       if (t.agents) parts.push(plural(t.agents.length, 'subagent'))
       if (t.runs) parts.push(plural(t.runs, 'run'))
@@ -556,7 +582,9 @@ const APP = `(function () {
         }
       }
       task.title = task.textContent; bar.style.setProperty('--c', colorOf(t.project)); bar.style.width = Math.max(4, t.agentMinutes / max * 100) + '%'
-      name.append(task, h('div', 'sub', parts.filter(Boolean).join(' · ')), bar)
+      var sub = h('div', 'sub', parts.filter(Boolean).join(' · ')), badge = statusBadge(t)
+      if (badge) sub.append(sub.textContent ? document.createTextNode(' · ') : '', badge)
+      name.append(task, sub, bar)
       tests.append(t.runs || !t.tests && t.level === 'import' ? h('span', 'sub', '–') : pill(t.tests))
       tr.append(name, h('td', 'r num', time(t.agentMinutes * 60000)), h('td', 'r num', money(t.cost)), h('td', 'r num', tok(t.tokens)), h('td', 'r num', String(t.turns)), tests)
       for (var i = 1; i < 5; i++) tr.cells[i].dataset.label = byId('item').parentNode.cells[i].textContent
