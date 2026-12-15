@@ -1034,4 +1034,34 @@ assert.equal(
   }
 }
 
+// #1419: statuslineNudge: false is an explicit decline, so the setup hint stays
+// silent even before the once-only flag exists.
+{
+  const declineHome = path.join(temp, 'decline-home');
+  const declineClaude = path.join(temp, 'decline-claude');
+  const declineConfigHome = path.join(temp, 'decline-config');
+  fs.mkdirSync(path.join(declineConfigHome, 'ponytail'), { recursive: true });
+  fs.writeFileSync(
+    path.join(declineConfigHome, 'ponytail', 'config.json'),
+    JSON.stringify({ statuslineNudge: false }),
+  );
+  const declined = run('ponytail-activate.js', {
+    HOME: declineHome,
+    USERPROFILE: declineHome,
+    CLAUDE_CONFIG_DIR: declineClaude,
+    XDG_CONFIG_HOME: declineConfigHome,
+    PONYTAIL_DEFAULT_MODE: 'lite',
+  });
+  assert.equal(declined.status, 0, declined.stderr);
+  assert.ok(
+    !declined.stdout.includes('STATUSLINE SETUP NEEDED'),
+    'statuslineNudge: false must suppress the setup nudge (#1419)',
+  );
+  assert.equal(
+    fs.existsSync(path.join(declineClaude, '.ponytail-statusline-nudged')),
+    false,
+    'an explicit decline must not record the hint as seen',
+  );
+}
+
 console.log('hook compatibility checks passed');

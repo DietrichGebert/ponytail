@@ -180,6 +180,17 @@ function getHideStatus() {
   }
 }
 
+// The statusline setup hint is one-shot, but an explicit decline survives a
+// read-only config dir and says what the user meant (#1419).
+function getStatuslineNudge() {
+  try {
+    const config = JSON.parse(fs.readFileSync(getConfigPath(), 'utf8').replace(/^\uFEFF/, ''));
+    return config.statuslineNudge !== false;
+  } catch (_) {
+    return true;
+  }
+}
+
 // realpath also detects link loops. For a first save, follow links to the missing leaf.
 function configWriteTarget(file) {
   try { return fs.realpathSync.native(file); }
@@ -297,6 +308,7 @@ module.exports = {
   getQoderDir,
   getHideStatus,
   getQuietStartup,
+  getStatuslineNudge,
   isShellSafe,
   normalizeMode,
   normalizeConfigMode,
