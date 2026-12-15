@@ -532,8 +532,8 @@ export const register: Register = (on, options) => {
     const hasOpen = b.openCallers.length > 0
 
     if (!b.details) {
-      return stack(
-        <Box flexDirection="row" alignItems="center" gap={2} width={width}>
+      const stats = (
+        <>
           {/* A click opens the four levels: one click, one turn, no stops on levels nobody wanted. */}
           <Button key="level" plain onPress={toggle}>
             <Text color={b.level === 'off' ? 'inactive' : 'suggestion'}>●</Text> {b.level}
@@ -548,11 +548,30 @@ export const register: Register = (on, options) => {
               {testsText}
             </Text>
           )}
-          <Box flexGrow={1} />
+        </>
+      )
+      const actions = (
+        <>
           <Button key="review" plain label="Review" onPress={review} />
           <Button key="audit" plain label="Audit" onPress={audit} />
           <Button key="board" plain label="Board" onPress={board} />
           <Button key="details" plain label="Details" onPress={toggle} />
+        </>
+      )
+      // A graphical surface draws Buttons wider than their cells, so one row wraps the last button onto its own line (#1562).
+      if (width === undefined) {
+        return stack(
+          <Box key="compact" flexDirection="column">
+            <Box flexDirection="row" alignItems="center" gap={2}>{stats}</Box>
+            <Box flexDirection="row" alignItems="center" gap={2}>{actions}</Box>
+          </Box>
+        )
+      }
+      return stack(
+        <Box key="compact" flexDirection="row" alignItems="center" gap={2} width={width}>
+          {stats}
+          <Box flexGrow={1} />
+          {actions}
         </Box>
       )
     }
