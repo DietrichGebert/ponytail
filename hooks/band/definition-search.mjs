@@ -15,6 +15,18 @@ const DEFS = [
 // Lines worth a closer look; the per-language regexes above decide.
 export const GREP_DEFS = '^[[:space:]]*(export|async|def|class|function|func|pub|fn)[[:space:]]'
 
+// Call-site names matching DEFS, including JS $ and Ruby ?/! suffixes.
+export const CALL_NAME = /(?<![\w$])([A-Za-z_$][\w$]*[?!]?)\s*\(/g
+
+// Literal word search: a regex grep treats trailing $ (e.g. foo$) as end-of-line.
+/** @param {string} name */
+export const callerGrepArgs = (name) => ['git', 'grep', '-I', '--untracked', '-nwF', '-e', name]
+
+// Escape all regex metacharacters (e.g. $ in JS, ? in Ruby) before matching calls.
+/** @param {string} name */
+export const callPattern = (name) =>
+  new RegExp(`(?<![\\w$])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\(`)
+
 // These are the band's case-sensitive globs even when the calling shell treats paths differently.
 export const DEF_PATH_ENV = { GIT_LITERAL_PATHSPECS: '0', GIT_ICASE_PATHSPECS: '0' }
 

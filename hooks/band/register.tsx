@@ -12,6 +12,8 @@ import {
   NO_TOKENS,
   addTokens,
   addedLines,
+  callPattern,
+  callerGrepArgs,
   callsIn,
   csvRow,
   defsIn,
@@ -446,10 +448,10 @@ export const register: Register = (on, options) => {
     const stillRemoved: string[] = []
     const open: string[] = []
     for (const name of removed) {
-      const grep = await $.process.run(['git', 'grep', '-I', '--untracked', '-nw', '-e', name]).catch(() => undefined)
+      const grep = await $.process.run(callerGrepArgs(name)).catch(() => undefined)
       const rows = hits(grep?.stdout ?? '')
       if (rows.some(r => defsIn(r.file, r.text.trimStart()).includes(name))) continue
-      const call = new RegExp(`(?<![\\w$])${name.replace(/\$/g, '\\$')}\\s*\\(`)
+      const call = callPattern(name)
       const refs = rows.filter(r => call.test(r.text)).map(r => `${r.file}:${r.line}`)
       if (refs.length > 0) {
         stillRemoved.push(name)

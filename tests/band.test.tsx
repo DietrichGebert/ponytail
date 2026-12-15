@@ -62,6 +62,52 @@ test('definition and caller searches skip binary files', async ($, on) => {
   await $.turn.complete({ answer: '', durationMs: 1000 } as never)
   expect(searches.map(argv => argv.includes('-I'))).toEqual([true, true])
   expect(searches[0]).toEqual(['git', 'grep', '-I', '--untracked', '-nE', GREP_DEFS, '--', ...DEF_PATHS])
+  expect(searches[1]).toEqual(['git', 'grep', '-I', '--untracked', '-nwF', '-e', 'total'])
+})
+
+test('open-caller checks handle Ruby ? methods and JS $ names without regex mangling', async ($, on) => {
+  mock.clock(on)
+  mock.store(on)
+  on('env.get', ($, e) => ({ value: e.name === 'HOME' ? '/home/u' : undefined }))
+  on('session.repo', () => ({ value: { root: '/repo/shop' } }) as never)
+  on('session.id', () => ({ value: 's1' }))
+  on('session.turns', () => ({ value: 1 }))
+  on('session.usage', () => ({ value: { startedAt: 0, cost: { usd: 0.1 } } }) as never)
+  const searches: string[][] = []
+  let savedRow = ''
+  on('process.run', ($, e) => {
+    if (e.argv[0] === 'node') {
+      savedRow = JSON.parse(e.init!.stdin!).row
+      return { value: { exitCode: 0, stdout: '', stderr: '' } } as never
+    }
+    if (e.argv[0] === 'git' && e.argv[1] === 'grep') {
+      searches.push(e.argv)
+      if (e.argv.at(-1) === 'valid?') {
+        return { value: { exitCode: 0, stdout: 'app.rb:3:valid?(user)\napp.rb:4:valid(user)\napp.rb:5:vali(user)\n', stderr: '' } } as never
+      }
+      if (e.argv.at(-1) === 'foo$') {
+        return { value: { exitCode: 0, stdout: 'app.ts:9:obj.foo$(1)\n', stderr: '' } } as never
+      }
+    }
+    return { value: { exitCode: 1, stdout: '', stderr: '' } } as never
+  })
+  on('fs.exists', () => ({ value: false }))
+  on('fs.read', () => ({ deny: 'missing' }) as never)
+  on('fs.list', () => ({ value: [] }))
+  on('fs.write', () => ({ value: undefined }))
+  on('ui.status', () => ({ value: undefined }))
+  on('tool.call', { tool: 'Edit' }, () => ({ result: {}, text: 'ok' }) as never)
+  on('session.start', ($, e) => ({ cwd: e.cwd }))
+  on('turn.complete', () => ({ text: '' }))
+  await $.session.start({ cwd: '/repo/shop', surface: null } as never)
+  await $.tool.call({ tool: 'Edit', file_path: '/repo/shop/user.rb', old_string: 'def valid?(u)\n  true\nend\n', new_string: '', replace_all: false } as never)
+  await $.tool.call({ tool: 'Edit', file_path: '/repo/shop/stream.ts', old_string: 'export function foo$(x) {}\n', new_string: '', replace_all: false } as never)
+  await $.turn.complete({ answer: '', durationMs: 1000 } as never)
+  expect(searches.slice(1)).toEqual([
+    ['git', 'grep', '-I', '--untracked', '-nwF', '-e', 'valid?'],
+    ['git', 'grep', '-I', '--untracked', '-nwF', '-e', 'foo$'],
+  ])
+  expect(parseCsv(CSV_HEADER + '\n' + savedRow)[1]?.[12]).toBe('2')
 })
 
 describe('board', () => {
@@ -313,11 +359,11 @@ describe('metrics', () => {
   })
 
   test('counts calls of existing helpers, never new ones, test files or generic names', () => {
-    const known = parseDefs('utils/money.py:4:def to_cents(v):\nutils/io.py:1:def load(p):\ntests/test_x.py:1:def helper():')
-    expect([...known.keys()]).toEqual(['to_cents', 'load'])
-    const added = addedLines('x = 1', 'x = 1\ny = to_cents(p)\nz = load(f)\nw = parse_price(s)')
+    const known = parseDefs('utils/money.py:4:def to_cents(v):\nutils/io.py:1:def load(p):\ntests/test_x.py:1:def helper():\nlib/user.rb:1:def valid?(u)\nlib/user.rb:4:def save!(u)\nlib/api.ts:1:export function fetch$() {}')
+    expect([...known.keys()]).toEqual(['to_cents', 'load', 'valid?', 'save!', 'fetch$'])
+    const added = addedLines('x = 1', 'x = 1\ny = to_cents(p)\nz = load(f)\nw = parse_price(s)\nvalid?(u)\nsave!(u)\nfetch$(u)')
     expect(added).not.toContain('x = 1')
-    expect(callsIn(added, known, ['parse_price'])).toEqual(['to_cents'])
+    expect(callsIn(added, known, ['parse_price'])).toEqual(['to_cents', 'valid?', 'save!', 'fetch$'])
   })
 
   test('only files under the project root count, with either slash', () => {
