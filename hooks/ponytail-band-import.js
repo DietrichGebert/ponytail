@@ -11,6 +11,7 @@ const { createHash } = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
 const { StringDecoder } = require('string_decoder');
 const { getClaudeDir } = require('./ponytail-config');
+const { legacyBandDir, migrateBandDir, resolveBandDir } = require('./ponytail-band-dir');
 const { atomicWrite, updateLedger, ledgerRows, rowKey, csvField, importUsageRef } = require('./band/ledger');
 
 // The band's columns (CSV_HEADER in hooks/band/metrics.ts; a test keeps the two equal).
@@ -1130,8 +1131,15 @@ function projectOf(cwd, cache) {
   return cache.get(cwd);
 }
 
+let bandDirMigrated = false;
 function ledgerDir() {
-  return path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'ponytail', 'band');
+  const dir = resolveBandDir();
+  // Copy the history older versions kept next to the config, once. Nothing is deleted.
+  if (!bandDirMigrated) {
+    bandDirMigrated = true;
+    if (!process.env.PONYTAIL_BAND_DIR) migrateBandDir(legacyBandDir(), dir);
+  }
+  return dir;
 }
 
 function readSession(id, copies) {

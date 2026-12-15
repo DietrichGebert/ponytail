@@ -18,9 +18,10 @@ const child = [...parent, prompt('01:00', 'Child'), reply('01:10', 'b1')];
 
 function fixture(t) {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'ponytail-fork-'));
-  const env = { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME };
+  const env = { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, XDG_STATE_HOME: process.env.XDG_STATE_HOME };
   const claude = process.env.CLAUDE_CONFIG_DIR = path.join(temp, 'claude');
   const config = process.env.XDG_CONFIG_HOME = path.join(temp, 'config');
+  process.env.XDG_STATE_HOME = config;
   t.after(() => {
     for (const [k, v] of Object.entries(env)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
     fs.rmSync(temp, { recursive: true, force: true });

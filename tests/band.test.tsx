@@ -461,7 +461,7 @@ test('the Node helper path keeps the Windows drive or network share', () => {
 test('a resumed Windows session sends its old totals and both keys to the locked writer', async ($, on) => {
   mock.clock(on)
   mock.store(on)
-  const env: Record<string, string> = { OS: 'Windows_NT', XDG_CONFIG_HOME: 'C:/Users/u/.config' }
+  const env: Record<string, string> = { OS: 'Windows_NT', XDG_CONFIG_HOME: 'C:/Users/u/.config', XDG_STATE_HOME: 'C:/Users/u/.config' }
   on('env.get', ($, e) => ({ value: env[e.name] }))
   on('session.repo', () => ({ value: { root: 'C:/repo/shop' } }) as never)
   const session = 'abcd1234-1111-4111-8111-111111111111'
@@ -748,7 +748,7 @@ for (const [before, after] of [['old', 'shop'], ['my app', 'my_app'], ['shop', '
     const projects: string[] = []
     let project = before, saved = ''
     const pages: string[] = []
-    on('env.get', ($, e) => ({ value: e.name === 'XDG_CONFIG_HOME' ? '/home/u/.config' : undefined }))
+    on('env.get', ($, e) => ({ value: e.name === 'XDG_STATE_HOME' ? '/home/u/.config' : undefined }))
     on('session.repo', () => ({ value: { root: project === '/' ? '/' : '/repo/' + project } }) as never)
     on('session.id', () => ({ value: 's1' }))
     on('session.usage', () => ({ value: { startedAt: 0, cost: { usd: 0.5 } } }) as never)

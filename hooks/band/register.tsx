@@ -158,9 +158,22 @@ async function sessionTranscript($: EngineInterface, session: string, saved: str
     ? saved : findTranscript($, session)
 }
 
-// Where the task ledgers and the board live.
-// shortcut: ~/.config only (XDG respected); Windows would want %APPDATA%.
+// Where the task ledgers and the board live. Mirrors hooks/ponytail-band-dir.js (#1457):
+// PONYTAIL_BAND_DIR, then XDG_STATE_HOME, then the platform's own state folder.
+async function isMac($: EngineInterface) {
+  return $.fs.exists(`${await home($)}/Library/Application Support`).catch(() => false)
+}
 async function ledgerDir($: EngineInterface) {
+  const explicit = await $.env.get('PONYTAIL_BAND_DIR')
+  if (explicit) return explicit
+  const state = await $.env.get('XDG_STATE_HOME')
+  if (state) return `${state}/ponytail/band`
+  const homeDir = await home($)
+  if ((await $.env.get('OS')) === 'Windows_NT') return `${(await $.env.get('LOCALAPPDATA')) ?? `${homeDir}/AppData/Local`}/ponytail/band`
+  if (await isMac($)) return `${homeDir}/Library/Application Support/Ponytail/band`
+  return `${homeDir}/.local/state/ponytail/band`
+}
+async function legacyLedgerDir($: EngineInterface) {
   return `${(await $.env.get('XDG_CONFIG_HOME')) ?? `${await home($)}/.config`}/ponytail/band`
 }
 
@@ -191,6 +204,7 @@ async function record($: EngineInterface, b: Band, options: Options, send: (post
     const stdin = JSON.stringify({
       file, header: CSV_HEADER, key: row.key, legacyKey: legacyTaskKey(row.key), restoredKey: current.ledgerKey ?? null,
       row: csvRow(row, agentId ? b.restoredRow : undefined), transcript, turnDurationMs, agentId,
+      legacyDir: await legacyLedgerDir($),
       workers: b.workers, interactive: b.interactive, projects: `${await claudeDir($)}/projects`,
     })
     const written = await $.process.run(['node', ledgerWriter], { stdin })
@@ -241,16 +255,16 @@ async function writeBoard($: EngineInterface, dir: string) {
 // Builds the board fresh and opens it in the browser.
 async function openBoard($: EngineInterface) {
   const dir = await ledgerDir($)
-  const stdin = JSON.stringify({ indexThreads: true, dir, projects: `${await claudeDir($)}/projects` })
+  const stdin = JSON.stringify({ indexThreads: true, dir, legacyDir: await legacyLedgerDir($), projects: `${await claudeDir($)}/projects` })
   const indexed = await $.process.run(['node', ledgerWriter], { stdin }).catch(() => undefined)
   if (indexed?.exitCode !== 0) await $.ui.status('ponytail band: could not refresh thread details')
   const file = await writeBoard($, dir)
   const windows = (await $.env.get('OS')) === 'Windows_NT'
-  const mac = !windows && (await $.process.run(['uname'])).stdout.trim() === 'Darwin'
+  const mac = !windows && await isMac($)
   await $.process.run(windows ? ['cmd', '/c', 'start', '', file] : [mac ? 'open' : 'xdg-open', file])
 }
 
-async function taskToResume($: EngineInterface, dir: string, project: string, key: string, claimLegacy: boolean) {
+async function taskToResume($: EngineInterface, dir: string, project: string, key: string, claimLegacy: boolean, legacyDir?: string) {
   const file = ledgerFile(dir, project)
   const legacyKey = legacyTaskKey(key)
   const csv = await $.fs.read(file).catch(() => undefined)
@@ -261,7 +275,7 @@ async function taskToResume($: EngineInterface, dir: string, project: string, ke
       .then(entries => entries.some(e => e.kind === 'file' && e.name.endsWith('.csv') && `${dir}/${e.name}` !== file))
       .catch(() => $.fs.exists(dir))) return { csv: '' }
   } else if (csv !== undefined || !await $.fs.exists(file)) return { csv: csv ?? '' }
-  const stdin = JSON.stringify({ read: true, file, key, legacyKey, claimLegacy, ...(claimLegacy ? { project, projects: `${await claudeDir($)}/projects` } : {}) })
+  const stdin = JSON.stringify({ read: true, file, key, legacyKey, claimLegacy, ...(legacyDir ? { legacyDir } : {}), ...(claimLegacy ? { project, projects: `${await claudeDir($)}/projects` } : {}) })
   const found = await $.process.run(['node', ledgerWriter], { stdin })
   if (found.exitCode !== 0) throw new Error(found.stderr || 'could not read the task ledger')
   if (!claimLegacy) return { csv: found.stdout }
@@ -291,7 +305,9 @@ async function start($: EngineInterface, options: Options): Promise<Map<string, 
   let workers: Band['workers'] = []
   try {
     if (!usage) throw new Error('session start time unavailable')
-    const restored = await taskToResume($, await ledgerDir($), project, key, options.ledger !== false)
+    const dir = await ledgerDir($)
+    const legacy = await legacyLedgerDir($)
+    const restored = await taskToResume($, dir, project, key, options.ledger !== false, options.ledger !== false && dir !== legacy ? legacy : undefined)
     csv = restored.csv
     if ('workers' in restored && Array.isArray(restored.workers)) {
       workers = restored.workers.filter(w => typeof w?.id === 'string' && typeof w.started === 'string'
