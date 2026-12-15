@@ -3,6 +3,7 @@
 
 import { parseCsv, taskReader, snapshots, workerTotals } from './rows.mjs'
 import { navigation } from './navigation.mjs'
+import { initialTheme, nextTheme } from './theme.mjs'
 import { LOGO_PATHS, LOGO_VIEWBOX } from './logo'
 
 export const duration = (minutes: number) =>
@@ -698,19 +699,20 @@ const APP = `(function () {
   byId('share-close').addEventListener('click', function () { byId('share-dialog').close() })
   byId('save-png').addEventListener('click', savePng)
   byId('save-svg').addEventListener('click', saveSvg)
-  var THEMES = ['dark', 'light', 'system']
+  var initialTheme = (${initialTheme.toString()})
+  var nextTheme = (${nextTheme.toString()})
   function applyTheme(choice) {
     document.documentElement.setAttribute('data-theme', choice)
-    var b = byId('theme'), next = THEMES[(THEMES.indexOf(choice) + 1) % THEMES.length]
+    var b = byId('theme'), next = nextTheme(choice)
     b.setAttribute('data-choice', choice)
     b.setAttribute('aria-label', 'Theme: ' + choice + ', switch to ' + next)
     b.title = 'Theme: ' + choice
   }
-  var saved = 'dark'
-  try { saved = localStorage.getItem('ponytail-board-theme') || 'dark' } catch (e) {}
-  applyTheme(THEMES.indexOf(saved) >= 0 ? saved : 'dark')
+  var saved = 'system'
+  try { saved = localStorage.getItem('ponytail-board-theme') || 'system' } catch (e) {}
+  applyTheme(initialTheme(saved))
   byId('theme').addEventListener('click', function () {
-    var next = THEMES[(THEMES.indexOf(byId('theme').getAttribute('data-choice')) + 1) % THEMES.length]
+    var next = nextTheme(byId('theme').getAttribute('data-choice'))
     applyTheme(next)
     try { localStorage.setItem('ponytail-board-theme', next) } catch (e) {}
   })
@@ -747,7 +749,7 @@ ${cardStat(172, 'Known cost', 'c-cost')}${cardStat(228, 'Tokens', 'c-tokens')}${
 const json = (value: unknown) => JSON.stringify(value).replace(/</g, '\\u003c').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029')
 
 // Dark, light, system: CSS shows the icon of the current choice.
-const THEME_BUTTON = '<button type="button" class="theme" id="theme" data-choice="dark" aria-label="Theme: dark" title="Theme: dark"><svg class="i-system" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg><svg class="i-light" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg><svg class="i-dark" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg></button>'
+const THEME_BUTTON = '<button type="button" class="theme" id="theme" data-choice="system" aria-label="Theme: system" title="Theme: system"><svg class="i-system" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg><svg class="i-light" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg><svg class="i-dark" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg></button>'
 
 // The tab icon: the same face, centred on a square canvas.
 const FAVICON = `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="-78 0 1241 1241"><g fill="#1d1c1a">${LOGO_PATHS}</g></svg>`)}`
@@ -757,7 +759,7 @@ const SEARCH_ICON = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none"
 export function boardHtml(tasks: Task[], now: number, metadata = ''): string {
   const seg = (attr: string, items: [string, string][], on: string) =>
     items.map(([value, label]) => `<button type="button" data-${attr}="${value}"${value === on ? ' class="on"' : ''}>${label}</button>`).join('')
-  return `<!doctype html><html lang="en" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ponytail board</title><link rel="icon" href="${FAVICON}"><style>${CSS}</style></head>
+  return `<!doctype html><html lang="en" data-theme="system"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ponytail board</title><link rel="icon" href="${FAVICON}"><style>${CSS}</style></head>
 <body><svg class="sprite" aria-hidden="true" focusable="false"><symbol id="pt-logo" viewBox="${LOGO_VIEWBOX}"><g fill="#1d1c1a">${LOGO_PATHS}</g></symbol></svg>
 <div class="app">
 <aside class="side"><div class="brand"><span class="logo"><svg viewBox="${LOGO_VIEWBOX}" aria-hidden="true"><use href="#pt-logo"/></svg></span>ponytail</div><div class="side-label">Projects</div><nav id="projects" aria-label="Projects and chats"></nav><div class="side-foot"><div class="foot-text">Local board<br>${esc(day(now))}</div><span class="foot-sep"></span>${THEME_BUTTON}</div></aside>
