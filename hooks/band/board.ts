@@ -3,6 +3,7 @@
 
 import { parseCsv, taskReader, snapshots, workerTotals } from './rows.mjs'
 import { navigation } from './navigation.mjs'
+import { periodRange } from './periods.mjs'
 import { LOGO_PATHS, LOGO_VIEWBOX } from './logo'
 
 export const duration = (minutes: number) =>
@@ -220,8 +221,8 @@ td.num::before{display:block;content:attr(data-label);color:var(--muted);font:11
 // Names only ever reach the page as text (textContent), never as HTML.
 const APP = `(function () {
   var D = JSON.parse(document.getElementById('board-data').textContent)
-  var names = [], now = D.now, DAY = 86400000, NS = 'http://www.w3.org/2000/svg'
-  var state = { metric: 'time', q: '', period: 7, hidden: Object.create(null) }
+  var names = [], now = D.now, NS = 'http://www.w3.org/2000/svg'
+  var state = { metric: 'time', q: '', period: '7', hidden: Object.create(null) }
   var opened = new Set()
   var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
   var PALETTE = ${JSON.stringify(PALETTE)}
@@ -249,6 +250,7 @@ const APP = `(function () {
   }
   function total(list, pick) { return list.map(pick).reduce(add, 0) }
   var costSummary = ${costSummary.toString()}
+  var periodRange = ${periodRange.toString()}
   function metricTotal(list, metric) {
     if (metric === METRICS.sessions && isOverview()) return threadCount(list)
     if (state.node.kind === 'agent' && !state.node.rows.length) return null
@@ -257,12 +259,8 @@ const APP = `(function () {
   }
   function colorOf(name) { return PALETTE[colors.indexOf(name) % PALETTE.length] }
   function first(list) { return list.reduce(function (m, t) { return !m || t.started < m ? t.started : m }, '') }
-  // A worker in a different worktree may predate the selected session snapshot.
-  function span() {
-    if (state.period) return state.period
-    var f = tree.earliest
-    return f ? Math.max(7, Math.round((Date.parse(dayKey(now)) - Date.parse(f.slice(0, 10))) / DAY) + 1) : 30
-  }
+  // The selected period's days and the window it is compared with.
+  function period() { return periodRange(state.period, now, tree.earliest) }
   function days(n) {
     var date = new Date(now), out = []
     date.setHours(12, 0, 0, 0)
@@ -307,7 +305,7 @@ const APP = `(function () {
 
   function sidebar() {
     var nav = byId('projects'), scroll = nav.scrollTop, focus = document.activeElement
-    var keys = days(span()), active = new Set(inDays(D.tasks, keys))
+    var keys = period().keys, active = new Set(inDays(D.tasks, keys))
     nav.textContent = ''
     function visible(item) {
       if (item === tree.home || item === state.node || (item.kind === 'all' && item.rows.length)) return true
@@ -359,7 +357,7 @@ const APP = `(function () {
   }
 
   function header() {
-    var list = inDays(scope(), days(span())), item = state.node
+    var list = inDays(scope(), period().keys), item = state.node
     var workers = list.reduce(function (a, t) { return a + (t.agents || []).length }, 0)
     var overview = isOverview(), single = ['chat', 'child', 'agent', 'session', 'run'].includes(item.kind)
     var subchats = overview && list.filter(function (t) { return t.node.kind === 'child' }).length
@@ -397,13 +395,13 @@ const APP = `(function () {
   }
 
   function kpis() {
-    var list = scope(), n = span(), keys = days(n), wrap = byId('kpis'); wrap.textContent = ''
-    var cur = inDays(list, keys), prev = state.period ? inDays(list, days(2 * n).slice(0, n)) : []
+    var list = scope(), P = period(), keys = P.keys, wrap = byId('kpis'); wrap.textContent = ''
+    var cur = inDays(list, keys), prev = P.prev.length ? inDays(list, P.prev) : []
     KPI.forEach(function (k, i) {
       var M = METRICS[k[0]], v = metricTotal(cur, M), p = metricTotal(prev, M)
       var card = h('div', 'card kpi'), value = h('div', 'kpi-value num', v === null ? 'Unknown' : M.fmt(v)); card.style.setProperty('--k', k[2])
       if (v !== null && p > 0) { var pct = Math.round((v - p) / p * 100); value.append(h('span', 'delta ' + (pct >= 0 ? 'up' : 'down'), (pct >= 0 ? '↑' : '↓') + Math.abs(pct) + '%')) }
-      var note = !state.period ? 'all time' : v !== null && p > 0 ? 'vs previous ' + n + ' days' : 'last ' + n + ' days'
+      var note = P.all ? 'all time' : v !== null && p > 0 ? P.prevLabel : P.label
       var series = M === METRICS.sessions && isOverview() ? keys.map(function (day) { return threadCount(inDays(list, [day])) }) : perDay(list, keys, M.pick)
       card.append(h('div', 'kpi-label', M.label), value, h('div', 'kpi-note', note), sparkline(series, i, k))
       wrap.append(card)
@@ -411,14 +409,14 @@ const APP = `(function () {
   }
 
   function chart() {
-    var list = scope(), n = span(), keys = days(n), M = METRICS[state.metric], box = byId('stream'), tip = byId('tip'); tip.hidden = true
+    var list = scope(), P = period(), n = P.keys.length, keys = P.keys, M = METRICS[state.metric], box = byId('stream'), tip = byId('tip'); tip.hidden = true
     var W = Math.max(320, Math.round(box.getBoundingClientRect().width) || 900), H = 340, top = 66, base = 282
     box.setAttribute('viewBox', '0 0 ' + W + ' ' + H); box.textContent = ''; box.onmousemove = box.onmouseleave = null
     var defs = svg('defs', {}, box); blur(defs, 'sglow', 10)
     var shown = names
     var projects = shown.filter(function (p) { return !state.hidden[p] })
     var cur = inDays(list, keys).filter(function (t) { return !state.hidden[t.project] })
-    byId('chart-sub').textContent = M.label + (state.period ? ', last ' + n + ' days' : ', all time')
+    byId('chart-sub').textContent = M.label + ', ' + P.label
     var selectedTotal = metricTotal(cur, M)
     byId('chart-total').textContent = selectedTotal === null ? 'Unknown' : M.fmt(selectedTotal)
     legend(shown)
@@ -505,7 +503,7 @@ const APP = `(function () {
   }
 
   function table() {
-    var body = byId('rows'), q = state.q.trim().toLowerCase(), keys = days(span())
+    var body = byId('rows'), q = state.q.trim().toLowerCase(), keys = period().keys
     body.textContent = ''; body.closest('.table-wrap').scrollTop = 0
     var item = state.node, rows = inDays(scope(), keys), list
     var grouped = isOverview() || item.kind === 'all' || item.kind === 'benchmarks'
@@ -614,11 +612,11 @@ const APP = `(function () {
     var share = byId('h-active-sub'); share.textContent = ''; share.append(h('b', '', Math.round(active / 84 * 100) + '%'), document.createTextNode('of the last 84 days'))
     byId('h-streak').textContent = plural(streak, 'day')
     byId('h-streak-sub').textContent = 'longest ' + plural(longest, 'day')
-    var cur = inDays(list, days(span())), byDay = {}, best = null
+    var cur = inDays(list, period().keys), byDay = {}, best = null
     cur.forEach(function (t) { var k = t.started.slice(0, 10); byDay[k] = (byDay[k] || 0) + t.agentMinutes; if (!best || t.agentMinutes > best.agentMinutes) best = t })
     var busiest = Object.keys(byDay).sort(function (a, b) { return byDay[b] - byDay[a] })[0], facts = byId('facts'); facts.textContent = ''
     if (isOverview()) {
-      var groups = new Set(cur.map(function (t) { return t.root.node })), range = days(span())
+      var groups = new Set(cur.map(function (t) { return t.root.node })), range = period().keys
       cur = Array.from(groups, function (n) { return summary(n, range) })
       best = cur.reduce(function (a,b) { return !a || b.agentMinutes > a.agentMinutes ? b : a }, null)
     }
@@ -633,10 +631,10 @@ const APP = `(function () {
 
   // The share card: the numbers and the stream of what is on screen.
   function card() {
-    var list = scope(), n = span(), keys = days(n), cur = inDays(list, keys).filter(function (t) { return !state.hidden[t.project] })
+    var list = scope(), P = period(), n = P.keys.length, keys = P.keys, cur = inDays(list, keys).filter(function (t) { return !state.hidden[t.project] })
     var projects = names.filter(function (p) { return cur.some(function (t) { return t.project === p }) })
     var label = state.node.kind === 'project' ? state.node.label : isOverview() ? plural(projects.length, 'project') : byId('crumb').textContent
-    byId('c-scope').textContent = label + ' · ' + (state.period ? 'last ' + n + ' days' : 'all time')
+    byId('c-scope').textContent = label + ' · ' + P.label
     ;['time', 'cost', 'tokens', 'sessions'].forEach(function (key) {
       var m = METRICS[key], value = metricTotal(cur, m)
       byId('c-' + key).textContent = value === null ? 'Unknown' : m.fmt(value)
@@ -665,7 +663,7 @@ const APP = `(function () {
     tree.projects.concat(tree.more).some(find)
   }
   function render() {
-    names = Array.from(new Set(inDays(scope(), days(span())).map(function (t) { return t.project })))
+    names = Array.from(new Set(inDays(scope(), period().keys).map(function (t) { return t.project })))
     sidebar(); header(); kpis(); chart(); table(); heat(); card()
   }
 
@@ -688,7 +686,7 @@ const APP = `(function () {
   })
   document.querySelectorAll('[data-period]').forEach(function (b) {
     b.addEventListener('click', function () {
-      state.period = +b.getAttribute('data-period'); state.hidden = Object.create(null)
+      state.period = b.getAttribute('data-period'); state.hidden = Object.create(null)
       document.querySelectorAll('[data-period]').forEach(function (x) { x.classList.toggle('on', x === b) })
       render()
     })
@@ -718,7 +716,7 @@ const APP = `(function () {
   var tree = (${navigation.toString()})(D.tasks)
   state.node = tree.home
   var colors = Array.from(new Set(tree.projects.map(function (n) { return n.label }).concat(D.tasks.map(function (t) { return t.project }))))
-  var recent = new Set(inDays(tree.home.rows, days(state.period)))
+  var recent = new Set(inDays(tree.home.rows, period().keys))
   var initial = tree.home.rows.find(function (t) { return recent.has(t) && t.node.kind === 'child' })
     || tree.home.rows.find(function (t) { return recent.has(t) && t.node.children.length })
     || tree.home.rows.find(function (t) { return recent.has(t) })
@@ -763,7 +761,7 @@ export function boardHtml(tasks: Task[], now: number, metadata = ''): string {
 <aside class="side"><div class="brand"><span class="logo"><svg viewBox="${LOGO_VIEWBOX}" aria-hidden="true"><use href="#pt-logo"/></svg></span>ponytail</div><div class="side-label">Projects</div><nav id="projects" aria-label="Projects and chats"></nav><div class="side-foot"><div class="foot-text">Local board<br>${esc(day(now))}</div><span class="foot-sep"></span>${THEME_BUTTON}</div></aside>
 <main>
 <div class="top"><div><div class="crumb">Board / <b id="crumb"></b></div><h1 tabindex="-1" id="title"></h1><p id="subtitle"></p></div>
-<div class="actions"><div class="seg" role="group" aria-label="Period">${seg('period', [['7', '7d'], ['30', '30d'], ['90', '90d'], ['0', 'All']], '7')}</div><button type="button" class="btn" id="share">Share card</button></div></div>
+<div class="actions"><div class="seg" role="group" aria-label="Period">${seg('period', [['7', '7d'], ['30', '30d'], ['90', '90d'], ['mtd', 'MTD'], ['last', 'Last month'], ['0', 'All']], '7')}</div><button type="button" class="btn" id="share">Share card</button></div></div>
 <section class="kpis" id="kpis"></section>
 <section class="card chart-card"><div class="chart-head"><div><div class="label" id="chart-sub"></div><div class="big num" id="chart-total"></div></div>
 <div class="seg" role="group" aria-label="Metric">${seg('metric', [['time', 'Agent time'], ['cost', 'Cost'], ['tokens', 'Tokens']], 'time')}</div></div>
