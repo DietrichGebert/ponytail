@@ -16,7 +16,13 @@ skill, which ships with ponytail.
 ## 1. Get the task
 
 - Argument is a link to an open PR: continue that PR, open no new one. The
-  task is what is still open on it. Read it with `gh pr view <n> --comments`.
+  task is what is still open on it. Read it with the full link,
+  `gh pr view <url> --comments`, never the bare number: a number alone
+  resolves in the checkout's repository, which may hold a different PR with
+  the same number. Compare the link's `<owner>/<repo>` with
+  `gh repo view --json nameWithOwner`; if they differ, stop and tell the
+  user, since every later step pushes and posts in the checkout's
+  repository.
   Step 2: work on the PR's branch, in the worktree that already has it
   (`git worktree list`), else in a new worktree; create no branch. Skip
   step 3. Step 4: fill the decisions list from findings already rejected on
@@ -61,8 +67,11 @@ you rejected, each with the reason.
 
 ### 4a. Review (fresh agent)
 
-Each round, start a NEW agent that has not seen this conversation, so it
-reviews with fresh eyes, and wait for its answer:
+Each round, first read the PR's current head SHA with
+`gh pr view <n> --json headRefOid`. That is the commit this round reviews,
+even if the head moves while the agent runs. Then start a NEW agent that has
+not seen this conversation, so it reviews with fresh eyes, and wait for its
+answer:
 
 - Claude Code: the Agent tool, general-purpose, not a fork.
 - Codex: `spawn_agent` with `fork_turns="none"`.
@@ -74,25 +83,28 @@ reviews with fresh eyes, and wait for its answer:
 
 Its prompt:
 
-> Review PR `<url>`. The code is checked out at `<worktree path>`. This is
-> review round `<N>`. Change no code. The user approved posting this review
-> on the PR.
+> Review PR `<url>` at commit `<head SHA>`. The code is checked out at
+> `<worktree path>`. This is review round `<N>`. Change no code. The user
+> approved posting this review on the PR.
 > 1. Apply the `ponytail-review` skill to the PR: load it with your skill
 >    tool, or read `<path of ponytail-review/SKILL.md, in the same skills
 >    folder as this skill>`.
 > 2. These decisions are already made. Do not report them again unless you
 >    have a new concrete case: `<decisions list, or "none">`.
 > 3. Post all findings as ONE GitHub review with event `COMMENT`: write the
->    JSON `{"event":"COMMENT","body":"...","comments":[{"path":"...","line":N,"side":"RIGHT","body":"..."}]}`
+>    JSON `{"commit_id":"<head SHA>","event":"COMMENT","body":"...","comments":[{"path":"...","line":N,"side":"RIGHT","body":"..."}]}`
 >    to a temp file and run
->    `gh api repos/{owner}/{repo}/pulls/<n>/reviews --input <file>`.
->    One inline comment per finding, on the line it is about (`start_line`
->    plus `line` for a range). Every comment body starts with
+>    `gh api repos/{owner}/{repo}/pulls/<n>/reviews --input <file>`. The
+>    `commit_id` pins the comments to the reviewed commit, so a head that
+>    moved during the review cannot shift them onto wrong lines.
+>    One inline comment per finding, on the line it is about in the
+>    reviewed commit (`start_line` plus `line` for a range). Every comment
+>    body starts with
 >    `**ponytail-review (round <N>): <Must fix|Should fix|Nice to have>**`
 >    and then has the four parts of the finding.
 > 4. GitHub rejects the whole review if one comment sits on a line that is
->    not part of the PR diff. Check each line against `gh pr diff <n>`. A
->    finding outside the diff goes on the nearest changed line it belongs
+>    not part of the PR diff. Check each line against the diff at
+>    `<head SHA>`, not a later head. A finding outside the diff goes on the nearest changed line it belongs
 >    to, or into the review body.
 > 5. No findings: post a review with only the body
 >    `ponytail-review (round <N>): no findings.`
@@ -104,13 +116,34 @@ Collect review threads, review bodies, and PR comments from all authors, not
 only the review agent's.
 
 ```bash
-gh api graphql -F owner='{owner}' -F repo='{repo}' -F pr=<n> -f query='
-query($owner:String!,$repo:String!,$pr:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$pr){
-  reviewThreads(first:100){nodes{id isResolved isOutdated path line
-    comments(first:50){nodes{author{login} body url}}}}
-  reviews(first:50){nodes{author{login} body state submittedAt url}}
-  comments(first:100){nodes{author{login} body createdAt url}}}}}'
+gh api graphql -F owner='{owner}' -F repo='{repo}' -F pr=<n> \
+  -F threadsAfter=null -F reviewsAfter=null -F commentsAfter=null -f query='
+query($owner:String!,$repo:String!,$pr:Int!,$threadsAfter:String,$reviewsAfter:String,$commentsAfter:String){repository(owner:$owner,name:$repo){pullRequest(number:$pr){
+  reviewThreads(first:100,after:$threadsAfter){pageInfo{hasNextPage endCursor}
+    nodes{id isResolved isOutdated path line
+    comments(first:50){pageInfo{hasNextPage endCursor}
+      nodes{author{login} body url}}}}
+  reviews(first:50,after:$reviewsAfter){pageInfo{hasNextPage endCursor}
+    nodes{author{login} body state submittedAt url}}
+  comments(first:100,after:$commentsAfter){pageInfo{hasNextPage endCursor}
+    nodes{author{login} body createdAt url}}}}}'
 ```
+
+One call reads one page of each list. While any of the three lists reports
+`hasNextPage`, run it again replacing that list's `-F <list>After=null`
+with `-f <list>After='<endCursor>'` (an exhausted list keeps its last
+cursor and returns an empty page), and merge the pages. A thread whose own `comments` reports `hasNextPage`
+needs its remaining comments fetched the same way, per thread:
+
+```bash
+gh api graphql -f id='<thread id>' -f after='<endCursor>' -f query='
+query($id:ID!,$after:String){node(id:$id){... on PullRequestReviewThread{
+  comments(first:50,after:$after){pageInfo{hasNextPage endCursor}
+    nodes{author{login} body url}}}}}'
+```
+
+Repeat until every `hasNextPage` is false. Only then is the collection
+complete; a first page alone can hide open threads past it.
 
 - Unresolved `reviewThreads`: every one needs an answer.
 - Review bodies and plain PR comments: every one that asks for something and
