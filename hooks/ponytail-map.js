@@ -10,7 +10,9 @@
 // upgrade if the map ever needs to be exact.
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
+const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 
 const BUDGET = Number(process.env.PONYTAIL_MAP_CHARS || 2000);
@@ -72,7 +74,7 @@ function namesIn(file, text) {
   return names;
 }
 
-function buildMap(root = process.cwd()) {
+function buildMapUncached(root = process.cwd()) {
   const files = listFiles(root)
     .filter((f) => SAFE_PATH.test(f) && SRC.test(f) && !SKIP_DIR.test(f) && !SKIP_FILE.test(f))
     .slice(0, MAX_FILES)
@@ -104,6 +106,34 @@ function buildMap(root = process.cwd()) {
   if (!lines.length) return '';
   return 'Codebase map (what already exists; reuse it, read a file only when you need its details):\n' +
     lines.join('\n') + (skipped ? `\n(${skipped} more folders not listed)` : '');
+}
+
+// #1216: a resume re-runs the map at the busiest moment. Cache it per repo state
+// (HEAD plus tracked changes) so a warm run costs one file read, and rebuild on any edit.
+function repoState(root) {
+  try {
+    const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 1000 }).trim();
+    const status = execFileSync('git', ['status', '--porcelain', '-uno'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 1000, maxBuffer: 64 * 1024 * 1024 });
+    return crypto.createHash('sha1').update(head + '\0' + status).digest('hex');
+  } catch (e) { return null; }
+}
+
+function buildMap(root = process.cwd()) {
+  const key = repoState(root);
+  const file = key && path.join(process.env.PONYTAIL_MAP_CACHE_DIR || path.join(os.tmpdir(), 'ponytail-map-cache'),
+    crypto.createHash('sha1').update(path.resolve(root)).digest('hex') + '.json');
+  if (file) try {
+    const hit = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (hit.key === key) return hit.map;
+  } catch (e) { /* cold cache */ }
+  const map = buildMapUncached(root);
+  if (file) try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const tmp = file + '.' + process.pid + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify({ key, map }));
+    fs.renameSync(tmp, file);
+  } catch (e) { /* best-effort cache */ }
+  return map;
 }
 
 module.exports = { buildMap };
