@@ -26,3 +26,9 @@ test('Claude keeps webhook task names off by default', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(root, '.claude-plugin', 'plugin.json'), 'utf8'));
   assert.equal(manifest.userConfig.sendNames.default, false);
 });
+
+test('README links the community Chinese translation', () => {
+  // The translation lives outside this repo, so the link is the only way to it.
+  const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
+  assert.match(readme, /https:\/\/github\.com\/yanqingwang\/agent-skills-zh/);
+});
