@@ -10,10 +10,11 @@ const DEFS = [
   [['.go'], [/^func\s+(?:\([^)]*\)\s*)?([A-Za-z]\w*)/gm]],
   [['.rs'], [/^(?:pub\s+)?(?:async\s+)?fn\s+(\w+)/gm]],
   [['.rb'], [/^\s*def\s+(?:self\.)?([A-Za-z]\w*[?!]?)/gm]],
+  [['.r', '.R'], [/^([A-Za-z.][\w.]*)\s*(?:<-|=)\s*function/gm, /^\s*set(?:Class|Generic|Method)\s*\(\s*["']([\w.]+)["']/gm]],
 ]
 
 // Lines worth a closer look; the per-language regexes above decide.
-export const GREP_DEFS = '^[[:space:]]*(export|async|def|class|function|func|pub|fn)[[:space:]]'
+export const GREP_DEFS = '^[[:space:]]*(export|async|def|class|function|func|pub|fn)[[:space:]]|[[:space:]]*(<-|=)[[:space:]]*function[[:space:]]*[(]|^[[:space:]]*set(Class|Generic|Method)[[:space:]]*[(]'
 
 // These are the band's case-sensitive globs even when the calling shell treats paths differently.
 export const DEF_PATH_ENV = { GIT_LITERAL_PATHSPECS: '0', GIT_ICASE_PATHSPECS: '0' }
@@ -27,6 +28,6 @@ export const DEF_PATHS = [
 
 /** @param {string} file */
 export function definitionRules(file) {
-  const ext = file.slice(file.lastIndexOf('.'))
+  const ext = file.slice(file.lastIndexOf('.')).toLowerCase()
   return DEFS.find(([exts]) => exts.includes(ext))?.[1]
 }
