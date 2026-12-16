@@ -40,6 +40,7 @@ import {
   totalTokens,
   webhookRequest,
 } from './metrics'
+import { normalizeLocale, t } from './strings.mjs'
 
 const LEVELS = ['off', 'lite', 'full', 'ultra']
 const EMPTY: Band = {
@@ -92,6 +93,24 @@ const base = (path: string) => path.replace(/\/+$/, '').split('/').pop() ?? path
 // Windows sets USERPROFILE, not HOME.
 const home = async ($: EngineInterface) => (await $.env.get('HOME')) ?? (await $.env.get('USERPROFILE'))
 const claudeDir = async ($: EngineInterface) => (await $.env.get('CLAUDE_CONFIG_DIR')) ?? `${await home($)}/.claude`
+
+// The band's own chrome follows PONYTAIL_LOCALE, then a `locale` key beside
+// `defaultMode` in the ponytail config, then English. Prompts, skills and the
+// board stay English.
+async function bandLocale($: EngineInterface): Promise<string> {
+  try {
+    const env = await $.env.get('PONYTAIL_LOCALE')
+    if (env) return normalizeLocale(env)
+    const dir = (await $.env.get('XDG_CONFIG_HOME')) ?? ((await $.env.get('OS')) === 'Windows_NT'
+      ? (await $.env.get('APPDATA')) ?? `${await home($)}/AppData/Roaming`
+      : `${await home($)}/.config`)
+    return normalizeLocale(JSON.parse(await $.fs.read(`${dir}/ponytail/config.json`)).locale)
+  } catch {
+    return 'en'
+  }
+}
+const say = async ($: EngineInterface, key: string, vars?: Record<string, string | number>) =>
+  t(await bandLocale($), key, vars)
 
 // `/ponytail band` (the mode tracker) leaves "off" here to hide the band. Absent flag = shown.
 async function bandHidden($: EngineInterface): Promise<boolean> {
@@ -203,7 +222,7 @@ async function record($: EngineInterface, b: Band, options: Options, send: (post
     try {
       await writeBoard($, dir)
     } catch {
-      boardWarning = 'ponytail band: could not write the board'
+      boardWarning = await say($, 'boardWriteFailed')
     }
   }
   const url = typeof options.webhookUrl === 'string' ? options.webhookUrl.trim() : ''
@@ -213,13 +232,13 @@ async function record($: EngineInterface, b: Band, options: Options, send: (post
     const token = typeof options.webhookToken === 'string' ? options.webhookToken.trim() : ''
     const request = webhookRequest(url, token, options.sendNames === true, row)
     if ('refused' in request) {
-      $.ui.status(`ponytail band: ${request.refused}`)
+      $.ui.status(await say($, 'webhookRefused', { reason: request.refused }))
       return
     }
     send(async () => {
       const response = await $.http.fetch(request.url, request.init).catch(() => undefined)
-      if (!response) await $.ui.status('ponytail band: webhook unreachable')
-      else if (!response.ok) await $.ui.status(`ponytail band: webhook answered ${response.status}`)
+      if (!response) await $.ui.status(await say($, 'webhookUnreachable'))
+      else if (!response.ok) await $.ui.status(await say($, 'webhookAnswered', { status: response.status }))
     })
   }
 }
@@ -243,7 +262,7 @@ async function openBoard($: EngineInterface) {
   const dir = await ledgerDir($)
   const stdin = JSON.stringify({ indexThreads: true, dir, projects: `${await claudeDir($)}/projects` })
   const indexed = await $.process.run(['node', ledgerWriter], { stdin }).catch(() => undefined)
-  if (indexed?.exitCode !== 0) await $.ui.status('ponytail band: could not refresh thread details')
+  if (indexed?.exitCode !== 0) await $.ui.status(await say($, 'threadRefreshFailed'))
   const file = await writeBoard($, dir)
   const windows = (await $.env.get('OS')) === 'Windows_NT'
   const mac = !windows && (await $.process.run(['uname'])).stdout.trim() === 'Darwin'
@@ -267,7 +286,7 @@ async function taskToResume($: EngineInterface, dir: string, project: string, ke
   if (!claimLegacy) return { csv: found.stdout }
   const restored = JSON.parse(found.stdout) as { csv: string; changed: boolean; workers?: Band['workers'] }
   if (restored.changed) {
-    await writeBoard($, dir).catch(() => $.ui.status('ponytail band: could not write the board'))
+    await writeBoard($, dir).catch(async () => $.ui.status(await say($, 'boardWriteFailed')))
   }
   return restored
 }
@@ -299,7 +318,7 @@ async function start($: EngineInterface, options: Options): Promise<Map<string, 
     }
   } catch (error) {
     ledgerReadFailed = options.ledger !== false
-    if (ledgerReadFailed) await $.ui.status(`ponytail band: could not restore the task ledger. Reopen the session to retry. ${String(error)}`)
+    if (ledgerReadFailed) await $.ui.status(await say($, 'ledgerRestoreFailed', { error: String(error) }))
   }
   await update($, band, b => resume({
     ...EMPTY, ...b, level, details, project, session, ledgerReadFailed, cost: usage?.cost?.usd ?? b.cost,
@@ -425,7 +444,7 @@ export const register: Register = (on, options) => {
         })
         if ((b.ledgerKey || b.turns > 0) && (options.ledger !== false || options.webhookUrl)) {
           await save(() => record($, b, options, send, e.durationMs, e.agentId))
-            .catch(() => $.ui.status('ponytail band: could not write the task ledger. Reopen the session to retry.'))
+            .catch(async () => $.ui.status(await say($, 'ledgerWriteFailed')))
         }
       }
       return next(e)
@@ -481,7 +500,7 @@ export const register: Register = (on, options) => {
       }
     })
     await save(() => record($, b, options, send, e.durationMs))
-      .catch(() => $.ui.status('ponytail band: could not write the task ledger. Reopen the session to retry.'))
+      .catch(async () => $.ui.status(await say($, 'ledgerWriteFailed')))
 
     return next(e)
   }).catch(($, e, next) => next(e))
@@ -498,6 +517,8 @@ export const register: Register = (on, options) => {
     const reuse = percent(b.reused.length, b.created.length)
     const avg = b.turns > 0 ? b.spent / b.turns : 0
     const last = b.turnCosts[b.turnCosts.length - 1]
+    const locale = await bandLocale($)
+    const s = (key: string, vars?: Record<string, string | number>) => t(locale, key, vars)
 
     const setLevel = async (level: string) => {
       await update($, band, x => ({ ...x, level }))
@@ -509,10 +530,10 @@ export const register: Register = (on, options) => {
     }
     const review = () => run($, 'ponytail:ponytail-review')
     const audit = () => run($, 'ponytail:ponytail-audit')
-    const board = () => openBoard($).catch(() => $.ui.toast('ponytail band: could not open the board'))
+    const board = () => openBoard($).catch(async () => $.ui.toast(await say($, 'boardOpenFailed')))
     const copy = async () => {
       const done = await $.ui.copy({ text: markdown(snapshot(await load($), startedAt)), surface: e.surface })
-      $.ui.toast(done.isCopied ? 'Task copied as Markdown' : `Copy failed: ${done.reason}`)
+      $.ui.toast(done.isCopied ? await say($, 'taskCopied') : await say($, 'copyFailed', { reason: done.reason }))
     }
 
     const { Box, Text, Button } = $.ui.resolve(e)
@@ -522,11 +543,11 @@ export const register: Register = (on, options) => {
 
     const testsText =
       b.tests.state === 'pass'
-        ? `✓ ${b.tests.passed ?? ''} tests`
+        ? s('testsPass', { count: b.tests.passed ?? '' })
         : b.tests.state === 'fail'
-          ? `✗ ${b.tests.failed ?? ''} failed`
+          ? s('testsFail', { count: b.tests.failed ?? '' })
           : b.tests.state === 'stale'
-            ? 'no test since change'
+            ? s('testsStale')
             : ''
     const testsColor = b.tests.state === 'pass' ? 'success' : b.tests.state === 'fail' ? 'error' : undefined
     const hasOpen = b.openCallers.length > 0
@@ -539,40 +560,40 @@ export const register: Register = (on, options) => {
             <Text color={b.level === 'off' ? 'inactive' : 'suggestion'}>●</Text> {b.level}
           </Button>
           <Text>${b.spent.toFixed(2)}</Text>
-          {last !== undefined && <Text dimColor>last ${last.toFixed(2)}</Text>}
+          {last !== undefined && <Text dimColor>{s('lastCost', { cost: `$${last.toFixed(2)}` })}</Text>}
           <Text dimColor>{elapsed(b.busyMs)}</Text>
-          {reuse !== undefined && <Text>{reuse}% reuse</Text>}
-          {hasOpen && <Text color="warning">⚠ {b.openCallers.length} callers open</Text>}
+          {reuse !== undefined && <Text>{s('reuseShare', { percent: reuse })}</Text>}
+          {hasOpen && <Text color="warning">{s('callersOpen', { count: b.openCallers.length })}</Text>}
           {testsText !== '' && (
             <Text color={testsColor} dimColor={b.tests.state === 'stale'}>
               {testsText}
             </Text>
           )}
           <Box flexGrow={1} />
-          <Button key="review" plain label="Review" onPress={review} />
-          <Button key="audit" plain label="Audit" onPress={audit} />
-          <Button key="board" plain label="Board" onPress={board} />
-          <Button key="details" plain label="Details" onPress={toggle} />
+          <Button key="review" plain label={s('review')} onPress={review} />
+          <Button key="audit" plain label={s('audit')} onPress={audit} />
+          <Button key="board" plain label={s('board')} onPress={board} />
+          <Button key="details" plain label={s('details')} onPress={toggle} />
         </Box>
       )
     }
 
     // Only columns that say something; callers and tests appear once there is something to report.
     const cols: Col[] = [
-      { key: 'cost', label: 'cost', value: `$${b.spent.toFixed(2)}`, sub: last === undefined ? '' : `last $${last.toFixed(2)} · ⌀ $${avg.toFixed(2)}` },
-      { key: 'tokens', label: 'tokens', value: fmtTokens(totalTokens(b.tokens)), sub: `${b.turns} ${b.turns === 1 ? 'turn' : 'turns'}` },
-      { key: 'time', label: 'agent time', value: elapsed(b.busyMs), sub: b.turns > 0 ? `⌀ ${elapsed(b.busyMs / b.turns)} / turn` : '' },
+      { key: 'cost', label: s('cost'), value: `$${b.spent.toFixed(2)}`, sub: last === undefined ? '' : s('lastAndAvg', { last: `$${last.toFixed(2)}`, avg: `$${avg.toFixed(2)}` }) },
+      { key: 'tokens', label: s('tokens'), value: fmtTokens(totalTokens(b.tokens)), sub: b.turns === 1 ? s('turnOne') : s('turnMany', { count: b.turns }) },
+      { key: 'time', label: s('agentTime'), value: elapsed(b.busyMs), sub: b.turns > 0 ? s('avgTurn', { time: elapsed(b.busyMs / b.turns) }) : '' },
     ]
-    if (reuse !== undefined) cols.push({ key: 'reuse', label: 'reuse', value: `${reuse}%`, sub: '' })
+    if (reuse !== undefined) cols.push({ key: 'reuse', label: s('reuse'), value: `${reuse}%`, sub: '' })
     if (hasOpen) {
-      cols.push({ key: 'callers', label: 'callers', value: `${b.openCallers.length} open`, sub: b.openCallers.slice(0, 2).join(', '), tone: 'warning' })
+      cols.push({ key: 'callers', label: s('callers'), value: s('openCount', { count: b.openCallers.length }), sub: b.openCallers.slice(0, 2).join(', '), tone: 'warning' })
     }
     if (b.tests.state !== 'none') {
       cols.push({
         key: 'tests',
-        label: 'tests',
+        label: s('tests'),
         value: testsLabel(b.tests),
-        sub: b.tests.state === 'pass' ? 'after last change' : b.tests.state === 'fail' ? 'last run' : 'code changed since',
+        sub: b.tests.state === 'pass' ? s('afterLastChange') : b.tests.state === 'fail' ? s('lastRun') : s('codeChangedSince'),
         tone: b.tests.state === 'pass' ? 'success' : b.tests.state === 'fail' ? 'error' : undefined,
       })
     }
@@ -617,11 +638,11 @@ export const register: Register = (on, options) => {
             />
           ))}
           <Box flexGrow={1} />
-          <Button key="copy" plain label="Copy" onPress={copy} />
-          <Button key="review" plain label="Review" onPress={review} />
-          <Button key="audit" plain label="Audit" onPress={audit} />
-          <Button key="board" plain label="Board" onPress={board} />
-          <Button key="details" plain label="Compact" onPress={toggle} />
+          <Button key="copy" plain label={s('copy')} onPress={copy} />
+          <Button key="review" plain label={s('review')} onPress={review} />
+          <Button key="audit" plain label={s('audit')} onPress={audit} />
+          <Button key="board" plain label={s('board')} onPress={board} />
+          <Button key="details" plain label={s('compact')} onPress={toggle} />
         </Box>
         {metrics}
       </Box>
