@@ -11,6 +11,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 
 const BUDGET = Number(process.env.PONYTAIL_MAP_CHARS || 2000);
@@ -72,11 +73,51 @@ function namesIn(file, text) {
   return names;
 }
 
-function buildMap(root = process.cwd()) {
-  const files = listFiles(root)
+function sourceFiles(root) {
+  return listFiles(root)
     .filter((f) => SAFE_PATH.test(f) && SRC.test(f) && !SKIP_DIR.test(f) && !SKIP_FILE.test(f))
     .slice(0, MAX_FILES)
     .sort((a, b) => (SHARED.test(b) - SHARED.test(a)) || a.localeCompare(b));
+}
+
+// A cheap identity for the source tree: same paths, sizes and mtimes = same map.
+// shortcut: an edit that keeps both size and mtime is missed; hash contents if that matters.
+function fingerprint(root, files) {
+  const hash = crypto.createHash('sha1').update(path.resolve(root));
+  for (const f of files) {
+    try {
+      const stat = fs.statSync(path.join(root, f));
+      hash.update(`\0${f}\0${stat.size}\0${stat.mtimeMs}`);
+    } catch (e) {
+      hash.update(`\0${f}\0-`);
+    }
+  }
+  return hash.digest('hex');
+}
+
+// Keyed by root, budget and this script's own mtime, so a plugin update or a
+// different PONYTAIL_MAP_CHARS never serves another version's map.
+function cacheFile(cacheDir, root) {
+  let version = 0;
+  try { version = fs.statSync(__filename).mtimeMs; } catch (e) { /* best-effort */ }
+  const key = crypto.createHash('sha1').update(`${path.resolve(root)}\0${BUDGET}\0${version}`).digest('hex');
+  return path.join(cacheDir, key + '.json');
+}
+
+function buildMap(root = process.cwd(), cacheDir = process.env.PONYTAIL_MAP_CACHE_DIR) {
+  const files = sourceFiles(root);
+  // SessionStart runs on every startup/resume/clear/compact, so a per-repo cache
+  // keeps a map that already fits its 3 s budget from being rebuilt each time (#1701).
+  const cached = cacheDir && cacheFile(cacheDir, root);
+  let fp = '';
+  if (cached) {
+    fp = fingerprint(root, files);
+    try {
+      const entry = JSON.parse(fs.readFileSync(cached, 'utf8'));
+      if (entry.fingerprint === fp && typeof entry.map === 'string') return entry.map;
+    } catch (e) { /* no usable cache */ }
+  }
+
   // One line per directory: names are enough to know something exists; grep finds the file.
   const dirs = new Map();
   for (const f of files) {
@@ -101,9 +142,17 @@ function buildMap(root = process.cwd()) {
     lines.push(line);
     used += line.length + 1;
   }
-  if (!lines.length) return '';
-  return 'Codebase map (what already exists; reuse it, read a file only when you need its details):\n' +
+  const map = !lines.length ? '' :
+    'Codebase map (what already exists; reuse it, read a file only when you need its details):\n' +
     lines.join('\n') + (skipped ? `\n(${skipped} more folders not listed)` : '');
+
+  if (cached) try {
+    fs.mkdirSync(cacheDir, { recursive: true });
+    const tmp = cached + '.' + process.pid + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify({ fingerprint: fp, map }));
+    fs.renameSync(tmp, cached);
+  } catch (e) { /* best-effort */ }
+  return map;
 }
 
 module.exports = { buildMap };
