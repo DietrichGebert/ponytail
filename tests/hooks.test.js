@@ -135,6 +135,12 @@ if (fs.existsSync('/bin/sh')) {
       result = runShell(command, { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_PLUGIN_ROOT: pluginRoot });
       assert.equal(result.status, 0, result.stderr);
       assert.equal(result.stderr, '', command);
+      // Codex sets only PLUGIN_ROOT for plugin hooks, not CLAUDE_PLUGIN_ROOT.
+      const codexEnv = { ...process.env, HOME: home, USERPROFILE: home, PLUGIN_ROOT: pluginRoot };
+      delete codexEnv.CLAUDE_PLUGIN_ROOT;
+      result = runShell(command, codexEnv);
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.stderr, '', command);
     }
   }
 
