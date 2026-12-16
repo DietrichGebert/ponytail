@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 const assert = require('assert');
+const test = require('node:test');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -28,3 +29,33 @@ assert.ok(!/NOTICE|asking|leaked|outside/.test(map), map);
 assert.ok(map.includes('src/: Foo, Bar, baz'), map);
 assert.ok(map.includes('self.helper'), map);
 fs.rmSync(dir, { recursive: true, force: true });
+
+test('MQL declarations reach the codebase map', () => {
+  const mqlDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ponytail-map-mql-'));
+  try {
+    fs.mkdirSync(path.join(mqlDir, 'mql'));
+    fs.writeFileSync(path.join(mqlDir, 'mql', 'CBaseObj.mqh'), [
+      'class CBaseObj : public CObject',
+      '{',
+      'public:',
+      '  virtual void OnTick();',
+      '};',
+      'struct TradeLevel { double price; };',
+      'enum TradeMode { Buy, Sell };',
+    ].join('\n'));
+    fs.writeFileSync(path.join(mqlDir, 'mql', 'Expert.mq5'), [
+      'int OnInit()',
+      '{',
+      '  if (true) return 0;',
+      '  return 1;',
+      '}',
+      'void OnTick()',
+      '{',
+      '}',
+    ].join('\n'));
+    const map = buildMap(mqlDir);
+    assert.ok(map.includes('mql/: CBaseObj, TradeLevel, TradeMode, OnInit, OnTick'), map);
+  } finally {
+    fs.rmSync(mqlDir, { recursive: true, force: true });
+  }
+});
