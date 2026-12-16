@@ -1,3 +1,18 @@
 {
-  "name": "ponytail"
+  "name": "ponytail",
+  "displayName": "Ponytail",
+  "version": "5.4.0",
+  "description": "Lazy senior dev mode. Forces the simplest, shortest solution that actually works: YAGNI, stdlib first, no unrequested abstractions.",
+  "logo": "assets/antigravity-icon.png",
+  "author": {
+    "name": "Dietrich Gebert",
+    "url": "https://github.com/DietrichGebert"
+  },
+  "homepage": "https://github.com/DietrichGebert/ponytail",
+  "repository": "https://github.com/DietrichGebert/ponytail",
+  "suggestedPrompts": [
+    "Use Ponytail mode for this task.",
+    "Review this diff for over-engineering.",
+    "Find the smallest correct implementation."
+  ]
 }
