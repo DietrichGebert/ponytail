@@ -55,6 +55,8 @@ for (const scenario of ['blocked', 'failed', 'oversized', 'successful', 'disable
     assert.match(output.additionalContext, /Never cut:/);
     if (scenario === 'successful') {
       assert.match(output.additionalContext, /Codebase map[^]*lib\/: usefulHelper/);
+      // #1701: the map is cached per repo, so the next SessionStart does not rebuild it.
+      assert.ok(fs.readdirSync(path.join(temp, 'state', '.ponytail-map-cache')).length > 0);
     } else {
       assert.doesNotMatch(output.additionalContext, /Codebase map|unexpected map|x{1000}/);
     }

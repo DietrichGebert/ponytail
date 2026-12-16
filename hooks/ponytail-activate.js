@@ -22,6 +22,7 @@ const {
   isCursor,
   readMode,
   setMode,
+  stateDir,
   writeHookOutput,
 } = require('./ponytail-runtime');
 
@@ -62,10 +63,12 @@ function activate(mode) {
 
   // 2b. Codebase map: what already exists, so "reuse first" costs no search. Fail open: the map
   // gets 3 s, well inside the 15 s hook limit, so a stalled map never costs the rules (#1079, #1157).
-  // shortcut: a map slower than 3 s is still dropped; a cached per-repo map would lift that if it shows up.
+  // The map caches per repo (keyed by file paths, sizes and mtimes), so a session start only pays
+  // for files that changed since the last one (#1701).
   if (mode !== 'review' && process.env.PONYTAIL_MAP !== '0') try {
     const map = execFileSync(process.execPath, [path.join(__dirname, 'ponytail-map.js')], {
       encoding: 'utf8', timeout: 3000, maxBuffer: 64 * 1024, stdio: ['ignore', 'pipe', 'ignore'],
+      env: { ...process.env, PONYTAIL_MAP_CACHE_DIR: path.join(stateDir, '.ponytail-map-cache') },
     }).trimEnd();
     if (map) output += '\n\n' + map;
   } catch (e) { /* no map */ }

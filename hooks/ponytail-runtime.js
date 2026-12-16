@@ -173,5 +173,6 @@ module.exports = {
   isQoder,
   readMode,
   setMode,
+  stateDir,
   writeHookOutput,
 };
