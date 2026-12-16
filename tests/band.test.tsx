@@ -276,6 +276,15 @@ describe('metrics', () => {
     expect(sessionTitle(JSON.stringify({ type: 'custom-title', customTitle: 'x'.repeat(80) }))?.length).toBe(60)
   })
 
+  test("without a rename the sidebar name is Claude Code's own ai-title", () => {
+    const ai = (aiTitle: string) => JSON.stringify({ type: 'ai-title', aiTitle, sessionId: 's' })
+    const renamed = JSON.stringify({ type: 'custom-title', customTitle: 'My name' })
+    expect(sessionTitle([ai('Old guess'), ai('Multi-account Google MCP connectors')].join('\n'))).toBe('Multi-account Google MCP connectors')
+    expect(sessionTitle([renamed, ai('Later guess')].join('\n'))).toBe('My name')
+    expect(sessionTitle([ai('Guess'), JSON.stringify({ type: 'custom-title', customTitle: ' ' })].join('\n'))).toBe('Guess')
+    expect(sessionTitle(ai(' '))).toBeUndefined()
+  })
+
   test('the Markdown export holds every value and the task name', () => {
     const md = markdown(snapshot(BASE, Date.UTC(2026, 9, 15, 12, 0)))
     expect(md.split('\n')[0]).toBe('## Fix the cart \\| totals, again')

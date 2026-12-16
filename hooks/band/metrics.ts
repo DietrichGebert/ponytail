@@ -151,6 +151,8 @@ function savedTests(label: string): Band['tests'] {
 
 // Claude Code writes the session's sidebar name into its transcript on every rename.
 export const TITLE_RECORD = '"type":"custom-title"'
+// Without a rename, Claude Code names the session itself and writes that name as an ai-title record.
+export const AI_TITLE_RECORD = '"type":"ai-title"'
 // grep -o pattern for the model of every reply in a transcript.
 export const MODEL_PATTERN = '"model":"claude-[^"]*"'
 
@@ -161,20 +163,27 @@ export function mainModel(grepOut: string): string {
   return [...count].sort((a, b) => b[1] - a[1])[0]?.[0] ?? ''
 }
 
-// The newest sidebar name in transcript lines, or undefined when the session has none.
-export function sessionTitle(jsonl: string): string | undefined {
-  for (const line of jsonl.split('\n').reverse()) {
-    if (!line.includes(TITLE_RECORD)) continue
+// The newest record of one type in transcript lines, trimmed to 60 characters; '' when it is blank.
+function newestRecord(lines: string[], marker: string, type: string, field: string): string | undefined {
+  for (const line of lines) {
+    if (!line.includes(marker)) continue
     try {
-      const r = JSON.parse(line) as { type?: unknown; customTitle?: unknown }
-      if (r.type !== 'custom-title') continue
-      const title = typeof r.customTitle === 'string' ? r.customTitle.trim() : ''
-      return title === '' ? undefined : title.slice(0, 60)
+      const r = JSON.parse(line) as Record<string, unknown>
+      if (r.type !== type) continue
+      return typeof r[field] === 'string' ? (r[field] as string).trim().slice(0, 60) : ''
     } catch {
       continue
     }
   }
   return undefined
+}
+
+// The session's sidebar name: the newest rename, else the name Claude Code gave the session. Undefined when neither.
+export function sessionTitle(jsonl: string): string | undefined {
+  const lines = jsonl.split('\n').reverse()
+  const renamed = newestRecord(lines, TITLE_RECORD, 'custom-title', 'customTitle')
+  if (renamed) return renamed
+  return newestRecord(lines, AI_TITLE_RECORD, 'ai-title', 'aiTitle') || undefined
 }
 
 // One session (one task) as it is exported, copied and sent.
