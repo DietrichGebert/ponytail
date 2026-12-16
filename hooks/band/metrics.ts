@@ -55,7 +55,7 @@ export function addedLines(before: string, after: string): string {
 // Known names the added code calls, skipping its own new definitions.
 export function callsIn(text: string, known: Map<string, string>, own: string[]): string[] {
   const names = new Set<string>()
-  for (const m of text.matchAll(/(?<![\w$])([A-Za-z_$][\w$]*)\s*\(/g)) {
+  for (const m of text.matchAll(/(?<![\w$])([A-Za-z_$][\w$]*[?!]?)\s*\(/g)) {
     const name = m[1] ?? ''
     if (known.has(name) && !own.includes(name) && !GENERIC.has(name.toLowerCase())) names.add(name)
   }
