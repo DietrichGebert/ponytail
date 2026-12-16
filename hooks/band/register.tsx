@@ -363,33 +363,30 @@ export const register: Register = (on, options) => {
     return next(e)
   }).catch(($, e, next) => next(e))
 
-  on('tool.call', async ($, e, next) => {
-    if (e.tool === 'Bash') {
-      const ran = await next(e)
-      if (ran.deny === undefined && isTestCommand(e.command)) {
-        const tests = { state: ran.isError ? ('fail' as const) : ('pass' as const), ...testCounts(ran.text ?? '') }
+  // Code Mode refuses a mod that hooks tool.call, so track the tools after they ran.
+  on('classic.PostToolUse', { tool_name: ['Bash', 'Edit', 'Write'] }, async ($, e, next) => {
+    const input = e.tool_input as { command?: string, file_path?: string, old_string?: string, new_string?: string, content?: string }
+    const output = e.tool_response as { stdout?: string, stderr?: string, originalFile?: string | null, staged?: boolean }
+    if (e.tool_name === 'Bash') {
+      if (isTestCommand(input.command ?? '')) {
+        const counts = testCounts(`${output.stdout ?? ''}\n${output.stderr ?? ''}`)
+        const tests = { state: counts.failed ? ('fail' as const) : ('pass' as const), ...counts }
         await update($, band, b => ({ ...b, tests }))
       }
-      return ran
+      return next(e)
     }
 
-    if (e.tool !== 'Edit' && e.tool !== 'Write') return next(e)
-
-    const file = e.file_path
+    const file = input.file_path ?? ''
     // A scratch script outside the project is never reused or called by it (#1300).
     const repo = await $.session.repo().catch(() => null)
-    if (!inProject(file, repo?.root ?? (await $.session.cwd()))) return next(e)
-    const before = e.tool === 'Write' ? await $.fs.read(file).catch(() => '') : e.old_string
-    const after = e.tool === 'Write' ? e.content : e.new_string
-    const ran = await next(e)
-    if (ran.deny !== undefined || ran.isError) return ran
-
+    if (!inProject(file, repo?.root ?? (await $.session.cwd())) || output.staged) return next(e)
+    const before = e.tool_name === 'Write' ? output.originalFile ?? '' : input.old_string ?? ''
+    const after = e.tool_name === 'Write' ? input.content ?? '' : input.new_string ?? ''
     const oldDefs = defsIn(file, before)
     const newDefs = defsIn(file, after)
     const created = isSource(file) ? newDefs.filter(n => !oldDefs.includes(n)) : []
     const removed = oldDefs.filter(n => !newDefs.includes(n))
     const reused = isSource(file) ? callsIn(addedLines(before, after), known, newDefs) : []
-
     await update($, band, b => ({
       ...b,
       reused: union(b.reused, reused),
@@ -397,8 +394,17 @@ export const register: Register = (on, options) => {
       removed: union(b.removed, removed),
       tests: isCode(file) && b.tests.state !== 'none' ? { ...b.tests, state: 'stale' as const } : b.tests,
     }))
+    return next(e)
+  }).catch(($, e, next) => next(e))
 
-    return ran
+  // A failed tool call skips PostToolUse; a failed test run still has to show as failed.
+  on('classic.PostToolUseFailure', { tool_name: 'Bash' }, async ($, e, next) => {
+    const input = e.tool_input as { command?: string }
+    if (isTestCommand(input.command ?? '')) {
+      const counts = testCounts(typeof e.error === 'string' ? e.error : '')
+      await update($, band, b => ({ ...b, tests: { state: 'fail' as const, ...counts } }))
+    }
+    return next(e)
   }).catch(($, e, next) => next(e))
 
   on('turn.complete', async ($, e, next) => {
