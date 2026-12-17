@@ -23,6 +23,7 @@ const DESCRIPTIONS = {
   'ponytail-debt': 'Harvest every shortcut: comment into one debt ledger, so deferrals get tracked instead of forgotten. One-shot report.',
   'ponytail-gain': 'Show ponytail measured impact as a scoreboard: less code, less cost, more speed, from the agentic benchmark averages. One-shot display.',
   'ponytail-help': "Quick reference for ponytail's modes, skills, and commands. One-shot display.",
+  'ponytail-task-to-pr': 'A task in, a reviewed GitHub PR out: code, PR, then review rounds that fix every comment until nothing is left. Runs only when called.',
 };
 
 const NAMES = Object.keys(DESCRIPTIONS);
