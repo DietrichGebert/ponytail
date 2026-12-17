@@ -32,8 +32,9 @@ test('codebase map includes Rust declarations with restricted visibility', () =>
 
 test('band grep and definition parsing retain Rust functions with scoped visibility', () => {
   const source = stripTypeScriptTypes(fs.readFileSync(path.join(__dirname, '../hooks/band/metrics.ts'), 'utf8'))
-    .replace(/^import .*$/gm, '').replace(/^export \{.*\}$/gm, '').replace(/^export /gm, '');
-  const { GREP_DEFS, parseDefs } = vm.runInNewContext(source + '\n({ GREP_DEFS, parseDefs })');
+    .replace(/^import .*$/gm, '').replace(/^export \{.*\}.*$/gm, '').replace(/^export /gm, '');
+  const { GREP_DEFS, definitionRules } = require('../hooks/band/definition-search.mjs');
+  const { parseDefs } = vm.runInNewContext(source + '\n({ parseDefs })', { definitionRules });
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ponytail-rust-defs-'));
   try {
     const initialized = spawnSync('git', ['init', '-q', root], { encoding: 'utf8' });
