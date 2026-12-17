@@ -172,6 +172,14 @@ Start a new session (or reload plugins). Skills show as `/ponytail`, `/ponytail-
 
 `AGENTS.md` still works instruction-only from a checkout without the plugin.
 
+## MiniMax Code
+
+```bash
+git clone https://github.com/DietrichGebert/ponytail.git ~/.minimax/plugins/ponytail
+```
+
+MiniMax Code loads local plugins from `<data-dir>/plugins` (default `~/.minimax/plugins`, or `$MINIMAX_DATA_DIR/plugins` when set) and reads ponytail's existing [`.claude-plugin/plugin.json`](.claude-plugin/plugin.json), so no extra manifest is needed. `mcode plugin list` shows `ponytail@local` with the seven skills, which the agent loads as `ponytail:ponytail`, `ponytail:ponytail-review` and so on; `/ponytail-review uncommitted` loads `ponytail:ponytail-review`. The Claude/Codex lifecycle hooks are not used, so `/ponytail` levels don't persist. Verified with MiniMax Code CLI 0.8.8.
+
 ## Goose
 
 ```bash
@@ -229,6 +237,7 @@ Jules (Google) reads `AGENTS.md` from the repository root, which this repo ships
 | Codex | `codex plugin remove ponytail` |
 | Devin CLI | `devin plugins remove ponytail` |
 | Grok Build | `grok plugin uninstall ponytail` |
+| MiniMax Code | `mcode plugin remove ponytail@local` |
 | Pi agent | `pi uninstall ponytail` |
 | Kimi Code | `/plugins` in Kimi Code, then remove ponytail |
 | Skills CLI | `npx skills remove ponytail ponytail-audit ponytail-debt ponytail-gain ponytail-help ponytail-review ponytail-task-to-pr` (same `--agent` / `--global` flags as the install) |
