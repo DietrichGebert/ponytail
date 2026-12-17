@@ -8,12 +8,12 @@ const DEFS = [
     /^(?:async\s+)?function\*?\s+([A-Za-z_$][\w$]*)/gm,
   ]],
   [['.go'], [/^func\s+(?:\([^)]*\)\s*)?([A-Za-z]\w*)/gm]],
-  [['.rs'], [/^(?:pub\s+)?(?:async\s+)?fn\s+(\w+)/gm]],
+  [['.rs'], [/^(?:pub(?:\([^\r\n)]+\))?\s+)?(?:async\s+)?fn\s+(\w+)/gm]],
   [['.rb'], [/^\s*def\s+(?:self\.)?([A-Za-z]\w*[?!]?)/gm]],
 ]
 
 // Lines worth a closer look; the per-language regexes above decide.
-export const GREP_DEFS = '^[[:space:]]*(export|async|def|class|function|func|pub|fn)[[:space:]]'
+export const GREP_DEFS = '^[[:space:]]*((export|async|def|class|function|func|pub|fn)[[:space:]]|pub[(])'
 
 // These are the band's case-sensitive globs even when the calling shell treats paths differently.
 export const DEF_PATH_ENV = { GIT_LITERAL_PATHSPECS: '0', GIT_ICASE_PATHSPECS: '0' }
