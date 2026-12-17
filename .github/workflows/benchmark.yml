@@ -1,0 +1,100 @@
+name: benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: 'Model ID or shorthand accepted by claude --model (e.g. claude-sonnet-5-5, claude-opus-5-5, haiku)'
+        required: true
+        default: 'claude-sonnet-5-5'
+        type: string
+      runs:
+        description: 'Runs per (task, arm) cell'
+        required: false
+        default: '3'
+        type: string
+      tasks:
+        description: 'Task set: standalone, quick, all, or comma-separated task IDs'
+        required: false
+        default: 'standalone'
+        type: string
+      workers:
+        description: 'Concurrent isolated cells'
+        required: false
+        default: '4'
+        type: string
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+
+      - name: Install Python deps and verify benchmark instruments
+        run: |
+          pip install pandas
+          python3 benchmarks/agentic/run.py --selftest
+
+      - name: Run baseline vs ponytail benchmark
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          EVENT_NAME: ${{ github.event_name }}
+          BENCH_MODEL: ${{ inputs.model || 'claude-sonnet-5-5' }}
+          BENCH_RUNS: ${{ inputs.runs || '3' }}
+          BENCH_TASKS: ${{ inputs.tasks || 'standalone' }}
+          BENCH_WORKERS: ${{ inputs.workers || '4' }}
+        run: |
+          if [ -z "${ANTHROPIC_API_KEY}" ]; then
+            if [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+              echo "::error::Set ANTHROPIC_API_KEY in Settings -> Secrets and variables -> Actions on your fork before running this workflow."
+              exit 1
+            fi
+            echo "Skipping live benchmark on release: ANTHROPIC_API_KEY secret is not configured."
+            exit 0
+          fi
+
+          npm install -g @anthropic-ai/claude-code@2.1.351
+
+          if [ "${BENCH_TASKS}" = "all" ] || [ "${BENCH_TASKS}" = "quick" ] || printf '%s' "${BENCH_TASKS}" | grep -q 'tmpl-'; then
+            TMPL_DIR="benchmarks/agentic/fixtures/full-stack-fastapi-template"
+            git clone https://github.com/fastapi/full-stack-fastapi-template "${TMPL_DIR}"
+            git -C "${TMPL_DIR}" checkout cd83fc1
+          fi
+
+          OUT_DIR="benchmarks/agentic/runs/ci-result"
+          if [ "${BENCH_TASKS}" = "all" ]; then
+            python3 benchmarks/agentic/run.py --check --all \
+              --model="${BENCH_MODEL}" --runs="${BENCH_RUNS}" --workers="${BENCH_WORKERS}" --out="${OUT_DIR}"
+          else
+            python3 benchmarks/agentic/run.py --check --task="${BENCH_TASKS}" \
+              --model="${BENCH_MODEL}" --runs="${BENCH_RUNS}" --workers="${BENCH_WORKERS}" --out="${OUT_DIR}"
+          fi
+
+          if [ -f "${OUT_DIR}/verdict.md" ]; then
+            cat "${OUT_DIR}/verdict.md" >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
+      - name: Upload benchmark verdict artifact
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ponytail-benchmark-result
+          if-no-files-found: ignore
+          path: |
+            benchmarks/agentic/runs/ci-result/verdict.json
+            benchmarks/agentic/runs/ci-result/verdict.md
+            benchmarks/agentic/runs/ci-result/summary.json
+            benchmarks/agentic/runs/ci-result/results.json
