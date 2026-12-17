@@ -96,7 +96,8 @@ Its prompt:
 >    to, or into the review body.
 > 5. No findings: post a review with only the body
 >    `ponytail-review (round <N>): no findings.`
-> 6. Answer with the number of findings per group and the review URL.
+> 6. Answer with the number of findings per group, the review URL, and the
+>    review's `node_id` from the post response in step 3.
 
 ### 4b. Collect everything open
 
@@ -107,16 +108,21 @@ only the review agent's.
 gh api graphql -F owner='{owner}' -F repo='{repo}' -F pr=<n> -f query='
 query($owner:String!,$repo:String!,$pr:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$pr){
   reviewThreads(first:100){nodes{id isResolved isOutdated path line
-    comments(first:50){nodes{author{login} body url}}}}
-  reviews(first:50){nodes{author{login} body state submittedAt url}}
+    comments(first:50){nodes{author{login} body url pullRequestReview{id}}}}}
+  reviews(first:50){nodes{id author{login} body state submittedAt url}}
   comments(first:100){nodes{author{login} body createdAt url}}}}}'
 ```
 
 - Unresolved `reviewThreads`: every one needs an answer.
 - Review bodies and plain PR comments: every one that asks for something and
   that you have not answered yet.
-- A comment is from the review agent only if its body starts with
-  `**ponytail-review`. Everything else is from a human or another tool.
+- A comment or review is from the review agent only if its review id
+  (`pullRequestReview.id` on a comment, `id` on a review) is one the agent
+  reported in step 4a.6; keep that list across rounds. The body prefix and
+  the author login prove nothing: anyone can copy the prefix, and the agent
+  posts with the same `gh` account as the person running this skill. A
+  comment whose review id is not on the list, or cannot be established, is
+  from a human or another tool, so a rejected thread of theirs stays open.
 
 ### 4c. Judge, fix, answer, resolve
 
