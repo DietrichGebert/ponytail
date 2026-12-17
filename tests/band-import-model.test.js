@@ -43,6 +43,7 @@ test('the real JSONL import and board retain the independently counted main mode
     const csv = fs.readFileSync(path.join(temp, 'config', 'ponytail', 'band', 'shop.csv'), 'utf8');
     const dir = path.join(__dirname, '..', 'hooks', 'band');
     const source = fs.readFileSync(path.join(dir, 'board.ts'), 'utf8')
+      .replace(/'\.\/(rows|navigation)\.mjs'/g, (_, name) => JSON.stringify(pathToFileURL(path.join(dir, name + '.mjs')).href))
       .replace("'./logo'", JSON.stringify(pathToFileURL(path.join(dir, 'logo.ts')).href));
     const { tasksFrom, boardHtml } = await import('data:text/javascript;base64,' + Buffer.from(stripTypeScriptTypes(source)).toString('base64'));
     const tasks = tasksFrom(csv);
