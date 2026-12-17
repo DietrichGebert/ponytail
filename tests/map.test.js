@@ -28,3 +28,15 @@ assert.ok(!/NOTICE|asking|leaked|outside/.test(map), map);
 assert.ok(map.includes('src/: Foo, Bar, baz'), map);
 assert.ok(map.includes('self.helper'), map);
 fs.rmSync(dir, { recursive: true, force: true });
+
+// An .astro component exports nothing, so its file name is what the map lists; a file name that is
+// not an identifier stays out.
+const astro = fs.mkdtempSync(path.join(os.tmpdir(), 'ponytail-map-astro-'));
+fs.mkdirSync(path.join(astro, 'components'));
+fs.writeFileSync(path.join(astro, 'components', 'ProductCard.astro'), '---\nconst { title } = Astro.props;\n---\n<h2>{title}</h2>\n');
+fs.writeFileSync(path.join(astro, 'components', 'price-badge.astro'), '<span />\n');
+fs.writeFileSync(path.join(astro, 'components', '1st.astro'), '<span />\n');
+const astroMap = buildMap(astro);
+assert.ok(astroMap.includes('ProductCard') && astroMap.includes('price-badge'), astroMap);
+assert.ok(!astroMap.includes('1st'), astroMap);
+fs.rmSync(astro, { recursive: true, force: true });
