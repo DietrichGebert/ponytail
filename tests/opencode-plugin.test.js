@@ -93,6 +93,13 @@ test('V2 setup registers all seven commands and all seven skills', async () => {
     assert.ok(skill.id && skill.name && skill.path && skill.content, `incomplete skill ${skill.id}`);
     assert.equal(skill.id, path.basename(path.dirname(skill.path)), 'id is the skill directory name');
   }
+  // #1718: disable-model-invocation must reach V2 as autoinvoke: false, or
+  // the model sees a skill that should only run when the user names it.
+  const taskToPr = added.skills.find((s) => s.id === 'ponytail-task-to-pr');
+  assert.equal(taskToPr.autoinvoke, false);
+  for (const skill of added.skills) {
+    if (skill.id !== 'ponytail-task-to-pr') assert.equal(skill.autoinvoke, undefined, skill.id);
+  }
 });
 
 test('V2 skill transform matches what OpenCode derives from the same SKILL.md', async () => {
@@ -332,6 +339,12 @@ test('parseSkillFile folds >, keeps | lines, and stops at the next key', () => {
   // CRLF: a Windows checkout must parse the same as the npm \n build.
   fs.writeFileSync(file, '---\r\nname: demo\r\ndescription: >\r\n  crlf text\r\n---\r\nBODY\r\n');
   assert.deepEqual(parseSkillFile(file), { name: 'demo', description: 'crlf text\n', body: 'BODY\r\n' });
+
+  // Only the literal true opts out; false/absent leave autoinvoke unset.
+  fs.writeFileSync(file, '---\nname: demo\ndisable-model-invocation: true\n---\nB\n');
+  assert.equal(parseSkillFile(file).autoinvoke, false);
+  fs.writeFileSync(file, '---\nname: demo\ndisable-model-invocation: false\n---\nB\n');
+  assert.equal(parseSkillFile(file).autoinvoke, undefined);
 
   fs.writeFileSync(file, 'no frontmatter here\n');
   assert.equal(parseSkillFile(file), null);

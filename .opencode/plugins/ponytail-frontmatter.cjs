@@ -57,6 +57,11 @@ function parseSkillFile(filePath) {
     name: frontmatterField(match[1], 'name'),
     description: frontmatterField(match[1], 'description'),
     body: match[2],
+    // `disable-model-invocation: true` is OpenCode V2's `autoinvoke: false`:
+    // registered, loadable by name, but left out of the model's skill list.
+    ...(frontmatterField(match[1], 'disable-model-invocation') === 'true'
+      ? { autoinvoke: false }
+      : {}),
   };
 }
 

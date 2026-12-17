@@ -92,6 +92,7 @@ function readSkills() {
           description: parsed.description,
           path: file,
           content: parsed.body,
+          ...(parsed.autoinvoke === false ? { autoinvoke: false } : {}),
         };
       })
       .filter(Boolean);
