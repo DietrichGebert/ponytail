@@ -379,6 +379,12 @@ if (process.platform !== 'win32') {
   assert.ok(!fs.lstatSync(shCopyPath).isSymbolicLink(), 'refresh must replace the symlink with a regular file');
   assert.equal(fs.statSync(shCopyPath).mode & 0o777, 0o644, 'copy must be 0644');
 }
+// A fresh container runs the config-dir copy before it exists: create it, no warning.
+fs.rmSync(copyPath, { force: true });
+fs.rmSync(path.join(customConfigDir, '.ponytail-statusline-nudged'), { force: true });
+fs.writeFileSync(path.join(customConfigDir, 'settings.json'), JSON.stringify({ statusLine: { type: 'command', command: 'bash "' + copyPath + '"' } }));
+assert.ok(!run('ponytail-activate.js', staleEnv).stdout.includes('STATUSLINE'), 'no warning when only the own copy is missing');
+assert.ok(fs.existsSync(copyPath), 'missing own copy must be created');
 // A working statusLine, or one using ~, is left alone.
 for (const command of ['bash "' + copyPath + '"', 'bash ~/.claude/ponytail-statusline.sh']) {
   fs.writeFileSync(path.join(customConfigDir, 'settings.json'), JSON.stringify({ statusLine: { type: 'command', command } }));
