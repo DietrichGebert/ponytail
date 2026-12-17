@@ -177,7 +177,7 @@ function renameWithRetry(temp, target, check) {
   }
 }
 
-function atomicWrite(file, text, publish = renameWithRetry, createMode = 0o666) {
+function atomicWrite(file, text, publish = (temp, target) => renameWithRetry(temp, target), createMode = 0o666) {
   const temp = `${file}.tmp.${process.pid}.${Date.now()}.${++sequence}`;
   const prior = fs.statSync(file, { throwIfNoEntry: false });
   const mode = prior ? prior.mode & 0o777 : createMode;
