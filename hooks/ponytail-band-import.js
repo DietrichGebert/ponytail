@@ -118,7 +118,8 @@ function readRecords(file, source) {
   const fd = fs.openSync(file, 'r');
   const buf = Buffer.alloc(1 << 20);
   const dec = new StringDecoder('utf8');
-  let rest = '';
+  // Keep an incomplete line in chunks instead of rescanning its prefix on every read.
+  let rest = [];
   try {
     // Fork timing may need a second pass. Read exactly the same bytes even if Claude appends more.
     const limit = source?.bytes ?? fs.fstatSync(fd).size;
@@ -138,11 +139,17 @@ function readRecords(file, source) {
       if (!n) break;
       bytes += n;
       if (hash) hash.update(buf.subarray(0, n));
-      const parts = (rest + dec.write(buf.subarray(0, n))).split('\n');
-      rest = parts.pop();
-      parts.forEach(take);
+      const text = dec.write(buf.subarray(0, n));
+      let start = 0;
+      for (let end; (end = text.indexOf('\n', start)) >= 0; start = end + 1) {
+        rest.push(text.slice(start, end));
+        take(rest.join(''));
+        rest = [];
+      }
+      rest.push(text.slice(start));
     }
-    take(rest + dec.end());
+    rest.push(dec.end());
+    take(rest.join(''));
     if (source) {
       const digest = hash.digest('hex');
       if (source.digest && source.digest !== digest) throw new Error(`Transcript changed during import: ${file}`);
