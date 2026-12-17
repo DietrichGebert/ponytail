@@ -22,7 +22,7 @@ const VERSION_FILES = [
   '.claude-plugin/plugin.json',  // Claude Code plugin — what users install
   '.codex-plugin/plugin.json',   // Codex plugin
   '.devin-plugin/plugin.json',   // Devin CLI plugin
-  '.github/plugin/plugin.json',  // Copilot plugin
+  '.plugin/plugin.json',         // Copilot plugin (CLI and VS Code look here before the root plugin.json)
   '.qoder-plugin/plugin.json',   // Qoder plugin
   'gemini-extension.json',       // Gemini CLI extension
   'package.json',                // pi-package / repo root
