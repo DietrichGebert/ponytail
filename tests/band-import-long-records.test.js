@@ -52,7 +52,7 @@ test('imports a transcript with a long prompt through the production ledger writ
     const csv = fs.readFileSync(path.join(config, 'ponytail/band/shop.csv'), 'utf8');
     assert.match(csv, /Long report x+/);
     assert.match(csv, /,1,0\.0,30,20,/);
-    assert.match(csv, /,import,claude-opus-5-5\n$/);
+    assert.match(csv, /,import,claude-opus-5-5,v2\.[0-9a-f]{64}\n$/);
   } finally {
     for (const [key, value] of Object.entries(old)) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
