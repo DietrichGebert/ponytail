@@ -107,12 +107,17 @@ function slim(r) {
 // A JSONL file line by line, so no transcript is too big to read (one string stops at 512 MB).
 function readRecords(file, source) {
   const out = [];
+  const needed = new Set(['user', 'assistant', 'cost-state', 'custom-title']);
+  let haveTimestamp = false;
   const take = line => {
     if (!line.startsWith('{')) return;
     try {
       const record = JSON.parse(line);
       if (source && !source.cwd && typeof record.cwd === 'string') source.cwd = record.cwd;
-      out.push(slim(record));
+      // Other record types only contribute the session's first valid timestamp.
+      const firstTimestamp = !haveTimestamp && Number.isFinite(ms(record));
+      haveTimestamp ||= firstTimestamp;
+      if (firstTimestamp || needed.has(record.type)) out.push(slim(record));
     } catch (e) {}
   };
   const fd = fs.openSync(file, 'r');
