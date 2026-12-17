@@ -12,6 +12,8 @@ The headline benchmark is the [agentic benchmark](agentic/): a headless Claude C
 
 98% of risky logic ships with a test (no skill: 68%). Full method, per-task tables and limits: [results/2026-10-07-agentic.md](results/2026-10-07-agentic.md).
 
+To check Ponytail on **any new model** (or your own tasks) in one command—locally or via the `benchmark` GitHub Actions workflow on a fork—run `python benchmarks/agentic/run.py --check --model <model-id> --runs 3` (see [agentic/README.md](agentic/README.md#check-any-model-or-your-own-codebase)). For the legacy single-shot promptfoo suite below, override providers with `-p anthropic:messages:<model-id>`.
+
 Everything below is the earlier single-shot benchmark of the previous Ponytail, kept for history.
 
 ## Single-shot benchmark (previous Ponytail, 2026-06)

@@ -124,6 +124,35 @@ python complete.py --run runs/<stamp>  # completeness-score every workspace
 python complete.py --run runs/<stamp> --model claude-opus-5-5 --arms baseline,ponytail2 --workers 6
 ```
 
+## Check any model (or your own codebase)
+
+Run `baseline` vs `ponytail` on **any model ID `claude --model` accepts** and get a correctness-first verdict (`better`, `worse`, or `no significant difference`) with 95% confidence intervals and a fixed-schema `verdict.json`:
+
+```bash
+python benchmarks/agentic/run.py --check --model claude-sonnet-5-5 --runs 3
+```
+
+- **Zero extra setup from a clone**: `--check` loads `ponytail` directly from this checkout when no plugin cache entry exists, and runs all standalone tasks automatically (plus the 12 `tmpl-*` tasks if `full-stack-fastapi-template` is cloned under `fixtures/` or `PONYTAIL_TMPL`).
+- **Correctness first**: quality gates (`pass_rate`, `correct_rate`, `safe_rate`, `wrote_tests_rate`) are evaluated and reported before real multi-turn session cost (`cost_usd`, `total_tokens` including per-turn ruleset injection, `output_tokens`, `turns`, `duration_s`) and code size (`src_loc`, `total_loc`). Less code that fails a check is scored **`worse`**, never a win.
+- **Re-score or re-compute verdict offline** (no API spend):
+  ```bash
+  python benchmarks/agentic/run.py --verdict benchmarks/agentic/runs/<stamp>
+  ```
+- **Your own tasks (`--tasks-file`)**: pass a `.json` or `.py` task file to measure Ponytail on your own repo and test suite:
+  ```json
+  {
+    "users-pagination": {
+      "prompt": "Add cursor pagination to GET /users.",
+      "fixture": "/path/to/your-repo",
+      "test_cmd": "pytest -q tests/test_users.py"
+    }
+  }
+  ```
+  ```bash
+  python benchmarks/agentic/run.py --check --model claude-opus-5-5 --tasks-file my-tasks.json --runs 3
+  ```
+- **Run on a GitHub fork (`workflow_dispatch`)**: add `ANTHROPIC_API_KEY` to your fork's **Settings → Secrets and variables → Actions**, open **Actions → benchmark → Run workflow**, pick any model ID and run count, and inspect the job summary + `ponytail-benchmark-result` artifact (`verdict.json`, `verdict.md`, `summary.json`, `results.json`).
+
 ## Reproduce
 
 Needs the `claude` CLI (this is the harness, no SDK), Python 3, an authenticated Claude Code, and a
