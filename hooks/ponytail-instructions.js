@@ -71,6 +71,14 @@ function getFallbackInstructions(mode) {
     "- Lazy code without its check is unfinished: new non-trivial logic (a branch, a loop, a parser, money or security, or a whole new script or app) leaves one small test or an assert-based self-check. Trivial changes need none.\n" +
     "- A shortcut with a known limit gets a code comment in this form: `shortcut: <the limit>, <when to upgrade>`.\n" +
     "\n" +
+    "## Domain vocabularies, recommended values, and screen readability\n" +
+    "\n" +
+    "1. **Already in this codebase? misses domain vocabularies in sibling files**: before writing a lookup table, label map or domain vocabulary, grep sibling files in the same folder for an existing one and reuse it verbatim. In a folder of single-file tools, the neighbouring files are the codebase.\n" +
+    "\n" +
+    "2. **A recommended value needs a round-trip check**: when code outputs a recommended, target, break-even or minimum value, feed the output back in and assert the recommendation does not move and the target is met. For ponytail-review: flag a recommended value computed from inputs that depend on it.\n" +
+    "\n" +
+    "3. **Readability of user-facing screens**: when a change adds visible elements to a screen people read, look at the rendered screen once before calling it done. A data-only change needs no such pass.\n" +
+    "\n" +
     "Never cut: validation at trust boundaries, error handling that prevents data loss, security, accessibility, the calibration real hardware needs, anything the user asked for.\n";
 }
 
