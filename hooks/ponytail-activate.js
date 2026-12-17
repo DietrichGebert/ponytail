@@ -96,7 +96,7 @@ function activate(mode) {
     // flagged as broken while it works.
     const checkable = refPath && isShellSafe(refPath) && path.isAbsolute(refPath) &&
       (!isWindows || /^([A-Za-z]:[\\/]|\\\\)/.test(refPath));
-    const stalePath = checkable && !fs.existsSync(refPath) ? refPath : null;
+    let stalePath = checkable && !fs.existsSync(refPath) ? refPath : null;
 
     // The plugin root is a versioned cache dir (.../ponytail/4.12.0/) that Claude
     // Code deletes on update, so a statusLine pointing into it goes blank after the
@@ -105,6 +105,10 @@ function activate(mode) {
     const usePs1 = refPath ? refPath.endsWith('.ps1') : isWindows;
     const scriptName = usePs1 ? 'ponytail-statusline.ps1' : 'ponytail-statusline.sh';
     const scriptPath = path.join(claudeDir, scriptName);
+    // A fresh container (cloud session) lacks the copy until the refresh below
+    // creates it: that path is not broken, so it gets no warning.
+    const ownCopy = stalePath === scriptPath;
+    if (ownCopy) stalePath = null;
 
     // Nudge at most once — the flag file marks that the user has already seen
     // (and implicitly declined) the statusline setup offer. Repeating it every
@@ -119,7 +123,7 @@ function activate(mode) {
     // Copy to a new temp file, then rename: the rename replaces a symlink at
     // scriptPath instead of writing through it, and a concurrent session never
     // runs a half-written script.
-    if (nudge || fs.existsSync(scriptPath)) {
+    if (nudge || ownCopy || fs.existsSync(scriptPath)) {
       const tmpPath = scriptPath + '.' + process.pid + '.tmp';
       try {
         fs.copyFileSync(path.join(__dirname, scriptName), tmpPath, fs.constants.COPYFILE_EXCL);
