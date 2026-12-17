@@ -425,7 +425,7 @@ export const register: Register = (on, options) => {
         })
         if ((b.ledgerKey || b.turns > 0) && (options.ledger !== false || options.webhookUrl)) {
           await save(() => record($, b, options, send, e.durationMs, e.agentId))
-            .catch(() => $.ui.status('ponytail band: could not write the task ledger. Reopen the session to retry.'))
+            .catch(error => $.ui.status(`ponytail band: could not write the task ledger. Reopen the session to retry. ${String(error)}`))
         }
       }
       return next(e)
@@ -481,7 +481,7 @@ export const register: Register = (on, options) => {
       }
     })
     await save(() => record($, b, options, send, e.durationMs))
-      .catch(() => $.ui.status('ponytail band: could not write the task ledger. Reopen the session to retry.'))
+      .catch(error => $.ui.status(`ponytail band: could not write the task ledger. Reopen the session to retry. ${String(error)}`))
 
     return next(e)
   }).catch(($, e, next) => next(e))
