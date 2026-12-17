@@ -11,7 +11,9 @@ let metrics;
 test.before(async () => {
   const source = path.join(__dirname, '..', 'hooks', 'band');
   const moduleUrl = (file, from, to) => 'data:text/javascript;base64,' + Buffer.from(
-    stripTypeScriptTypes(fs.readFileSync(path.join(source, file), 'utf8').replace(from, JSON.stringify(to)))
+    stripTypeScriptTypes(fs.readFileSync(path.join(source, file), 'utf8')
+      .replace(/'\.\/(rows|navigation|definition-search)\.mjs'/g, (_, name) => JSON.stringify(pathToFileURL(path.join(source, name + '.mjs')).href))
+      .replace(from, JSON.stringify(to)))
   ).toString('base64');
   const board = moduleUrl('board.ts', "'./logo'", pathToFileURL(path.join(source, 'logo.ts')).href);
   metrics = await import(moduleUrl('metrics.ts', "'./board'", board));
