@@ -250,12 +250,17 @@ function sessionInfo(records, accepts = promptRule(records), dropped) {
   const prompts = records.filter(accepts);
   if (prompts.length === 0) return null;
   const replies = {};
+  const modeled = new Set();
   let firstOwned = Infinity;
   let copiedMain = false;
   for (const r of records) {
     if (!reply(r)) continue;
     if (dropped?.has(r.message.id)) { copiedMain = true; continue; }
-    replies[r.message.model] = (replies[r.message.model] || 0) + 1;
+    const { id, model } = r.message;
+    if (!id || !modeled.has(id)) {
+      if (id) modeled.add(id);
+      replies[model] = (replies[model] || 0) + 1;
+    }
     const t = ms(r);
     if (t < firstOwned) firstOwned = t;
   }

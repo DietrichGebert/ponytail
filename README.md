@@ -147,6 +147,8 @@ Ponytail uses the first turn's origin and Claude Desktop's session links to iden
 
 The local board uses full session IDs for new entries. When local recording is on, resuming an older entry matches its eight-character prefix and start time and claims it under the full ID before restoring its totals. During history import, an old prefix can still hide another session with the same prefix. Older plugin versions can display full-ID entries but need the old key to resume them.
 
+Imported sessions name the model that wrote the most distinct main-session replies. Repeated streamed records count once per message ID; subagent replies do not change that model.
+
 ## How it works
 
 <p align="center">
