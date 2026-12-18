@@ -343,7 +343,7 @@ spec.loader.exec_module(mod)
 class Event:
     def __init__(self, text): self.text = text
 cases = {}
-for text in ['/ponytail-review x', '/ponytail_audit repo', '/ponytail-debt', '/ponytail-help', '/status', 'hello']:
+for text in ['/ponytail-review x', '/ponytail_audit repo', '/ponytail-debt', '/ponytail-help', '/ponytail-task-to-pr\nFix login redirect', '/ponytail-review\tstaged', '/ponytail-review\r\nstaged', '/status', 'hello']:
     cases[text] = mod.rewrite_gateway_command(event=Event(text))
 print(json.dumps(cases, sort_keys=True))
 `);
@@ -353,6 +353,12 @@ print(json.dumps(cases, sort_keys=True))
   assert.match(data['/ponytail_audit repo'].text, /repo/);
   assert.match(data['/ponytail-debt'].text, /ponytail-debt/);
   assert.match(data['/ponytail-help'].text, /ponytail-help/);
+  assert.match(data['/ponytail-task-to-pr\nFix login redirect'].text, /ponytail-task-to-pr/);
+  assert.match(data['/ponytail-task-to-pr\nFix login redirect'].text, /Fix login redirect/);
+  assert.match(data['/ponytail-review\tstaged'].text, /ponytail-review/);
+  assert.match(data['/ponytail-review\tstaged'].text, /staged/);
+  assert.match(data['/ponytail-review\r\nstaged'].text, /ponytail-review/);
+  assert.match(data['/ponytail-review\r\nstaged'].text, /staged/);
   assert.equal(data['/status'], null);
   assert.equal(data.hello, null);
 });
