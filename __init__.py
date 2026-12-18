@@ -163,7 +163,9 @@ def rewrite_gateway_command(event: Any = None, gateway: Any = None, **_: Any) ->
     text = str(getattr(event, "text", "") or "").strip()
     if not text.startswith("/"):
         return None
-    head, _, rest = text[1:].partition(" ")
+    parts = text[1:].split(None, 1)
+    head = parts[0] if parts else ""
+    rest = parts[1] if len(parts) > 1 else ""
     command = head.replace("_", "-").lower()
     if command not in SKILL_COMMANDS:
         return None
