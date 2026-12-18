@@ -12,12 +12,22 @@ const root = path.join(__dirname, '..');
 // paths pass, paths carrying shell metacharacters are rejected so they never get
 // embedded in a shell command.
 const { DEFAULT_MODE, getDefaultMode, isShellSafe, writeDefaultMode } = require('../hooks/ponytail-config');
-const { getPonytailInstructions } = require('../hooks/ponytail-instructions');
+const { getFallbackInstructions, getPonytailInstructions } = require('../hooks/ponytail-instructions');
 assert.equal(isShellSafe('C:\\Users\\x\\.claude\\plugins\\ponytail\\hooks\\ponytail-statusline.ps1'), true);
 assert.equal(isShellSafe('/home/u/.claude/plugins/ponytail/hooks/ponytail-statusline.sh'), true);
 assert.equal(isShellSafe('/tmp/a"&calc.exe&"/x.sh'), false);
 assert.equal(isShellSafe('/tmp/$(calc)/x.sh'), false);
 assert.equal(isShellSafe('/tmp/a;rm -rf/x.sh'), false);
+
+// #1726: the fallback names the level, so it must also say what lite and
+// ultra change. Full is the rules as written and gains no extra line.
+assert.ok(getFallbackInstructions('lite').includes(
+  '\nLevel lite: Build what was asked. Name the smaller option in one line and let the user pick.\n',
+));
+assert.ok(getFallbackInstructions('ultra').includes(
+  '\nLevel ultra: Also question the request: before building, push back on any part the need does not justify.\n',
+));
+assert.ok(!getFallbackInstructions('full').includes('\nLevel '));
 
 function run(script, env, input = '') {
   return spawnSync(process.execPath, [path.join(root, 'hooks', script)], {

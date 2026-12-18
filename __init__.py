@@ -87,7 +87,15 @@ def _filter_skill_body_for_mode(body: str, mode: str) -> str:
     return "\n".join(lines)
 
 
+# Same wording as the Levels table in SKILL.md. Full is the rules as written.
+_FALLBACK_LEVELS = {
+    "lite": "Build what was asked. Name the smaller option in one line and let the user pick.",
+    "ultra": "Also question the request: before building, push back on any part the need does not justify.",
+}
+
+
 def _fallback_instructions(mode: str) -> str:
+    level = _FALLBACK_LEVELS.get(mode)
     return (
         f"PONYTAIL MODE ACTIVE — level: {mode}\n\n"
         "You are a lazy senior developer. The best code is the code never written. "
@@ -97,6 +105,7 @@ def _fallback_instructions(mode: str) -> str:
         "dependency, one readable line, then minimum code. No unrequested abstractions, "
         "wrappers, options or boilerplate. Never cut trust-boundary validation, "
         "data-loss handling, security, accessibility or anything asked for."
+        + (f"\n\nLevel {mode}: {level}" if level else "")
     )
 
 

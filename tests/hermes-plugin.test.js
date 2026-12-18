@@ -121,6 +121,24 @@ print(json.dumps({'ctx': ctx}))
   assert.doesNotMatch(ctx, /\|\s*\*\*Lite\*\*/i);
 });
 
+test('Hermes fallback says what lite and ultra change (#1726)', () => {
+  const output = python(String.raw`
+import importlib.util, json
+spec = importlib.util.spec_from_file_location('ponytail_hermes_plugin', '__init__.py')
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+print(json.dumps({mode: mod._fallback_instructions(mode) for mode in ('lite', 'full', 'ultra')}))
+`);
+  const data = JSON.parse(output);
+  assert.ok(data.lite.includes(
+    '\nLevel lite: Build what was asked. Name the smaller option in one line and let the user pick.',
+  ));
+  assert.ok(data.ultra.includes(
+    '\nLevel ultra: Also question the request: before building, push back on any part the need does not justify.',
+  ));
+  assert.ok(!data.full.includes('\nLevel '));
+});
+
 test('Hermes mode config respects env, config file, off, and invalid command behavior', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ponytail-config-'));
   fs.mkdirSync(path.join(tmp, 'ponytail'), { recursive: true });

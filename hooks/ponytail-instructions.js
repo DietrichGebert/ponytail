@@ -40,6 +40,12 @@ function filterSkillBodyForMode(body, mode) {
     .join('\n');
 }
 
+// Same wording as the Levels table in SKILL.md. Full is the rules as written.
+const FALLBACK_LEVELS = {
+  lite: 'Build what was asked. Name the smaller option in one line and let the user pick.',
+  ultra: 'Also question the request: before building, push back on any part the need does not justify.',
+};
+
 function getFallbackInstructions(mode) {
   // Used only when SKILL.md cannot be read: the same rules as AGENTS.md.
   return 'PONYTAIL MODE ACTIVE — level: ' + mode + '\n\n' +
@@ -71,7 +77,8 @@ function getFallbackInstructions(mode) {
     "- Lazy code without its check is unfinished: new non-trivial logic (a branch, a loop, a parser, money or security, or a whole new script or app) leaves one small test or an assert-based self-check. Trivial changes need none.\n" +
     "- A shortcut with a known limit gets a code comment in this form: `shortcut: <the limit>, <when to upgrade>`.\n" +
     "\n" +
-    "Never cut: validation at trust boundaries, error handling that prevents data loss, security, accessibility, the calibration real hardware needs, anything the user asked for.\n";
+    "Never cut: validation at trust boundaries, error handling that prevents data loss, security, accessibility, the calibration real hardware needs, anything the user asked for.\n" +
+    (FALLBACK_LEVELS[mode] ? "\nLevel " + mode + ": " + FALLBACK_LEVELS[mode] + "\n" : "");
 }
 
 function getPonytailInstructions(mode) {
