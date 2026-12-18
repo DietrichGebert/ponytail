@@ -192,6 +192,16 @@ describe('board', () => {
     expect(dataOf(html).tasks).toEqual([])
     expect(html).toContain('No sessions yet')
   })
+
+  test('modelName keeps minor version when a [1m] context suffix is present (#1650)', () => {
+    const html = boardHtml([], 0)
+    const match = /function modelName\(m\) \{[^\n]+\}/.exec(html)
+    expect(match).not.toBeNull()
+    const fn = new Function(`${match![0]}; return modelName;`)() as (m: string) => string
+    expect(fn('claude-opus-4-6[1m]')).toBe('Opus\u00a04.6')
+    expect(fn('claude-opus-5-5[1m]')).toBe('Opus\u00a05.5')
+    expect(fn('claude-sonnet-4-5-20250929')).toBe('Sonnet\u00a04.5')
+  })
 })
 
 describe('metrics', () => {
