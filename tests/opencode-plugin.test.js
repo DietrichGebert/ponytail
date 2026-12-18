@@ -81,11 +81,11 @@ function setupV2(overrides = {}) {
   return loadPlugin.setup(ctx).then(() => ({ added, prompts, hooks }));
 }
 
-test('V2 setup registers all seven commands and all seven skills', async () => {
+test('V2 setup registers all eight commands and all seven skills', async () => {
   const { added } = await setupV2();
   assert.deepEqual(
     added.commands.map((c) => c.name).sort(),
-    ['ponytail', 'ponytail-audit', 'ponytail-debt', 'ponytail-gain', 'ponytail-help', 'ponytail-review', 'ponytail-task-to-pr'],
+    ['ponytail', 'ponytail-audit', 'ponytail-debt', 'ponytail-gain', 'ponytail-help', 'ponytail-learn', 'ponytail-review', 'ponytail-task-to-pr'],
   );
   assert.equal(added.skills.length, 7);
   for (const skill of added.skills) {
@@ -105,6 +105,18 @@ test('V2 skill transform matches what OpenCode derives from the same SKILL.md', 
   assert.ok(!ponytail.description.includes('argument-hint'), 'block scalar stops at the next key');
   assert.equal(ponytail.content, source.body);
   assert.ok(!ponytail.content.includes('description:'), 'content is the body, frontmatter stripped');
+});
+
+test('V2 /ponytail-learn persists learn mode and injects learn.md rules', async () => {
+  try { fs.unlinkSync(statePath); } catch (e) {}
+  const { added, hooks } = await setupV2();
+  await added.commands['ponytail-learn'].execute({ sessionID: 's', prompt: { text: '' }, delivery: 'steer' });
+  assert.equal(fs.readFileSync(statePath, 'utf8'), 'learn');
+  const event = { system: [] };
+  await hooks.context(event);
+  assert.match(event.system[0].text, /PONYTAIL MODE ACTIVE — level: learn/);
+  assert.match(event.system[0].text, /Personal Senior Developer Mode/);
+  try { fs.unlinkSync(statePath); } catch (e) {}
 });
 
 test('V2 /ponytail ultra persists the level and sends the template with the args', async () => {
