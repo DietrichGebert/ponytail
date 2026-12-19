@@ -783,6 +783,29 @@ result = run('ponytail-mode-tracker.js', defEnv, JSON.stringify({ prompt: '/pony
 assert.match(result.stdout, /PONYTAIL DEFAULT SET/);
 assert.deepEqual(JSON.parse(fs.readFileSync(defConfig, 'utf8')), { hideStatus: true, defaultMode: 'lite' });
 
+// A read-only config.json is kept, and the hook must say the default was not saved. The OS
+// error message quotes the path, so only its code is passed on. Qoder still gets its ruleset.
+if (process.platform !== 'win32' && process.getuid() !== 0) {
+  const readOnlyRaw = fs.readFileSync(defConfig, 'utf8');
+  const notSaved = /PONYTAIL DEFAULT NOT SAVED\. Could not write config\.json \(EACCES\)\./;
+  fs.chmodSync(defConfig, 0o444);
+  try {
+    result = run('ponytail-mode-tracker.js', defEnv, JSON.stringify({ prompt: '/ponytail default ultra' }));
+    assert.equal(result.status, 0, result.stderr);
+    assert.match(result.stdout, notSaved, 'a failed save must not leave the hook silent');
+    assert.ok(!result.stdout.includes(defHome), 'the notice must not quote local paths');
+    result = run('ponytail-mode-tracker.js', { ...defEnv, COPILOT_PLUGIN_DATA: path.join(defHome, 'copilot') }, JSON.stringify({ prompt: '/ponytail default ultra' }));
+    assert.match(result.stderr, notSaved, 'Copilot must log the failed save on stderr');
+    result = run('ponytail-mode-tracker.js', { ...defEnv, QODER_SESSION_ID: 'read-only-config', PONYTAIL_DEFAULT_MODE: 'full' }, JSON.stringify({ prompt: '/ponytail default ultra' }));
+    const qoderContext = JSON.parse(result.stdout).hookSpecificOutput.additionalContext;
+    assert.match(qoderContext, notSaved);
+    assert.match(qoderContext, /PONYTAIL MODE ACTIVE — level: full/, 'a failed save must not cost the Qoder turn its ruleset');
+  } finally {
+    fs.chmodSync(defConfig, 0o644);
+  }
+  assert.equal(fs.readFileSync(defConfig, 'utf8'), readOnlyRaw, 'a read-only config.json must stay unchanged');
+}
+
 const configAlias = path.join(defHome, 'linked-settings.json');
 fs.linkSync(defConfig, configAlias);
 result = run('ponytail-mode-tracker.js', defEnv, JSON.stringify({ prompt: '/ponytail default ultra' }));
