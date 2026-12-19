@@ -15,7 +15,7 @@ test('the startup grep keeps source definitions and skips HTML, bundles and vend
   git(['init', '-q']);
 
   const source = ['src/pricing.min.limit.ts', 'widget.mtsx', 'src/nested.min.js/utils.ts', 'cart.py', 'Vendor/tax.ts'];
-  const skipped = ['saved.html', 'bundle.min.js', 'node_modules/lib/index.js', 'pkg/vendor/lib.ts', 'dist/bundle.ts'];
+  const skipped = ['saved.html', 'bundle.min.js', 'node_modules/lib/index.js', 'pkg/vendor/lib.ts', 'pkg/vendors/lib.ts', 'dist/bundle.ts'];
   for (const [i, file] of [...source, ...skipped].entries()) {
     fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
     fs.writeFileSync(path.join(dir, file), file.endsWith('.py') ? 'def cart_total():\n' : `export const sample${i} = 1\n`);

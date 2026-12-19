@@ -8,7 +8,7 @@ export { DEF_PATH_ENV, DEF_PATHS, GREP_DEFS } from './definition-search.mjs'
 export { duration, elapsed, fmtTokens }
 
 // Same skip rules as ponytail-map.js: tests, vendored and generated code are not "reuse".
-const SKIP_DIR = /(^|\/)(node_modules|\.git|dist|build|out|vendor|venv|\.venv|__pycache__|coverage|\.next|target|migrations|fixtures|tests?|__tests__|spec)(\/|$)/
+const SKIP_DIR = /(^|\/)(node_modules|\.git|dist|build|out|vendors?|venv|\.venv|__pycache__|coverage|\.next|target|migrations|fixtures|tests?|__tests__|spec)(\/|$)/
 const SKIP_FILE = /(^|\/)(test_[^/]*|[^/]*(_test|\.test|\.spec|\.gen|\.min|\.d)\.[a-z]+)$/
 
 // Names too generic to say anything about reuse.

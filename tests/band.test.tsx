@@ -312,8 +312,8 @@ describe('metrics', () => {
     expect(defsIn('README.md', 'def nope():')).toEqual([])
   })
 
-  test('counts calls of existing helpers, never new ones, test files or generic names', () => {
-    const known = parseDefs('utils/money.py:4:def to_cents(v):\nutils/io.py:1:def load(p):\ntests/test_x.py:1:def helper():')
+  test('counts calls of existing helpers, never new ones, test files, vendored code or generic names', () => {
+    const known = parseDefs('utils/money.py:4:def to_cents(v):\nutils/io.py:1:def load(p):\ntests/test_x.py:1:def helper():\nsrc/vendors/lib.py:1:def third_party():')
     expect([...known.keys()]).toEqual(['to_cents', 'load'])
     const added = addedLines('x = 1', 'x = 1\ny = to_cents(p)\nz = load(f)\nw = parse_price(s)')
     expect(added).not.toContain('x = 1')

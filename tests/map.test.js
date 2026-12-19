@@ -23,8 +23,13 @@ fs.writeFileSync(path.join(dir, 'src', 'c.rb'), 'def self.helper\nend\n');
 // A tracked symlink must not be followed: it can point outside the repo or at a device that never EOFs.
 fs.writeFileSync(path.join(dir, 'outside.txt'), 'export const outside = 1\n');
 try { fs.symlinkSync(path.join('..', 'outside.txt'), path.join(dir, 'src', 'link.js')); } catch (e) {}
+// Both spellings of the vendored-code folder are skipped: its exports are not the project's to reuse.
+for (const name of ['vendor', 'vendors']) {
+  fs.mkdirSync(path.join(dir, 'src', name));
+  fs.writeFileSync(path.join(dir, 'src', name, 'lib.js'), 'export const thirdParty = 1\n');
+}
 const map = buildMap(dir);
-assert.ok(!/NOTICE|asking|leaked|outside/.test(map), map);
+assert.ok(!/NOTICE|asking|leaked|outside|thirdParty/.test(map), map);
 assert.ok(map.includes('src/: Foo, Bar, baz'), map);
 assert.ok(map.includes('self.helper'), map);
 fs.rmSync(dir, { recursive: true, force: true });
