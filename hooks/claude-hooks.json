@@ -1,0 +1,56 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "-e",
+              "require(path.join(process.env.CLAUDE_PLUGIN_ROOT.split(path.win32.sep).join(path.posix.sep),process.argv[1]))",
+              "hooks/ponytail-activate.js"
+            ],
+            "timeout": 15,
+            "statusMessage": "Loading ponytail mode..."
+          }
+        ]
+      }
+    ],
+    "SubagentStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "-e",
+              "require(path.join(process.env.CLAUDE_PLUGIN_ROOT.split(path.win32.sep).join(path.posix.sep),process.argv[1]))",
+              "hooks/ponytail-subagent.js"
+            ],
+            "timeout": 15,
+            "statusMessage": "Loading ponytail mode..."
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "-e",
+              "require(path.join(process.env.CLAUDE_PLUGIN_ROOT.split(path.win32.sep).join(path.posix.sep),process.argv[1]))",
+              "hooks/ponytail-mode-tracker.js"
+            ],
+            "timeout": 15,
+            "statusMessage": "Tracking ponytail mode..."
+          }
+        ]
+      }
+    ]
+  }
+}

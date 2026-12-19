@@ -1,0 +1,40 @@
+{
+  "name": "ponytail",
+  "version": "5.4.0",
+  "description": "Lazy senior dev mode. Forces the simplest, shortest solution that actually works: YAGNI, stdlib first, no unrequested abstractions.",
+  "author": {
+    "name": "Dietrich Gebert",
+    "url": "https://github.com/DietrichGebert"
+  },
+  "hooks": [
+    "./hooks/claude-codex-hooks.json",
+    "./hooks/claude-band.json"
+  ],
+  "types": "./hooks/band/types.d.ts",
+  "userConfig": {
+    "ledger": {
+      "type": "boolean",
+      "title": "Task board",
+      "description": "After each turn, update ~/.config/ponytail/band/<project>.csv for sessions that have used tokens or incurred a cost.",
+      "default": true
+    },
+    "webhookUrl": {
+      "type": "string",
+      "title": "Webhook URL",
+      "description": "Optional: an https address that gets this task's row as JSON after every turn (a team board, n8n, a sheet script). Empty: nothing leaves this machine.",
+      "default": ""
+    },
+    "webhookToken": {
+      "type": "string",
+      "title": "Webhook token",
+      "sensitive": true,
+      "description": "Optional: sent to the webhook as a Bearer token. Kept in the system keychain, never in a settings file or a repo."
+    },
+    "sendNames": {
+      "type": "boolean",
+      "title": "Send task names",
+      "default": false,
+      "description": "Tasks appear without names on the webhook board by default. Turn this on to send the Claude Code sidebar title or the first line of the first prompt."
+    }
+  }
+}
