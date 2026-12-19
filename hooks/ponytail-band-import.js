@@ -792,6 +792,7 @@ function workerStats(worker, booked, includeLogs = false) {
           : (!owner || owner.log === worker) && ranges;
         for (const [from, to] of saved || []) intervals.push([id, from, to]);
       }
+      intervals.sort((a, b) => a[1] - b[1] || a[2] - b[2]);
       return { ...turn, intervals };
     }
     const checkpoints = [];
@@ -1488,7 +1489,7 @@ function readReceipt(raw, dir, session, counted) {
       for (const entry of timing) {
         if (!Array.isArray(entry) || typeof entry[0] !== 'string' || !Array.isArray(entry[1])) return;
         if (!entry[1].every(r => Array.isArray(r) && r.length === 2 && r.every(Number.isSafeInteger) && r[0] < r[1])) return;
-        agentWork.set(entry[0], (agentWork.get(entry[0]) || []).concat(entry[1]));
+        agentWork.set(entry[0], entry[1].concat(agentWork.get(entry[0]) || []));
       }
     }
     if (traces != null) {
