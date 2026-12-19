@@ -835,6 +835,13 @@ assert.equal(fs.readFileSync(defFlag, 'utf8'), 'ultra', '/ponytail band import m
 result = run('ponytail-mode-tracker.js', defEnv, JSON.stringify({ prompt: '/ponytail default review' }));
 assert.equal(result.status, 0, result.stderr);
 assert.equal(JSON.parse(fs.readFileSync(defConfig, 'utf8')).defaultMode, 'lite', 'review must not be accepted as a default');
+assert.match(result.stdout, /DEFAULT NOT SAVED/, 'a rejected default must say it was not saved');
+for (const prompt of ['/ponytail default', '/ponytail default lte']) {
+  result = run('ponytail-mode-tracker.js', defEnv, JSON.stringify({ prompt }));
+  assert.match(result.stdout, /DEFAULT NOT SAVED/, prompt + ' must say the default was not saved');
+  assert.doesNotMatch(result.stdout, /DEFAULT SET/);
+  assert.equal(JSON.parse(fs.readFileSync(defConfig, 'utf8')).defaultMode, 'lite', prompt + ' must leave the default alone');
+}
 
 // review must be refused as a default by the config functions too, not only the
 // mode-tracker command path (#377): writing it is a no-op, and a stray

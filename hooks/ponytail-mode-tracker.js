@@ -77,6 +77,10 @@ function finish() {
               if (isCopilot) fs.writeSync(2, defaultNotice + '\n');
             }
             if (!isQoder) writeHookOutput('UserPromptSubmit', dmode, defaultNotice);
+          } else {
+            // A typo or missing level saves nothing; say so, or the model may confirm a save that never happened.
+            defaultNotice = 'PONYTAIL DEFAULT NOT SAVED. Usage: /ponytail default off|lite|full|ultra.';
+            if (!isQoder) writeHookOutput('UserPromptSubmit', readMode() || 'off', defaultNotice);
           }
           // Qoder still needs this turn's ruleset: the block below folds the
           // notice into it. mode stays null, so the session level is untouched.
