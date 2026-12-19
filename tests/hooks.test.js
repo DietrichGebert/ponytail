@@ -842,6 +842,9 @@ for (const prompt of ['/ponytail default', '/ponytail default lte']) {
   assert.doesNotMatch(result.stdout, /DEFAULT SET/);
   assert.equal(JSON.parse(fs.readFileSync(defConfig, 'utf8')).defaultMode, 'lite', prompt + ' must leave the default alone');
 }
+// Copilot ignores UserPromptSubmit context, so the notice goes to its hook log on stderr.
+result = run('ponytail-mode-tracker.js', { ...defEnv, COPILOT_PLUGIN_DATA: path.join(defHome, 'copilot') }, JSON.stringify({ prompt: '/ponytail default lte' }));
+assert.match(result.stderr, /DEFAULT NOT SAVED/, 'Copilot must log a rejected default on stderr');
 
 // review must be refused as a default by the config functions too, not only the
 // mode-tracker command path (#377): writing it is a no-op, and a stray
