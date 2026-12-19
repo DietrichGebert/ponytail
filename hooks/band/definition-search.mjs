@@ -22,7 +22,7 @@ const extensions = DEFS.flatMap(([exts]) => exts)
 // Match complete suffixes so names like pricing.min.limit.ts still reach parseDefs.
 export const DEF_PATHS = [
   ...extensions.flatMap(ext => [`:(glob)**/*${ext}`, `:(exclude,glob)**/*.min${ext}`]),
-  ':(exclude,glob)**/node_modules/**', ':(exclude,glob)**/vendor/**', ':(exclude,glob)**/dist/**',
+  ':(exclude,glob)**/node_modules/**', ':(exclude,glob)**/vendor/**', ':(exclude,glob)**/vendors/**', ':(exclude,glob)**/dist/**',
 ]
 
 /** @param {string} file */
