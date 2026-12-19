@@ -141,7 +141,7 @@ In Claude Code, ponytail now shows a band above the prompt: what the current tas
   <img src="assets/band/board.png" width="880" alt="The ponytail board, a local page: 61 sessions, 20h 13m agent time, $285.30 and 492.5M tokens in the last 30 days; agent time per project over time; the latest sessions with their tests; active days and streak.">
 </p>
 
-**Board** opens a local dashboard. Expand a project in the sidebar, then expand a chat to see its side chats, subagents and linked benchmark series. Select a name to show its numbers and chart. The thread total includes subagent usage once. Subagents have no separate bill. When a project move left several snapshots, the board counts the one with the most turns, then the most tokens.
+**Board** opens a local dashboard. Expand a project in the sidebar, then expand a chat to see its side chats, subagents and linked benchmark series. Select a name to show its numbers and chart. When an older save cannot account for a subagent, the board labels its usage “From the subagent log”. These details leave the saved thread totals unchanged, even on resume. Subagents have no separate bill. When a project move left several snapshots, the board counts the one with the most turns, then the most tokens.
 
 Ponytail uses the first turn's origin and Claude Desktop's session links to identify chats. Recorded benchmark series and standalone automated runs have their own sections. Sessions without enough information stay under **Unassigned**. **All activity** includes every recorded session. The board keeps a local index alongside the CSVs in `~/.config/ponytail/band/`. `/ponytail band import` adds past Claude Code sessions.
 
