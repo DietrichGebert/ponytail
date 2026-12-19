@@ -12,7 +12,7 @@ const path = require('path');
 const { getConfigPath, getClaudeDir, getQoderDir } = require('../hooks/ponytail-config');
 const cursorHooks = require('./cursor-hooks');
 
-const STATUSLINE_SCRIPT = /(?:^|[\s"'\\/])ponytail-statusline\.(?:sh|ps1)(?=$|[\s"'])/;
+const STATUSLINE_SCRIPT = /(?:^|[\s"'\\/])ponytail-statusline\.(?:sh|ps1)(?=$|[\s"';&])/;
 
 function removeIfExists(filePath, label) {
   try {

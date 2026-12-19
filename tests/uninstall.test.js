@@ -199,4 +199,29 @@ assert.equal(
 result = runUninstall({ HOME: path.join(temp, 'home-empty'), USERPROFILE: path.join(temp, 'home-empty') });
 assert.equal(result.status, 0, result.stderr);
 
+// Combined statusLine with no space before `;` or `&&` must still strip ponytail's segment (#1728).
+fs.writeFileSync(
+  settingsPath,
+  JSON.stringify({ statusLine: { type: 'command', command: 'bash /tmp/ponytail-statusline.sh; echo hi' } }),
+);
+result = runUninstall(env);
+assert.equal(result.status, 0, result.stderr);
+assert.equal(
+  JSON.parse(fs.readFileSync(settingsPath, 'utf8')).statusLine.command,
+  'echo hi',
+  'combined statusLine with no space before ; must keep only the non-ponytail segment',
+);
+
+fs.writeFileSync(
+  settingsPath,
+  JSON.stringify({ statusLine: { type: 'command', command: 'bash /tmp/ponytail-statusline.sh&& echo hi' } }),
+);
+result = runUninstall(env);
+assert.equal(result.status, 0, result.stderr);
+assert.equal(
+  JSON.parse(fs.readFileSync(settingsPath, 'utf8')).statusLine.command,
+  'echo hi',
+  'combined statusLine with no space before && must keep only the non-ponytail segment',
+);
+
 console.log('uninstall script checks passed');
