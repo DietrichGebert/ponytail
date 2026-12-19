@@ -15,7 +15,7 @@ const { execFileSync } = require('child_process');
 
 const BUDGET = Number(process.env.PONYTAIL_MAP_CHARS || 2000);
 const MAX_FILES = 4000;
-const SRC = /\.(py|js|jsx|mjs|cjs|ts|tsx|go|rs|rb|java|kt|php|swift|cs)$/;
+const SRC = /\.(py|js|jsx|mjs|cjs|ts|tsx|go|rs|rb|java|kt|php|swift|cs|vue|svelte)$/;
 const SKIP_DIR = /(^|\/)(node_modules|\.git|dist|build|out|vendor|venv|\.venv|__pycache__|coverage|\.next|target|migrations|versions|fixtures|tests?|__tests__|spec)(\/|$)/;
 const SKIP_FILE = /(^|\/)(test_[^/]*|[^/]*(_test|\.test|\.spec|\.gen|\.min|\.d)\.[a-z]+)$/;
 const NAME = /^(?:type\s+)?(?:[\w$]+\s+as\s+)?([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)?)$/;
@@ -60,6 +60,8 @@ function listFiles(root) {
 }
 
 function namesIn(file, text) {
+  // Vue and Svelte components are named by their file; most have no export to read.
+  if (/\.(vue|svelte)$/.test(file)) return path.basename(file).match(/^[A-Za-z][\w-]*(?=\.\w+$)/) || [];
   const lang = LANG[path.extname(file).slice(1)];
   const names = [];
   for (const re of PATTERNS[lang] || []) {
