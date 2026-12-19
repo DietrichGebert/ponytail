@@ -175,7 +175,7 @@ codex plugin marketplace add DietrichGebert/ponytail
 codex plugin add ponytail@ponytail
 ```
 
-然后在 Codex 里打开 `/hooks`，信任它的两个生命周期 hook，再开一个新线程。
+然后在 Codex 里打开 `/hooks`，信任它的两个生命周期 hook，再开一个新会话。
 
 **其他任何智能体：**把 [`AGENTS.md`](../AGENTS.md) 复制到你的项目里，或者让你的智能体把 [`skills/ponytail/SKILL.md`](../skills/ponytail/SKILL.md) 安装为 skill。Copilot、Cursor、OpenCode、Gemini 等的分步安装说明（英文）：**[INSTALL.md](../INSTALL.md)**。
 
