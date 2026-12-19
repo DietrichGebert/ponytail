@@ -71,8 +71,11 @@ function finish() {
               writeDefaultMode(dmode);
               defaultNotice = 'PONYTAIL DEFAULT SET — new sessions start in ' + dmode + '.';
             } catch (error) {
-              if (error.code !== 'PONYTAIL_CONFIG_HARDLINK' && error.code !== 'PONYTAIL_CONFIG_INVALID') throw error;
-              defaultNotice = 'PONYTAIL DEFAULT NOT SAVED. ' + error.message;
+              // An OS error message quotes the local path, so only its code goes into the context.
+              const known = error.code === 'PONYTAIL_CONFIG_HARDLINK' || error.code === 'PONYTAIL_CONFIG_INVALID';
+              const detail = known ? error.message
+                : 'Could not write config.json' + (error.code ? ' (' + error.code + ')' : '') + '.';
+              defaultNotice = 'PONYTAIL DEFAULT NOT SAVED. ' + detail;
               // Copilot ignores the UserPromptSubmit context. Its hook log receives stderr.
               if (isCopilot) fs.writeSync(2, defaultNotice + '\n');
             }
