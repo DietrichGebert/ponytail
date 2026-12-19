@@ -1740,3 +1740,30 @@ test('an append between the scan and ledger write keeps turns and usage on one s
   run();
   assert.deepEqual(rows().map(r => [+r.tokens_total, +r.turns]), [[2220, 1], [1110, 1]]);
 });
+
+test('board worker accounting sorts interleaved saved receipt intervals before subtracting main time', async t => {
+  const { write, board } = fixture(t);
+  const main = [prompt('00:00', 'Start'), priced('00:30', 'm1', 11), priced('01:00', 'm2', 11)];
+  write('aaaa', main);
+  write('aaaa/subagents/agent-worker', [...main, priced('02:00', 'm1', 11)]);
+  run();
+  const [worker] = (await board()).aaaa.agents;
+  assert.equal(worker.agentMinutes, 1);
+});
+
+test('chained live receipts keep agentWork intervals chronological when subtracting main time', async t => {
+  const { write, rows, dir, board } = fixture(t);
+  const main = [prompt('00:00', 'Start'), priced('01:00', 'm1', 11)];
+  const source = write('aaaa', main);
+  run();
+  const first = rows()[0];
+  write('aaaa/subagents/agent-worker', [...main, priced('03:00', 'm1', 11)]);
+  const live = [first.key, first.started, 'shop', 'Resumed A', first.cost_usd, 1, '3.0',
+    first.tokens_total, first.tokens_output, '', '', '', '', '', 'full', first.model, ''].join(',');
+  require('node:child_process').execFileSync(process.execPath, [require.resolve('../hooks/band/ledger')], { input: JSON.stringify({
+    file: path.join(dir, 'shop.csv'), header: CSV_HEADER, row: live, key: first.key,
+    legacyKey: first.key, restoredKey: first.key, transcript: source, agentId: 'worker',
+  }) });
+  const [worker] = (await board()).aaaa.agents;
+  assert.equal(worker.agentMinutes, 2);
+});
