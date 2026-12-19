@@ -185,6 +185,11 @@ export default function ponytailExtension(pi) {
     handler: (args, ctx) => sendAlias("/skill:ponytail-help", args, ctx),
   });
 
+  pi.registerCommand("ponytail-task-to-pr", {
+    description: "Run /skill:ponytail-task-to-pr",
+    handler: (args, ctx) => sendAlias("/skill:ponytail-task-to-pr", args, ctx),
+  });
+
   pi.on("input", async (event, ctx) => {
     if (event?.source === "extension") return;
 

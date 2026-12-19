@@ -119,6 +119,14 @@ Ponytail 把他放进你的 AI 智能体里。
 
 `/ponytail-audit` 对整个仓库做同样的检查。它先摸清代码的全貌：入口在哪、数据怎么流动、项目预计要承受多大负载。然后给发现的问题排好优先级，告诉你先修哪个。旧版审计只会列出可以删掉的东西。
 
+## 5.4 新功能：从任务到 PR
+
+<p align="center">
+  <img src="../assets/task-to-pr/flow.png" width="880" alt="谁在什么时候做什么。你给出任务，智能体复述计划，你点头开始。智能体创建 worktree 和分支，写代码和测试，然后打开 PR。审查循环最多 10 轮：一个没有聊天记录的新审查者通读整个 PR 并留下行内评论，智能体逐条判断，修复、回复并解决，然后进入下一轮。10 轮之后如果还有未解决的问题，它会问你。当一次审查什么也没发现时，PR 就是干净的：所有评论都已回复，测试通过，由你来合并。">
+</p>
+
+`/ponytail-task-to-pr` 接收一个任务（工单、issue，或你和智能体讨论过的需求），交回一个审查过的 PR。它先复述计划，等你点头。然后在自己的 worktree 和分支里工作，所以你可以在同一个项目里同时跑多个任务。它写代码和测试，然后打开 PR。每一轮都有一个新的审查者通读整个 PR 并留下行内评论，智能体逐条修复、回复并解决。被拒绝的发现会连同理由交给下一个审查者，所以不会再回来。审查者什么也没发现时循环结束；10 轮之后它会问你。它从不合并，这一步留给你。
+
 ## 5.3 新功能：信息栏
 
 <p align="center">
@@ -189,6 +197,7 @@ codex plugin add ponytail@ponytail
 | `/ponytail-audit` | 对整个仓库做同样的检查，最重要的排在前面。 |
 | `/ponytail-debt` | 把你推迟处理的 `shortcut:` 捷径收集成一份清单，免得"以后再说"变成"永远不做"。 |
 | `/ponytail-gain` | 以计分板形式显示基准测试测得的效果（更少代码、更低成本、更快速度）。 |
+| `/ponytail-task-to-pr` | 把一个任务（工单、issue 或一段文字）做成 GitHub PR，再一轮轮审查：每轮由新的审查者留下行内评论，逐条修复、回复并解决，直到某一轮没有发现。从不合并。只在你调用时运行。 |
 | `/ponytail-help` | 上述命令的速查表。 |
 
 命令需要支持 skill 的宿主（Claude Code、Codex、Devin CLI、OpenCode、Gemini、Antigravity CLI、pi、Hermes Agent、Qoder、Grok Build）。在 Codex CLI 和 IDE 扩展中，它们是插件命名空间下的 skill，用 `$ponytail:ponytail-review` 调用。使用 [hooks](../INSTALL.md#cursor) 的 Cursor 只支持 `/ponytail` 级别切换，以普通消息输入。只有指令的适配器（Cursor 的规则文件、Windsurf、Cline、Copilot、Kiro、Antigravity 的 `AGENTS.md` 备用模式）会加载始终生效的规则，但没有这些命令。

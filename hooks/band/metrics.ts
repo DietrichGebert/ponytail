@@ -221,6 +221,8 @@ export function resume(b: Band, csv: string, key: string): Band {
   const total = Number(at('tokens_total')) || 0
   const output = Number(at('tokens_output')) || 0
   const pickedUp = b.turns === 0 || turns > b.turns
+  const workerMs = (b.workers ?? []).reduce((ms, w) => ms + Math.round(w.agentMinutes * 60000), 0)
+  const savedMinutes = Number(at('agent_minutes')) || 0
   const metadata = pickedUp ? csvColumns.filter(field => head.includes(field) && !snapshotFields.has(field)) : []
   return {
     ...b,
@@ -231,7 +233,8 @@ export function resume(b: Band, csv: string, key: string): Band {
     tests: pickedUp && b.tests.state === 'none' && head.includes('tests') ? savedTests(at('tests')) : b.tests,
     model: b.model || at('model'),
     name: b.name || at('name'),
-    busyMs: Math.max(b.busyMs, (Number(at('agent_minutes')) || 0) * 60000),
+    // The CSV rounds the session to tenths of a minute. Its workers keep exact durations.
+    busyMs: Math.max(b.busyMs, Math.round(savedMinutes * 60000), Number((workerMs / 60000).toFixed(1)) <= savedMinutes ? workerMs : 0),
     tokens: total > totalTokens(b.tokens) ? { input: total - output, output, cacheRead: 0, cacheWrite: 0 } : b.tokens,
   }
 }
