@@ -7,6 +7,7 @@ const { DEFAULT_MODE, normalizeMode, normalizePersistedMode } = require('./ponyt
 
 const INDEPENDENT_MODES = new Set(['review']);
 const SKILL_PATH = path.join(__dirname, '..', 'skills', 'ponytail', 'SKILL.md');
+const LEARN_PATH = path.join(__dirname, '..', '.agents', 'rules', 'learn.md');
 
 function filterSkillBodyForMode(body, mode) {
   const effectiveMode = normalizeMode(mode) || DEFAULT_MODE;
@@ -76,6 +77,14 @@ function getFallbackInstructions(mode) {
 
 function getPonytailInstructions(mode) {
   const configuredMode = normalizePersistedMode(mode) || DEFAULT_MODE;
+
+  if (configuredMode === 'learn') {
+    try {
+      return 'PONYTAIL MODE ACTIVE — level: learn\n\n' + fs.readFileSync(LEARN_PATH, 'utf8').trim();
+    } catch (e) {
+      // Fall through to the full ruleset when learn.md is unavailable.
+    }
+  }
 
   if (INDEPENDENT_MODES.has(configuredMode)) {
     return 'PONYTAIL MODE ACTIVE — level: ' + configuredMode + '. Behavior defined by /ponytail-' + configuredMode + ' skill.';

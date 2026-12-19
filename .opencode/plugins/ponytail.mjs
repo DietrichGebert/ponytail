@@ -35,8 +35,11 @@ const statePath = path.join(
 );
 
 function readMode() {
-  // OpenCode only accepts runtime levels, including when reading older flags.
-  return normalizeMode(readModeFlag(statePath)) || getDefaultMode();
+  // OpenCode only accepts runtime levels and the session-only learn mode; a stale
+  // review flag from an older version still falls back to the default (#736).
+  const stored = readModeFlag(statePath);
+  if (stored === 'learn') return 'learn';
+  return normalizeMode(stored) || getDefaultMode();
 }
 
 // `off` is persisted like any mode; the injection reads it and stays silent.
@@ -126,6 +129,7 @@ export default {
           description: command.description,
           execute: async ({ sessionID, prompt, delivery }) => {
             if (command.name === 'ponytail') persistMode(prompt.text);
+            else if (command.name === 'ponytail-learn') writeModeFlag(statePath, 'learn');
             const withoutMentions = (items) => items?.map(({ mention, ...item }) => item);
             await ctx.session.prompt({
               ...prompt,
@@ -188,8 +192,10 @@ export default {
       },
 
       'command.execute.before': async (input) => {
-        if (!input || input.command !== 'ponytail') return;
-        persistMode(input.arguments);
+        if (!input) return;
+        if (input.command === 'ponytail') persistMode(input.arguments);
+        else if (input.command === 'ponytail-learn') writeModeFlag(statePath, 'learn');
+        else return;
         log('info', 'ponytail ' + readMode());
       },
     };
