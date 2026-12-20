@@ -183,6 +183,45 @@ test('a failed publication preserves the old ledger and removes the temp file', 
   assertReleased(dir, ['shop.csv']);
 });
 
+test('publishing retries while a peer session holds the ledger open', t => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'shop.csv');
+  fs.writeFileSync(file, `${HEADER}\nold,kept\n`);
+  const rename = fs.renameSync;
+  let holds = 0;
+  t.mock.method(fs, 'renameSync', (source, target) => {
+    // Windows refuses to replace a CSV another session has open for its board.
+    if (target === file && holds < 3) {
+      holds++;
+      throw Object.assign(new Error('EPERM: operation not permitted, rename'), { code: 'EPERM' });
+    }
+    return rename(source, target);
+  });
+  updateLedger(file, current => current + 'local,kept\n');
+  assert.equal(holds, 3);
+  assert.equal(fs.readFileSync(file, 'utf8'), `${HEADER}\nold,kept\nlocal,kept\n`);
+  assertReleased(dir, ['shop.csv']);
+});
+
+test('the importer publisher retries the same sharing errors', t => {
+  const dir = tempDir(t);
+  const file = path.join(dir, 'shop.csv');
+  fs.writeFileSync(file, 'old\n');
+  const rename = fs.renameSync;
+  let holds = 0;
+  t.mock.method(fs, 'renameSync', (source, target) => {
+    if (target === file && holds < 2) {
+      holds++;
+      throw Object.assign(new Error('EBUSY: resource busy or locked, rename'), { code: 'EBUSY' });
+    }
+    return rename(source, target);
+  });
+  atomicWrite(file, 'new\n');
+  assert.equal(holds, 2);
+  assert.equal(fs.readFileSync(file, 'utf8'), 'new\n');
+  assertReleased(dir, ['shop.csv']);
+});
+
 test('a displaced writer recomputes its update from the peer’s completed row', t => {
   const dir = tempDir(t);
   const file = path.join(dir, 'shop.csv');
