@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Regression test for issues #19 and #593: on Windows the lifecycle hooks run
+// Regression test for issues #19 and #593: on Windows some hosts run hooks
 // via PowerShell, so the shared `command` field must be cross-platform (plain
 // `node`, no bash-only syntax). commandWindows is not part of the supported
 // hooks schema on the Claude.ai plugin marketplace validator, so it is omitted
@@ -21,12 +21,9 @@ const path = require('path');
 const { spawn, execFileSync, execSync } = require('child_process');
 
 const root = path.join(__dirname, '..');
+const CLAUDE_HOOKS_JSON = 'hooks/claude-hooks.json';
 const HOOKS_JSON = 'hooks/claude-codex-hooks.json';
 const COPILOT_HOOKS_JSON = 'hooks/copilot-hooks.json';
-const HOST_PLUGIN_MANIFESTS = [
-  '.claude-plugin/plugin.json',
-  '.codex-plugin/plugin.json',
-];
 // PowerShell 5.1 rejects these POSIX shell guards when a host runs `command`.
 const POSIX_GUARD_SYNTAX = /\bcommand\s+-v\b|&&|\|\||>\/dev\/null|2>&1/;
 // Pull the hooks/<script> a command launches, so we can check it exists.
@@ -77,8 +74,8 @@ test('a level switch while opening the flag still yields the selected mode', (t)
 
 // Read inside each case so a missing/malformed file fails as a clean assertion,
 // not a load-time crash.
-function commandHooks() {
-  const config = JSON.parse(fs.readFileSync(path.join(root, HOOKS_JSON), 'utf8'));
+function commandHooks(file = HOOKS_JSON) {
+  const config = JSON.parse(fs.readFileSync(path.join(root, file), 'utf8'));
   return Object.values(config.hooks)
     .flat()
     .flatMap((entry) => entry.hooks);
@@ -97,41 +94,9 @@ function copilotCommands() {
 // syntax, and VS Code Copilot ignores commandWindows and runs `command`
 // through PowerShell on Windows anyway), it is omitted.
 test('hooks.json omits commandWindows for marketplace validation (#593)', () => {
-  for (const hook of commandHooks()) {
+  for (const hook of [...commandHooks(), ...commandHooks(CLAUDE_HOOKS_JSON)]) {
     assert.equal(hook.commandWindows, undefined, `hook must not use commandWindows (not supported by marketplace validator): ${hook.command}`);
   }
-});
-
-// Issue #1536: a shell-string command makes Claude Code look for Git Bash on
-// Windows and warn on every session when it is absent, even though the hooks
-// only start node. Claude Code therefore gets exec-form hooks (command + args,
-// spawned directly, no shell), while Codex and CodeBuddy keep the shell-form
-// file their runners require.
-test('Claude hooks use exec form and shell hosts keep the shell form (#1536)', () => {
-  const claudeManifest = JSON.parse(fs.readFileSync(path.join(root, '.claude-plugin/plugin.json'), 'utf8'));
-  assert.ok(claudeManifest.hooks.includes('./hooks/claude-hooks.json'));
-  assert.ok(!claudeManifest.hooks.includes('./hooks/claude-codex-hooks.json'));
-  const codexManifest = JSON.parse(fs.readFileSync(path.join(root, '.codex-plugin/plugin.json'), 'utf8'));
-  assert.equal(codexManifest.hooks, './hooks/claude-codex-hooks.json');
-  const codeBuddyManifest = JSON.parse(fs.readFileSync(path.join(root, '.codebuddy-plugin/plugin.json'), 'utf8'));
-  assert.ok(codeBuddyManifest.hooks.includes('./hooks/claude-codex-hooks.json'));
-
-  const claude = JSON.parse(fs.readFileSync(path.join(root, 'hooks/claude-hooks.json'), 'utf8'));
-  const hooks = Object.values(claude.hooks).flat().flatMap((entry) => entry.hooks);
-  assert.equal(hooks.length, 3);
-  for (const hook of hooks) {
-    assert.equal(hook.command, 'node');
-    assert.ok(Array.isArray(hook.args), 'exec form needs an args array');
-    assert.equal(hook.args[0], '-e');
-    assert.doesNotMatch(hook.args[1], PLUGIN_ROOT_PLACEHOLDER);
-    const script = path.join(root, hook.args[2]);
-    assert.ok(fs.existsSync(script), `args reference a missing hook script: ${hook.args[2]}`);
-  }
-  // Same events and scripts as the shell form, so the two files cannot drift.
-  const shellScripts = commandHooks().map((h) => h.command.match(HOOK_SCRIPT)[1]).sort();
-  const execScripts = hooks.map((h) => path.basename(h.args[2])).sort();
-  assert.deepEqual(execScripts, shellScripts);
-  assert.deepEqual(Object.keys(claude.hooks).sort(), Object.keys(JSON.parse(fs.readFileSync(path.join(root, HOOKS_JSON), 'utf8')).hooks).sort());
 });
 
 test('shared hook commands avoid POSIX-only guard syntax', () => {
@@ -203,15 +168,15 @@ for (const script of ['ponytail-mode-tracker.js', 'ponytail-activate.js']) {
   });
 }
 
-test('Claude and Codex manifests point at the shared host-specific hook config', () => {
-  // Claude Code also loads the band's hooks module, from a file of its own the other hosts never read.
+test('Claude uses exec hooks while Codex and CodeBuddy keep shell hooks (#1536)', () => {
   const expected = {
-    '.claude-plugin/plugin.json': [`./${HOOKS_JSON}`, './hooks/claude-band.json'],
+    '.claude-plugin/plugin.json': [`./${CLAUDE_HOOKS_JSON}`, './hooks/claude-band.json'],
+    '.codebuddy-plugin/plugin.json': `./${HOOKS_JSON}`,
     '.codex-plugin/plugin.json': `./${HOOKS_JSON}`,
   };
-  for (const rel of HOST_PLUGIN_MANIFESTS) {
+  for (const [rel, hooks] of Object.entries(expected)) {
     const manifest = JSON.parse(fs.readFileSync(path.join(root, rel), 'utf8'));
-    assert.deepEqual(manifest.hooks, expected[rel], `${rel} must not rely on root hooks auto-discovery`);
+    assert.deepEqual(manifest.hooks, hooks, `${rel} must not rely on root hooks auto-discovery`);
   }
 });
 
@@ -242,6 +207,7 @@ test('copilot-hooks.json commands contain no plugin-root placeholder', () => {
 test('configured launchers deliver the event to the expected hook (#1452)', () => {
   const plugin = fs.mkdtempSync(path.join(os.tmpdir(), 'ponytail hook '));
   const scripts = path.join(plugin, 'hooks');
+  const claude = JSON.parse(fs.readFileSync(path.join(root, CLAUDE_HOOKS_JSON), 'utf8')).hooks;
   const shared = JSON.parse(fs.readFileSync(path.join(root, HOOKS_JSON), 'utf8')).hooks;
   const copilot = JSON.parse(fs.readFileSync(path.join(root, COPILOT_HOOKS_JSON), 'utf8')).hooks;
   const windows = process.platform === 'win32';
@@ -252,6 +218,8 @@ test('configured launchers deliver the event to the expected hook (#1452)', () =
     ['UserPromptSubmit', 'ponytail-mode-tracker.js', copilot.userPromptSubmitted[0]],
   ];
   try {
+    assert.deepEqual(Object.keys(claude).sort(), Object.keys(shared).sort());
+    assert.equal(commandHooks(CLAUDE_HOOKS_JSON).length, events.length);
     fs.mkdirSync(scripts);
     for (const [, file] of events) {
       fs.writeFileSync(path.join(scripts, file), [
@@ -262,6 +230,13 @@ test('configured launchers deliver the event to the expected hook (#1452)', () =
     for (const [event, file, copilotHook] of events) {
       const expected = file + ' ' + event;
       const options = { env, input: JSON.stringify({ hook_event_name: event }), encoding: 'utf8', timeout: 15000 };
+      // Spawn the actual Claude command without Git Bash or PowerShell (#1536).
+      const hook = claude[event][0].hooks[0];
+      assert.equal(claude[event][0].matcher, shared[event][0].matcher);
+      assert.equal(hook.command, 'node');
+      assert.ok(Array.isArray(hook.args), 'exec form needs an args array');
+      assert.doesNotMatch(hook.args.join(' '), PLUGIN_ROOT_PLACEHOLDER);
+      assert.equal(execFileSync(hook.command, hook.args, options).trim(), expected, event);
       const command = shared[event][0].hooks[0].command;
       // Node's default shell on Windows is cmd.exe. It can exit 0 for a no-op.
       assert.equal(execSync(command, options).trim(), expected, command);
