@@ -290,7 +290,6 @@ function fitWorkers(agents, task, imported, completedOnly) {
   }
 }
 
-// Scan history only when opening the board or building the first index.
 async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)) {
   const reader = await import('./rows.mjs');
   const file = path.join(dir, 'board-threads.json');
@@ -302,7 +301,8 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
   }
   let cached;
   try { cached = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* Rebuild from ledgers. */ }
-  const full = !live || !cached;
+  // A missing cache must not turn a timed restore/live write into a full history scan.
+  const full = !live;
   const current = live?.key.replace(/-\d+$/, '');
   if (full || ((live.agentId || live.restore) && /^[\w-]+$/.test(current))) {
     const workers = [];
@@ -322,7 +322,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     // A worker can live in another worktree. Without a main log we cannot exclude copied replies.
     for (const [folder, id] of workers) folders.get(id)?.add(folder);
   }
-  const chats = full || !live?.agentId ? desktopChats(desktop) : new Map();
+  const chats = live?.agentId ? new Map() : desktopChats(desktop);
   const known = new Set([...Object.keys(cached || {}), ...folders.keys(), ...chats.keys()]);
   if (current) known.add(current);
   const tasks = [], wanted = savedRows(dir, known, reader, tasks);
@@ -330,10 +330,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
   const paidTokens = id => (paid ??= paidReplies(dir, tasks)).get(id);
   const saved = wanted.get(current);
   if (live?.restore && saved?.key === live.key && !importUsageRef(saved.raw) && matchesLive(cached?.[current], saved)) return cached[current];
-  if (live?.row && wanted.get(current)?.raw !== live.row) {
-    if (!full) return;
-    live = undefined;
-  }
+  if (live?.row && wanted.get(current)?.raw !== live.row) return;
   if (live) {
     if (live.transcript && path.basename(live.transcript) === current + '.jsonl') visit(path.dirname(live.transcript), current);
     if (!folders.has(current)) folders.set(current, new Set());
@@ -885,7 +882,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     if (agents.size) info.agents = [...agents.values()];
     found.set(id, info);
   }
-  if (full || (live && !live.agentId)) {
+  if (!live?.agentId) {
     const roots = new Map();
     for (const [id, chat] of chats) {
       if (!full && id !== current) continue;
