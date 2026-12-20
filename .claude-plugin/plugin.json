@@ -7,7 +7,7 @@
     "url": "https://github.com/DietrichGebert"
   },
   "hooks": [
-    "./hooks/claude-codex-hooks.json",
+    "./hooks/claude-hooks.json",
     "./hooks/claude-band.json"
   ],
   "types": "./hooks/band/types.d.ts",
