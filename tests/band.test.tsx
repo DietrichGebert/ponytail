@@ -552,9 +552,10 @@ async function ledgerTurn(engine: Engine, on: On, opts: { usd: number; tokens?: 
   on('session.usage', () => opts.fail === 'startup' && lookups++ === 0 ? { deny: 'temporarily unavailable' } as never
     : { value: { startedAt: 0, cost: { usd: opts.usd } } } as never)
   on('process.run', ($, e) => {
-    if (e.argv[0] === 'node' && opts.fail !== 'ledger') {
+    if (e.argv[0] === 'node') {
       const ledger = JSON.parse(e.init!.stdin!)
       if (ledger.read) return { value: { exitCode: opts.fail === 'restore' ? 1 : 0, stdout: JSON.stringify({ csv: '', changed: false }), stderr: '' } } as never
+      if (opts.fail === 'ledger') return { value: { exitCode: 1, stdout: '', stderr: 'EPERM: rename' } } as never
       snapshots.push(ledger)
       written.push(basename(ledger.file))
       return { value: { exitCode: 0, stdout: '', stderr: '' } } as never
@@ -693,7 +694,7 @@ test('a webhook-only session reports its turn even if the old ledger cannot be r
 test('a failed ledger write reports the ledger error and skips the board', async ($, on) => {
   const { written, status } = await ledgerTurn($, on, { usd: 0.5, fail: 'ledger' })
   expect(written).toEqual([])
-  expect(status).toContain('ponytail band: could not write the task ledger. Reopen the session to retry.')
+  expect(status).toContain('ponytail band: could not write the task ledger. Reopen the session to retry. Error: EPERM: rename')
 })
 
 for (const fail of ['list', 'read', 'board'] as const) {
@@ -701,7 +702,7 @@ for (const fail of ['list', 'read', 'board'] as const) {
     const { written, status } = await ledgerTurn($, on, { usd: 0.5, fail })
     expect(written).toEqual(['shop.csv'])
     expect(status).toContain('ponytail band: could not write the board')
-    expect(status).not.toContain('ponytail band: could not write the task ledger. Reopen the session to retry.')
+    expect(status.join(' ')).not.toContain('could not write the task ledger')
   })
 }
 
