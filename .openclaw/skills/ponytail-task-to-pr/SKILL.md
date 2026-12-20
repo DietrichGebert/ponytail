@@ -15,14 +15,12 @@ skill, which ships with ponytail.
 
 ## 1. Get the task
 
-- Argument is a link to an open PR: continue that PR, open no new one. The
-  task is what is still open on it. Read it with the full link,
-  `gh pr view <url> --comments`, never the bare number: a number alone
-  resolves in the checkout's repository, which may hold a different PR with
-  the same number. Compare the link's `<owner>/<repo>` with
-  `gh repo view --json nameWithOwner`; if they differ, stop and tell the
-  user, since every later step pushes and posts in the checkout's
-  repository.
+- Argument is a PR link: use the full link with
+  `gh pr view <url> --json url,state,headRefName,title,body,comments,reviews`.
+  The returned URL must be the checkout's `gh repo view --json url --jq .url`
+  followed by `/pull/<n>`. If the repository differs or the PR is not open,
+  stop and tell the user. Otherwise continue that PR, open no new one.
+  The task is what is still open on it.
   Step 2: work on the PR's branch, in the worktree that already has it
   (`git worktree list`), else in a new worktree; create no branch. Skip
   step 3. Step 4: fill the decisions list from findings already rejected on
@@ -67,11 +65,10 @@ you rejected, each with the reason.
 
 ### 4a. Review (fresh agent)
 
-Each round, first read the PR's current head SHA with
-`gh pr view <n> --json headRefOid`. That is the commit this round reviews,
-even if the head moves while the agent runs. Then start a NEW agent that has
-not seen this conversation, so it reviews with fresh eyes, and wait for its
-answer:
+Each round, read `gh pr view <n> --json headRefOid --jq .headRefOid`.
+If the worktree's `git rev-parse HEAD` differs, stop and tell the user.
+Review that SHA even if the PR head moves. Start a NEW agent that has not
+seen this conversation, so it reviews with fresh eyes, and wait for its answer:
 
 - Claude Code: the Agent tool, general-purpose, not a fork.
 - Codex: `spawn_agent` with `fork_turns="none"`.
@@ -104,8 +101,8 @@ Its prompt:
 >    and then has the four parts of the finding.
 > 4. GitHub rejects the whole review if one comment sits on a line that is
 >    not part of the PR diff. Check each line against the diff at
->    `<head SHA>`, not a later head. A finding outside the diff goes on the nearest changed line it belongs
->    to, or into the review body.
+>    `<head SHA>`, not a later head. A finding outside the diff goes on
+>    the nearest changed line it belongs to, or into the review body.
 > 5. No findings: post a review with only the body
 >    `ponytail-review (round <N>): no findings.`
 > 6. Answer with the number of findings per group and the review URL.
@@ -129,11 +126,10 @@ query($owner:String!,$repo:String!,$pr:Int!,$threadsAfter:String,$reviewsAfter:S
     nodes{author{login} body createdAt url}}}}}'
 ```
 
-One call reads one page of each list. While any of the three lists reports
-`hasNextPage`, run it again replacing that list's `-F <list>After=null`
-with `-f <list>After='<endCursor>'` (an exhausted list keeps its last
-cursor and returns an empty page), and merge the pages. A thread whose own `comments` reports `hasNextPage`
-needs its remaining comments fetched the same way, per thread:
+Append each list's page once. For each list with `hasNextPage`, set its
+`-f <list>After='<endCursor>'` for the next call. Ignore further results
+for finished lists. Repeat until all three are finished. For each thread
+whose own `comments` has another page, follow its cursor separately:
 
 ```bash
 gh api graphql -f id='<thread id>' -f after='<endCursor>' -f query='
@@ -142,8 +138,7 @@ query($id:ID!,$after:String){node(id:$id){... on PullRequestReviewThread{
     nodes{author{login} body url}}}}}'
 ```
 
-Repeat until every `hasNextPage` is false. Only then is the collection
-complete; a first page alone can hide open threads past it.
+Append each page and follow its `endCursor` until `hasNextPage` is false.
 
 - Unresolved `reviewThreads`: every one needs an answer.
 - Review bodies and plain PR comments: every one that asks for something and
