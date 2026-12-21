@@ -996,10 +996,19 @@ assert.equal(
   assert.equal(compact().stdout, '', 'compaction must not switch a stopped session back on');
   assert.equal(fs.existsSync(compactFlag), false);
 
-  // Every other source still starts at the default level.
-  for (const source of ['startup', 'resume', 'clear']) {
+  // startup and clear still start at the default level with the full ruleset.
+  for (const source of ['startup', 'clear']) {
     assert.match(start(source).stdout, /PONYTAIL MODE ACTIVE — level: full/, `${source} must start at the default level`);
   }
+
+  // Resume continues the same conversation, which already holds the ruleset: one line
+  // at the live level, no ruleset, no reset to the default.
+  run('ponytail-mode-tracker.js', compactEnv, JSON.stringify({ prompt: '/ponytail lite' }));
+  assert.equal(start('resume').stdout.trim(), 'PONYTAIL MODE ACTIVE — level: lite', 'resume sends one line only');
+  assert.equal(fs.readFileSync(compactFlag, 'utf8'), 'lite', 'resume must keep the live level');
+  run('ponytail-mode-tracker.js', compactEnv, JSON.stringify({ prompt: 'stop ponytail' }));
+  assert.equal(start('resume').stdout, '', 'resume must not switch a stopped session back on');
+  assert.equal(fs.existsSync(compactFlag), false);
 }
 
 console.log('hook compatibility checks passed');
