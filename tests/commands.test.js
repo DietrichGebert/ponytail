@@ -92,3 +92,31 @@ test('the ponytail-debt scan skips .git and ignored dirs like node_modules, dist
   if (result.error || result.status === 127) return t.skip(`sh/git not available: ${result.error ? result.error.code : result.stderr}`);
   assert.deepEqual(result.stdout.split('\n').filter(Boolean), ['src/a.js:1:// ponytail: marker']);
 });
+
+// The last-resort self-review fallback in ponytail-task-to-pr must follow the
+// reviewer prompt (reading connected code and posting the review) rather than
+// restricting the review to the diff only (#1747).
+test('ponytail-task-to-pr self-review fallback follows the reviewer prompt', () => {
+  for (const rel of [
+    'skills/ponytail-task-to-pr/SKILL.md',
+    '.openclaw/skills/ponytail-task-to-pr/SKILL.md',
+  ]) {
+    const text = fs.readFileSync(path.join(root, rel), 'utf8').replace(/\s+/g, ' ');
+    assert.ok(
+      !/from the diff only/i.test(text),
+      `${rel} must not restrict the self-review fallback to the diff only`,
+    );
+    assert.ok(
+      text.includes('follow the prompt below yourself'),
+      `${rel} must instruct the self-review fallback to follow the reviewer prompt`,
+    );
+    assert.ok(
+      text.includes('reading the connected code'),
+      `${rel} must keep connected-code reading in the self-review fallback`,
+    );
+    assert.ok(
+      text.includes('not independent'),
+      `${rel} must still disclose that the self-review was not independent`,
+    );
+  }
+});
