@@ -80,8 +80,7 @@ function writeModeFlag(file, mode) {
 // for ordinary requests like "add a normal mode toggle" — so require the whole
 // message to be the command, ignoring case and trailing punctuation.
 function isDeactivationCommand(text) {
-  const t = String(text || '').trim().toLowerCase().replace(/[.!?\s]+$/, '');
-  return t === 'stop ponytail' || t === 'normal mode';
+  return /^\s*(?:stop ponytail|normal mode)[.!?\s]*$/i.test(String(text || ''));
 }
 
 // ponytail: only embed the plugin install path in a statusline shell command when
