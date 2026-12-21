@@ -190,6 +190,21 @@ function finish() {
   } catch (e) {
     // No payload, or an unparseable one: treat it as a fresh session
   }
+  // Resume continues a conversation that already holds the full ruleset from its
+  // start; `codex exec resume` fires SessionStart on every turn, so re-sending it
+  // cost ~3k chars per turn. Keep the live level (off after "stop ponytail") and
+  // say it in one line.
+  if (source === 'resume') {
+    const mode = readMode() || 'off';
+    if (mode !== 'off') {
+      try {
+        writeHookOutput('SessionStart', mode, 'PONYTAIL MODE ACTIVE — level: ' + mode);
+      } catch (e) {
+        // Silent fail — stdout closed/EPIPE at hook exit must not surface as a hook failure
+      }
+    }
+    return;
+  }
   activate(source === 'compact' ? (readMode() || 'off') : getDefaultMode());
 }
 
