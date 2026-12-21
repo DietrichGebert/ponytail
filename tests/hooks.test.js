@@ -224,7 +224,7 @@ assert.match(
 result = run(
   'ponytail-mode-tracker.js',
   codexEnv,
-  JSON.stringify({ prompt: 'normal mode' }),
+  JSON.stringify({ prompt: '  Normal Mode! ?  ' }),
 );
 assert.equal(result.status, 0, result.stderr);
 assert.equal(fs.existsSync(codexState), false);
@@ -863,12 +863,14 @@ try {
 
 // Normal path stays fast: 'end' exits explicitly, so the (now ref'd) fallback
 // timer never adds its full 1000ms to a prompt that does reach EOF.
-{
+// A result after a long run of progress dots used to make the stop check rescan each suffix.
+for (const prompt of ['hi', 'Test output:\n' + '.'.repeat(64 * 1024) + '\n1 failed']) {
   const t0 = Date.now();
-  const r = run('ponytail-mode-tracker.js', codexEnv, JSON.stringify({ prompt: 'hi' }));
+  const r = run('ponytail-mode-tracker.js', codexEnv, JSON.stringify({ prompt }));
   assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, '');
   const elapsed = Date.now() - t0;
-  assert.ok(elapsed < 800, `normal path took ${elapsed}ms; ref'd fallback timer is delaying EOF exits`);
+  assert.ok(elapsed < 800, `mode tracker took ${elapsed}ms for a ${prompt.length}-character prompt`);
 }
 
 // #790: when stdin never emits 'end' (the Windows PowerShell wrapper can
