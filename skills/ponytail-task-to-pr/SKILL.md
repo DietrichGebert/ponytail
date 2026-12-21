@@ -169,8 +169,10 @@ Then, in this order:
 - Done when the review agent of the last round reported no findings AND the
   only unresolved threads are human threads you answered and left open.
 - Otherwise: round counter plus 1, back to 4a.
-- After round 10 with something still open: stop. Tell the user what is
-  left and ask if you should run more rounds.
+- After 10 rounds since the user's last go, with something still open: stop.
+  Rounds already on the PR before that go do not count, even though the round
+  counter continues from them. Tell the user what is left and ask if you
+  should run more rounds.
 
 ## 5. Report
 

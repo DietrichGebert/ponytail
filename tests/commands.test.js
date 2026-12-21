@@ -92,3 +92,22 @@ test('the ponytail-debt scan skips .git and ignored dirs like node_modules, dist
   if (result.error || result.status === 127) return t.skip(`sh/git not available: ${result.error ? result.error.code : result.stderr}`);
   assert.deepEqual(result.stdout.split('\n').filter(Boolean), ['src/a.js:1:// ponytail: marker']);
 });
+
+// Continuing a PR keeps the cumulative round label counter, so the 10-round stop
+// limit must count rounds in the current run rather than stopping at round 10 (#1746).
+const taskToPrCopies = [
+  'skills/ponytail-task-to-pr/SKILL.md',
+  '.openclaw/skills/ponytail-task-to-pr/SKILL.md',
+];
+
+test('ponytail-task-to-pr counts the 10-round limit per run, not by cumulative PR round', () => {
+  for (const rel of taskToPrCopies) {
+    const content = fs.readFileSync(path.join(root, rel), 'utf8').replace(/\r\n/g, '\n');
+    const section = content.match(/### 4d\. Again or done\n([\s\S]*?)(?:\n## |\s*$)/);
+    assert.ok(section, `${rel} is missing section 4d`);
+    const body = section[1];
+    assert.doesNotMatch(body, /\bAfter round 10\b/i, `${rel} stops on cumulative round 10 instead of current-run rounds`);
+    assert.match(body, /10 rounds since the user's last go/i, `${rel} must count the 10-round limit from the user's last go`);
+    assert.match(body, /already on the PR[\s\S]*do not count/i, `${rel} must exclude rounds already on the PR from the limit`);
+  }
+});
