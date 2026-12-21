@@ -92,3 +92,27 @@ test('the ponytail-debt scan skips .git and ignored dirs like node_modules, dist
   if (result.error || result.status === 127) return t.skip(`sh/git not available: ${result.error ? result.error.code : result.stderr}`);
   assert.deepEqual(result.stdout.split('\n').filter(Boolean), ['src/a.js:1:// ponytail: marker']);
 });
+
+// Rejected human threads stay open after 4c answers them, so 4b must skip
+// unresolved threads whose last comment is already the reply posted in 4c (#1745).
+const taskToPrCopies = [
+  'skills/ponytail-task-to-pr/SKILL.md',
+  '.openclaw/skills/ponytail-task-to-pr/SKILL.md',
+];
+
+test('ponytail-task-to-pr skips unresolved threads whose last comment is already our 4c reply', () => {
+  for (const rel of taskToPrCopies) {
+    const text = fs.readFileSync(path.join(root, rel), 'utf8').replace(/\r\n/g, '\n');
+    const sec4b = text.match(/### 4b\.[^\n]*\n([\s\S]*?)\n### 4c\./);
+    assert.ok(sec4b, `${rel} is missing section 4b`);
+    assert.match(sec4b[1], /reviewThreads[\s\S]*comments\([^)]*\)\{nodes\{[^\n]*\burl\b/, `${rel} 4b query must fetch comment url`);
+    assert.match(text, /addPullRequestReviewThreadReply[\s\S]*\{comment\{url\}\}/, `${rel} 4c mutation must return comment url`);
+
+    const bullet = sec4b[1].match(/(?:^|\n)(- Unresolved `reviewThreads`:[\s\S]*?)(?=\n- |\n### |$)/);
+    assert.ok(bullet, `${rel} 4b is missing the Unresolved reviewThreads rule`);
+    const rule = bullet[1].replace(/\s+/g, ' ');
+    assert.match(rule, /\blast comment\b/i, `${rel} must check the thread's last comment`);
+    assert.match(rule, /\balready posted\b/i, `${rel} must skip threads whose last comment is already posted`);
+    assert.match(rule, /`url`/, `${rel} must match by comment url rather than author login`);
+  }
+});
