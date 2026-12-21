@@ -75,8 +75,9 @@ reviews with fresh eyes, and wait for its answer:
 - Another host with sub agents: its sub agent tool, without the conversation.
 - No sub agents: a new headless run of your agent CLI with the prompt below
   (for example `claude -p` or `codex exec`). If that is not possible either,
-  review it yourself from the diff only, and say in the report that the
-  review was not independent.
+  follow the prompt below yourself, including reading the connected code as
+  `ponytail-review` requires, and say in the report that the review was not
+  independent.
 
 Its prompt:
 
