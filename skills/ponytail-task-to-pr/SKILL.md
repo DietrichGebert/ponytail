@@ -118,7 +118,9 @@ query($owner:String!,$repo:String!,$pr:Int!){repository(owner:$owner,name:$repo)
   comments(first:100){nodes{author{login} body createdAt url}}}}}'
 ```
 
-- Unresolved `reviewThreads`: every one needs an answer.
+- Unresolved `reviewThreads`: every one needs an answer, unless its last
+  comment is an answer you already posted (compare its `url` with the one
+  the reply mutation in 4c returned).
 - Review bodies and plain PR comments: every one that asks for something and
   that you have not answered yet.
 - A comment is from the review agent only if its body starts with
