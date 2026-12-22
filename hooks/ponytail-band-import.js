@@ -1088,8 +1088,12 @@ function sessionStats(records, subagentRecords = [], sessionId = '') {
 const two = n => String(n).padStart(2, '0');
 const stamp = t => { const d = new Date(t); return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`; };
 
-function csvRow(sessionId, project, s) {
-  return [`${sessionId}-${s.startedMs}`, stamp(s.startedMs), project, s.name, s.cost === null ? '' : s.cost.toFixed(2), s.turns,
+function csvRow(sessionId, project, s, legacy = false) {
+  // Keep the two-decimal spelling for whole cents and legacy receipt matching.
+  const cents = s.cost === null ? '' : s.cost.toFixed(2);
+  const cost = legacy || s.cost === null || Number(cents) === s.cost
+    ? cents : s.cost;
+  return [`${sessionId}-${s.startedMs}`, stamp(s.startedMs), project, s.name, cost, s.turns,
     (s.agentMs / 60000).toFixed(1), s.tokens, s.output, '', '', '', '', '', 'import', s.model].map(csvField).join(',');
 }
 
@@ -1363,7 +1367,7 @@ function coverSharedPrices(pricing) {
     else if (row.saved !== null) {
       // Only a discount visible in the immutable row can have consumed a shared charge.
       const gross = row.base + row.sharedPrice;
-      const used = gross.toFixed(2) === row.saved.toFixed(2) ? 0 : Math.max(0, gross - row.saved);
+      const used = Number(gross.toFixed(2)) === row.saved ? 0 : Math.max(0, gross - row.saved);
       if (used > 0) connect(owner, sink, used);
     }
   }
@@ -1428,7 +1432,9 @@ function savedPrefix(session, row) {
   for (let cut = start; cut <= end; cut++) {
     const prefix = records.slice(0, cut);
     const stats = sessionStats(prefix, [], session.id);
-    if (!stats || csvRow(session.id, session.project, stats) !== row) continue;
+    if (!stats) continue;
+    if (csvRow(session.id, session.project, stats) !== row &&
+        csvRow(session.id, session.project, stats, true) !== row) continue;
     const messages = new Map();
     collectUsage(messages, prefix);
     return { own: stats.own, items: [...messages].map(([id, message]) => usageItem(id, message)) };

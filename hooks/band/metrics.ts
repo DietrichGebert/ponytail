@@ -249,7 +249,7 @@ export function snapshot(b: Band, startedAt: number): Snapshot {
     level: b.level,
     model: b.model,
     // The session's cost as /cost totals it, since its start or the last /clear.
-    cost: +b.spent.toFixed(4),
+    cost: b.spent,
     lastTurn: b.turnCosts[b.turnCosts.length - 1] ?? null,
     turns: b.turns,
     agentMs: b.busyMs,
@@ -296,7 +296,7 @@ const snapshotFields = new Set(['key', 'project', 'turns', 'agent_minutes', 'tok
 
 // Keep saved metadata such as an unknown price until the first resumed main turn.
 export const csvRow = (s: Snapshot, restored?: Record<string, string>) =>
-  [s.key, s.started, s.project, s.name, s.cost.toFixed(2), s.turns, (s.agentMs / 60000).toFixed(1), totalTokens(s.tokens), s.tokens.output, s.reuse, s.reused, s.created, s.callersOpen, s.tests, s.level, s.model, null]
+  [s.key, s.started, s.project, s.name, s.cost, s.turns, (s.agentMs / 60000).toFixed(1), totalTokens(s.tokens), s.tokens.output, s.reuse, s.reused, s.created, s.callersOpen, s.tests, s.level, s.model, null]
     .map((value, i) => csvField(restored && !snapshotFields.has(csvColumns[i]) ? restored[csvColumns[i]] ?? value : value))
     .join(',')
 

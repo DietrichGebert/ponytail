@@ -1268,7 +1268,7 @@ for (const incremental of [false, true]) {
     run();
     const total = col => rows().reduce((sum, r) => sum + Number(r[col]), 0);
     assert.deepEqual([total('tokens_total'), total('tokens_output'), total('turns')], [302000, 300000, 2]);
-    assert.equal(total('cost_usd'), 6); // Each row rounds its own $0.004 input charge to cents.
+    assert.ok(Math.abs(total('cost_usd') - 6.008) < 1e-12); // Include both $0.004 input charges.
   });
 }
 
@@ -1705,7 +1705,9 @@ test('retrying a partial import uses each shared cost allowance once across proj
   fs.renameSync = rename;
   run();
   assert.deepEqual(rows('a')[0], first);
-  assert.deepEqual(['a', 'b', 'c'].map(p => rows(p)[0].cost_usd), ['0.00', '1.00', '1.00']);
+  const costs = ['a', 'b', 'c'].map(p => Number(rows(p)[0].cost_usd));
+  assert.ok(Math.abs(costs[0] - 0.004) < 1e-12);
+  assert.deepEqual(costs.slice(1), [1.004, 1]);
 });
 
 test('a failed parent or fork write can be retried across projects', t => {

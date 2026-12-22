@@ -285,6 +285,13 @@ describe('metrics', () => {
     expect(md).toContain('| Tests | 14 passed |')
   })
 
+  test('the CSV preserves recorded costs below one cent', () => {
+    for (const spent of [0, 0.000014, 0.0049, 1.23, 42.123456789]) {
+      const row = csvRow(snapshot({ ...BASE, spent }, Date.UTC(2026, 9, 15, 12, 0)))
+      expect(tasksFrom(CSV_HEADER + '\n' + row)[0].cost).toBe(spent)
+    }
+  })
+
   test('the CSV quotes a task name containing punctuation', () => {
     expect(csvRow(snapshot(BASE, Date.UTC(2026, 9, 15, 12, 0)))).toContain('"Fix the cart | totals, again"')
   })

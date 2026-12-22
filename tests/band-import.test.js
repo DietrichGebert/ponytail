@@ -122,6 +122,10 @@ for (const ignored of [tool('00:00'), { ...legacy[1], isMeta: true }, { ...legac
 }
 
 // CSV: the band's format, an older header replaced, a recorded session never imported twice.
+for (const cost of [0.000014, 0.0049, 1.23, 42.123456789]) {
+  const line = csvRow('abcd1234-0000', 'shop', { ...s, name: 'Tiny', cost });
+  assert.equal(Number(line.split(',')[4]), cost);
+}
 const row = csvRow('abcd1234-0000', 'shop', s);
 assert.ok(row.startsWith(`abcd1234-0000-${s.startedMs},`) && row.endsWith(',import,claude-opus-5-5'));
 const withCR = csvRow('abcd1234-0000', 'shop', { ...s, name: 'previous\rtitle' });
@@ -175,7 +179,7 @@ try {
   assert.equal(Number(row[CSV_HEADER.split(',').indexOf('tokens_total')]), s.tokens + 11 + 22 + 33 + 7700);
   assert.equal(Number(row[CSV_HEADER.split(',').indexOf('tokens_output')]), s.output + 1 + 2 + 3 + 700);
   assert.equal(Number(row[CSV_HEADER.split(',').indexOf('cost_usd')]),
-    Number((s.cost + replyCost('claude-opus-5-5', u(7060, 706))).toFixed(2)));
+    s.cost + replyCost('claude-opus-5-5', u(7060, 706)));
   assert.deepEqual(run(), { sessions: 1, added: 0 }, 'a second import adds nothing');
   assert.equal(fs.readFileSync(ledger, 'utf8'), csv);
 
