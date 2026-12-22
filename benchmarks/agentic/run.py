@@ -26,7 +26,7 @@ import argparse, concurrent.futures, datetime, json, os, re, shutil, signal, sta
 from collections import defaultdict
 from pathlib import Path
 
-from tasks import QUICK, TASKS
+from tasks import QUICK, TASKS, _tree_kill
 
 ROOT = Path(__file__).resolve().parents[2]
 RUNS_DIR = Path(__file__).resolve().parent / "runs"
@@ -252,17 +252,6 @@ def _selftest_plugin_dir():
         ok_miss = True
     print(f"{'ok ' if ok_miss else 'XX '} plugin_dir   miss clear error (sys.exit)")
     return fails + (0 if ok_miss else 1)
-
-def _tree_kill(proc):
-    """Tree-kill one timed-out cell, never a blanket kill (that would also take down this
-    Claude Code session). Windows: taskkill /T walks the child PIDs. POSIX has no taskkill,
-    so the cell runs in its own session (Popen start_new_session) and we kill the group."""
-    if os.name == "nt":
-        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    else:
-        try: os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-        except ProcessLookupError: pass  # already exited
 
 def _selftest_kill():
     """tree-kill must actually terminate a cell that outran its timeout, on this platform."""
