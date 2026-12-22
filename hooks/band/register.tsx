@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process'
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
@@ -171,6 +172,8 @@ export function ledgerWriterPath(moduleUrl: string) {
   return hostname ? `//${hostname}${file}` : file.replace(/^\/([A-Za-z]:)/, '$1')
 }
 const ledgerWriter = ledgerWriterPath(import.meta.url)
+// The detached builder for the board's thread index (see openBoard, #1759).
+const boardIndex = ledgerWriterPath(import.meta.url).replace(/ledger\.js$/, 'board-index.mjs')
 
 // After every turn: the task's row in a CSV per project, and the same row to a webhook if one is set.
 async function record($: EngineInterface, b: Band, options: Options, send: (post: () => Promise<void>) => void, turnDurationMs?: number, agentId?: string) {
@@ -239,11 +242,29 @@ async function writeBoard($: EngineInterface, dir: string) {
 }
 
 // Builds the board fresh and opens it in the browser.
-async function openBoard($: EngineInterface) {
+export async function openBoard($: EngineInterface) {
   const dir = await ledgerDir($)
-  const stdin = JSON.stringify({ indexThreads: true, dir, projects: `${await claudeDir($)}/projects` })
-  const indexed = await $.process.run(['node', ledgerWriter], { stdin }).catch(() => undefined)
-  if (indexed?.exitCode !== 0) await $.ui.status('ponytail band: could not refresh thread details')
+  const projects = `${await claudeDir($)}/projects`
+  const background = () =>
+    spawn(process.execPath, [boardIndex, dir, projects], { detached: true, stdio: 'ignore' }).unref()
+  const hasIndex = await $.fs.exists(`${dir}/board-threads.json`).catch(() => false)
+  if (hasIndex) {
+    // A full index can take minutes on a large history, and the default 30 s
+    // limit kills the scan without keeping anything from the attempt (#1759).
+    // Refresh it detached behind a lock instead, and open the board with the
+    // index that exists; the background run replaces it for the next open.
+    background()
+  } else {
+    // The first build is small in the common case; keep it synchronous so the
+    // first board is not empty. When the scan outgrows the limit, the detached
+    // build finishes it for the next open.
+    const stdin = JSON.stringify({ indexThreads: true, dir, projects })
+    const indexed = await $.process.run(['node', ledgerWriter], { stdin }).catch(() => undefined)
+    if (indexed?.exitCode !== 0) {
+      await $.ui.status('ponytail band: refreshing thread details in the background; the board opens with the details available so far')
+      background()
+    }
+  }
   const file = await writeBoard($, dir)
   const windows = (await $.env.get('OS')) === 'Windows_NT'
   const mac = !windows && (await $.process.run(['uname'])).stdout.trim() === 'Darwin'
