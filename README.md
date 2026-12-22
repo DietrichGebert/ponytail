@@ -68,6 +68,12 @@
     <img src="assets/photoreunion-logo-light.svg" height="128" alt="PhotoReunion">
   </picture>
 </a>
+<a href="https://braids.page/?ref=ponytail-gh">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/braids-logo-dark.svg">
+    <img src="assets/braids-logo-light.svg" height="128" alt="Braids">
+  </picture>
+</a>
 
 ---
 
@@ -115,6 +121,14 @@ More survivors in [examples/](examples/).
 
 `/ponytail-audit` runs the same checks on the whole repo. It maps the code first: entry points, how data moves, what load the project expects. Then it ranks what it finds and tells you what to fix first. The old audit only listed what to delete.
 
+## New in 5.4: task to PR
+
+<p align="center">
+  <img src="assets/task-to-pr/flow.png" width="880" alt="Who does what, and when. You give the task, the agent restates the plan, you say go. The agent sets up a worktree and branch, writes code and tests, and opens the PR. Review loop, up to 10 rounds: a fresh reviewer reads the whole PR with no chat history and posts inline comments, the agent judges each finding and fixes, answers and resolves it, then the next round starts. After round 10, if something is still open, it asks you. When a review finds nothing, the PR is clean, all comments answered and tests green, and you press merge.">
+</p>
+
+`/ponytail-task-to-pr` takes a task (a ticket, an issue, or requirements you discussed with the agent) and brings back a reviewed PR. It restates the plan and waits for your go. Then it works in its own worktree and branch, so you can run several tasks in the same project at once, writes the code and the tests, and opens the PR. In every round a fresh reviewer reads the whole PR and posts inline comments, and the agent fixes, answers and resolves each one. Rejected findings go to the next reviewer with the reason, so they don't come back. The loop stops when a reviewer finds nothing, and after round 10 it asks you. It never merges, that part is yours.
+
 ## New in 5.3: the band
 
 <p align="center">
@@ -127,8 +141,13 @@ In Claude Code, ponytail now shows a band above the prompt: what the current tas
   <img src="assets/band/board.png" width="880" alt="The ponytail board, a local page: 61 sessions, 20h 13m agent time, $285.30 and 492.5M tokens in the last 30 days; agent time per project over time; the latest sessions with their tests; active days and streak.">
 </p>
 
-**Board** opens a local page with every task across your projects: cost, agent time and tokens over time, every session with its tests, and the days you worked. By default, everything stays on your machine, in `~/.config/ponytail/band/`. `/ponytail band import` adds your past Claude Code sessions to it, with their cost, agent time and tokens.
-The ledger keeps each recorded cost's precision, including fractions of a cent; the board rounds the summed amounts for display.
+The ledger retains fractions of a cent. The board rounds costs for display.
+
+**Board** opens a local dashboard. Expand a project in the sidebar, then expand a chat to see its side chats, subagents and linked benchmark series. Select a name to show its numbers and chart. When an older save cannot account for a subagent, the board labels its usage “From the subagent log”. These details leave the saved thread totals unchanged, even on resume. Subagents have no separate bill. When a project move left several snapshots, the board counts the one with the most turns, then the most tokens.
+
+Ponytail uses the first turn's origin and Claude Desktop's session links to identify chats. Recorded benchmark series and standalone automated runs have their own sections. Sessions without enough information stay under **Unassigned**. **All activity** includes every recorded session. The board keeps a local index alongside the CSVs in `~/.config/ponytail/band/`. `/ponytail band import` adds past Claude Code sessions.
+
+The local board uses full session IDs for new entries. When local recording is on, resuming an older entry matches its eight-character prefix and start time and claims it under the full ID before restoring its totals. During history import, an old prefix can still hide another session with the same prefix. Older plugin versions can display full-ID entries but need the old key to resume them.
 
 ## How it works
 
@@ -185,6 +204,7 @@ Only install ponytail from `DietrichGebert/ponytail` on GitHub or `@dietrichgebe
 | `/ponytail-audit` | The same check for the whole repo, most important first. |
 | `/ponytail-debt` | Harvest the `shortcut:` comments you've deferred into a ledger, so "later" doesn't become "never". |
 | `/ponytail-gain` | Show the measured impact scoreboard (less code, less cost, more speed) from the benchmark. |
+| `/ponytail-task-to-pr` | Turn a task (a ticket, an issue or plain text) into a GitHub PR, then review it in rounds: each round a fresh reviewer posts inline comments, which get fixed, answered and resolved, until a round finds nothing. Never merges. Runs only when you call it. |
 | `/ponytail-help` | Quick reference for the commands above. |
 
 Commands need a skill-capable host (Claude Code, Codex, Devin CLI, OpenCode, Gemini, Antigravity CLI, pi, Hermes Agent, Qoder, Grok Build). In Codex CLI and the IDE extension they're skills under the plugin's namespace; invoke with `$ponytail:ponytail-review`. Cursor with the [hooks](INSTALL.md#cursor) gets `/ponytail` level switching only, typed as a plain message. The instruction-only adapters (Cursor's rule file, Windsurf, Cline, Copilot, Kiro, Antigravity's `AGENTS.md` fallback) load the always-on ruleset without the commands.

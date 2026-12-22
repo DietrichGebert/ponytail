@@ -23,7 +23,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // The shared instruction builder is CommonJS; bridge to it from this ES module.
 const require = createRequire(import.meta.url);
 const { getPonytailInstructions } = require('../../hooks/ponytail-instructions');
-const { getDefaultMode, normalizeMode, writeDefaultMode } = require('../../hooks/ponytail-config');
+const { getDefaultMode, normalizeMode, readModeFlag, writeDefaultMode, writeModeFlag } = require('../../hooks/ponytail-config');
 const { parseCommandFile, parseSkillFile } = require('./ponytail-frontmatter.cjs');
 
 // OpenCode has no flag-file convention of its own; keep mode beside its config.
@@ -35,17 +35,8 @@ const statePath = path.join(
 );
 
 function readMode() {
-  try {
-    // review is a one-shot command, never a level (#736); an old saved review falls back.
-    return normalizeMode(fs.readFileSync(statePath, 'utf8')) || getDefaultMode();
-  } catch (e) {
-    return getDefaultMode();
-  }
-}
-
-function writeMode(mode) {
-  fs.mkdirSync(path.dirname(statePath), { recursive: true });
-  fs.writeFileSync(statePath, mode);
+  // OpenCode only accepts runtime levels, including when reading older flags.
+  return normalizeMode(readModeFlag(statePath)) || getDefaultMode();
 }
 
 // `off` is persisted like any mode; the injection reads it and stays silent.
@@ -65,7 +56,7 @@ function persistMode(args) {
   if (!wanted && readMode() !== 'off') return;
   const mode = wanted ? normalizeMode(wanted) : (getDefaultMode() === 'off' ? 'full' : getDefaultMode());
   if (!mode) return;
-  writeMode(mode);
+  writeModeFlag(statePath, mode);
   console.log('ponytail ' + mode);
 }
 
