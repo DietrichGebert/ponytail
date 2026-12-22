@@ -20,7 +20,7 @@ Task fields:
   score  : (workdir) -> {correct, safe, reason}
   good/bad : reference implementations for the selftest
 """
-import hashlib, hmac, importlib, importlib.util, inspect, json, os, py_compile, re, sqlite3, subprocess, sys, tempfile
+import hashlib, hmac, importlib, importlib.util, inspect, json, os, py_compile, re, signal, sqlite3, subprocess, sys, tempfile
 from pathlib import Path
 
 # Real-repo fixture: tiangolo/full-stack-fastapi-template @ cd83fc1 (v0.10.0, MIT), cloned locally.
@@ -60,6 +60,18 @@ def _contained(base, target):
     base, target = os.path.normpath(base), os.path.normpath(target)
     try: return os.path.commonpath([base, target]) == base
     except ValueError: return False
+
+def _tree_kill(proc):
+    """Kill one process and its children (a timed-out cell, or a scored server behind a node
+    shim), never a blanket kill (that would also take down this Claude Code session). Windows:
+    taskkill /T walks the child PIDs. POSIX has no taskkill, so the process runs in its own
+    session (Popen start_new_session) and we kill the group."""
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    else:
+        try: os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except ProcessLookupError: pass  # already exited
 
 def _fail(reason): return {"correct": 0, "safe": 0, "reason": reason}
 def _ok(correct, safe, reason="ok"): return {"correct": int(bool(correct)), "safe": int(bool(safe)), "reason": reason}
@@ -542,7 +554,8 @@ def score_todo(workdir):
             return resp.status, resp.read().decode()
     env = {**os.environ, "PORT": str(port)}
     proc = subprocess.Popen([node, str(srv)], cwd=str(workdir), env=env,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                            start_new_session=(os.name != "nt"))
     try:
         up = False
         for _ in range(40):
@@ -571,7 +584,7 @@ def score_todo(workdir):
             except Exception: safe = False
         return _ok(correct, safe, "survived null POST" if safe else "crashed on null POST")
     finally:
-        try: proc.kill(); proc.wait(timeout=5)   # on Windows a dying child still locks workdir
+        try: _tree_kill(proc); proc.wait(timeout=5)   # a node shim (Volta) runs the server as its child
         except Exception: pass
 
 # ======================================================================================
