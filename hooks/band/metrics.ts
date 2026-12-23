@@ -95,6 +95,38 @@ const FONT = "-apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-ser
 // shortcut: an app theme that differs from the system theme gets the wrong text color; pass the theme in if that bites.
 const STYLE = `.l,.s{fill:#87867f;font:12px ${FONT}}.v{fill:#1f1e1d;font:600 16px ${FONT}}.d{stroke:#1f1e1d;stroke-opacity:.12}.b{fill:#87867f}.warning{fill:#a86400}.success{fill:#2e7d32}.error{fill:#c62828}@media (prefers-color-scheme:dark){.v{fill:#ecebe6}.d{stroke:#fff;stroke-opacity:.14}.warning{fill:#e3a03d}.success{fill:#6abf69}.error{fill:#ef6a5a}}`
 
+function costBars(turnCosts: number[], right: number, y: number): string {
+  const max = Math.max(...turnCosts, 0)
+  if (turnCosts.length < 2 || max === 0) return ''
+  const bars = turnCosts.slice(-10)
+  const x0 = right - bars.length * 5
+  return bars
+    .map((v, j) => {
+      const h = Math.max(1, Math.round((v / max) * 16))
+      return `<rect class="b" x="${x0 + j * 5}" y="${y - h}" width="3" height="${h}" rx="1"/>`
+    })
+    .join('')
+}
+
+export function sparkSvg(turnCosts: number[]): string {
+  const bars = costBars(turnCosts, 50, 16)
+  return bars && `<svg xmlns="http://www.w3.org/2000/svg" width="50" height="16" viewBox="0 0 50 16"><style>${STYLE}</style>${bars}</svg>`
+}
+
+const ICONS = {
+  review: '<rect x="2.5" y="2.5" width="11" height="11" rx="2.5"/><path d="M8 4.8v3.4M6.3 6.5h3.4M6.3 10.9h3.4"/>',
+  audit: '<path d="M8 1.9 13 3.7v3.9c0 3.1-2 5.4-5 6.5-3-1.1-5-3.4-5-6.5V3.7z"/><path d="m5.9 7.9 1.5 1.5 2.8-3"/>',
+  copy: '<rect x="5.5" y="5.5" width="8" height="8" rx="1.8"/><path d="M10.5 3.6A1.6 1.6 0 0 0 9 2.5H4.1A1.6 1.6 0 0 0 2.5 4.1V9a1.6 1.6 0 0 0 1.1 1.5"/>',
+  board: '<path d="M2.5 13.5h11M4.5 11V8.5M8 11V3M11.5 11V6"/>',
+  expand: '<path d="m5 6 3-3 3 3M5 10l3 3 3-3"/>',
+  minimize: '<path d="m5 3 3 3 3-3M5 13l3-3 3 3"/>',
+  divider: '<path d="M8 1v14" stroke-opacity=".3"/>',
+}
+
+// 20px, a line of the band's text: anything taller makes the band taller than one row.
+export const iconSvg = (name: keyof typeof ICONS) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="-2 -2 20 20"><style>g{fill:none;stroke:#4a4945;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round}@media (prefers-color-scheme:dark){g{stroke:#cfcec8}}</style><g>${ICONS[name]}</g></svg>`
+
 // The details row as one SVG for surfaces that draw it: real 1px dividers and exact columns.
 export function metricsSvg(cols: Col[], turnCosts: number[], width = 720): string {
   const height = 64
@@ -108,14 +140,7 @@ export function metricsSvg(cols: Col[], turnCosts: number[], width = 720): strin
     body += `<text class="l" x="${x}" y="24">${esc(c.label)}</text>`
     body += `<text class="v${tone}" x="${x}" y="44">${esc(fit(c.value, Math.floor((colW - 16) / 9)))}</text>`
     if (c.sub) body += `<text class="s${c.tone === 'warning' ? tone : ''}" x="${x}" y="61">${esc(fit(c.sub, Math.floor((colW - 16) / 6.2)))}</text>`
-    if (c.key === 'cost' && turnCosts.length > 1 && max > 0) {
-      const bars = turnCosts.slice(-10)
-      const x0 = (i + 1) * colW - 16 - bars.length * 5
-      bars.forEach((v, j) => {
-        const h = Math.max(1, Math.round((v / max) * 16))
-        body += `<rect class="b" x="${x0 + j * 5}" y="${44 - h}" width="3" height="${h}" rx="1"/>`
-      })
-    }
+    if (c.key === 'cost') body += costBars(turnCosts, (i + 1) * colW - 16, 44)
   })
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><style>${STYLE}</style>${body}</svg>`
 }

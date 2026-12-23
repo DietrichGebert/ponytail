@@ -25,6 +25,7 @@ import {
   resume,
   sessionTitle,
   snapshot,
+  sparkSvg,
   testCounts,
   totalTokens,
   csvRow,
@@ -205,7 +206,7 @@ describe('metrics', () => {
   const BASE: Band = {
     level: 'full', model: 'claude-opus-5-5', cost: 31.9, spent: 3.1, turns: 6, turnCosts: [0.42], tokens: { input: 5000, output: 85_000, cacheRead: 1_100_000, cacheWrite: 10_000 },
     busyMs: 1_560_000, name: 'Fix the cart | totals, again', project: 'shop', session: '4c69e3db-57a0', transcript: '', reused: ['to_cents'], created: [],
-    removed: [], openCallers: [], tests: { state: 'pass', passed: 14 }, details: false,
+    removed: [], openCallers: [], tests: { state: 'pass', passed: 14 }, details: false, picking: false,
   }
 
   test('a band that starts again mid-session goes on from its row instead of from zero', () => {
@@ -306,6 +307,13 @@ describe('metrics', () => {
     expect(svg.match(/<rect /g)?.length).toBe(2)
   })
 
+  test('the cost trend shows the last ten turns, and nothing before there is a trend', () => {
+    expect(sparkSvg([])).toBe('')
+    expect(sparkSvg([0.4])).toBe('')
+    expect(sparkSvg([0, 0])).toBe('')
+    expect(sparkSvg(Array.from({ length: 12 }, (_, i) => i)).match(/<rect /g)?.length).toBe(10)
+  })
+
   test('finds top-level definitions per language', () => {
     expect(defsIn('a.py', 'def to_cents(x):\n    pass\nclass Cart:\n    def total(self): pass')).toEqual(['to_cents', 'Cart'])
     expect(defsIn('a.ts', 'export function formatMoney() {}\nfunction local() {}\nconst x = 1')).toEqual(['formatMoney', 'local'])
@@ -402,6 +410,73 @@ test('the details view has its line without empty rows, and off the terminal its
   const ui = await $.ui.mount({ plugin: 'ponytail', surface: 'desktop', ...BAND })
   await ui.press({ key: 'details' })
   expect((await ui.find({ type: 'Box' }))?.props.gap).toBe(1)
+  await ui.unmount()
+})
+
+test('the desktop folds into one row of icons and numbers, each explained on hover', async ($, on) => {
+  mock.clock(on)
+  mock.store(on)
+  const ui = await $.ui.mount({ plugin: 'ponytail', surface: 'desktop', ...BAND })
+  for (const [key, label] of [['review', 'Review'], ['audit', 'Audit'], ['copy', 'Copy'], ['board', 'Board'], ['details', 'Expand']] as const) {
+    expect((await ui.find({ key }))?.props.label).toBe(label)
+  }
+  // The words are in the hover cards, not on the row.
+  expect(await ui.find({ type: 'Text', text: /^\$0\.00$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^tokens · 0 turns$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /starts a turn/ })).toBeDefined()
+
+  // The same button in the same corner goes both ways.
+  await ui.press({ key: 'details' })
+  expect((await ui.find({ key: 'details' }))?.props.label).toBe('Minimize')
+  await ui.press({ key: 'details' })
+  expect((await ui.find({ key: 'details' }))?.props.label).toBe('Expand')
+  await ui.unmount()
+})
+
+test('the desktop tooltips keep to their own item when the view changes, and to no icon after its press', async ($, on) => {
+  mock.clock(on)
+  mock.store(on)
+  const mount = (isFocused: boolean) => $.ui.mount({ plugin: 'ponytail', surface: 'desktop', ...BAND, props: { ...BAND.props, isFocused } })
+  // The desktop numbers keyed boxes in tree order, and after a redraw reopens the card that has the same number.
+  const boxes = (node: unknown): string[] => {
+    if (typeof node !== 'object' || node === null) return []
+    const { type, props, children } = node as { type?: string; props?: { key?: string }; children?: unknown[] }
+    return [...(type === 'Box' && props?.key ? [props.key] : []), ...(children ?? []).flatMap(boxes)]
+  }
+  const ui = await mount(true)
+  const place = boxes(await ui.drawn()).indexOf('tip-review')
+  await ui.press({ key: 'level' })
+  expect(boxes(await ui.drawn()).indexOf('tip-review')).toBe(place)
+  await ui.press({ key: 'details' })
+  expect(boxes(await ui.drawn()).indexOf('tip-review')).toBe(place)
+
+  // The pressed icon keeps the focus, which would hold its card open: it has none until the focus leaves the band.
+  expect(await ui.find({ type: 'Text', text: /^Minimize$/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /^Copy this task/ })).toBeDefined()
+  await ui.unmount()
+  const left = await mount(false)
+  expect(await left.find({ type: 'Text', text: /^Minimize$/ })).toBeDefined()
+  await left.unmount()
+})
+
+test('the one-row level picker spends a turn only on another level', async ($, on) => {
+  mock.clock(on)
+  mock.store(on)
+  const sent: string[] = []
+  on('command.run', ($, e) => {
+    sent.push(`${e.command} ${e.args}`.trim())
+    return { text: '' }
+  })
+  const ui = await $.ui.mount({ plugin: 'ponytail', surface: 'desktop', ...BAND })
+  await ui.press({ key: 'level' })
+  await ui.press({ key: 'level-lite' })
+  expect(sent).toEqual(['ponytail:ponytail lite'])
+  expect(await ui.find({ key: 'level-lite' })).toBeUndefined()
+
+  await ui.press({ key: 'level' })
+  await ui.press({ key: 'level-lite' })
+  expect(sent.length).toBe(1)
+  expect(await ui.find({ key: 'level' })).toBeDefined()
   await ui.unmount()
 })
 
