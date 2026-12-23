@@ -40,8 +40,9 @@ function listFiles(root) {
     // default, and the catch below reads that as "not a git repo" and falls back to a
     // walk that ignores .gitignore. The list is capped at MAX_FILES * 5 lines anyway.
     const tracked = execFileSync('git', ['ls-files'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000, maxBuffer: 64 * 1024 * 1024 })
-      .split('\n').filter(Boolean).slice(0, MAX_FILES * 5);
-    if (tracked.length) return tracked;
+      .split('\n').filter(Boolean);
+    // Skip dot-folders and dotfiles as the walk does, before the cap: `.` sorts ahead of letters.
+    if (tracked.length) return tracked.filter((f) => !/(^|\/)\./.test(f)).slice(0, MAX_FILES * 5);
   } catch (e) { /* not a git repo: walk below */ }
   {
     // No git, or an untracked folder inside a parent repo (git ls-files is then empty, not an error).
