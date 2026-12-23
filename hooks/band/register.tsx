@@ -18,6 +18,7 @@ import {
   elapsed,
   fmtTokens,
   hits,
+  iconSvg,
   inProject,
   isCode,
   isSource,
@@ -31,6 +32,7 @@ import {
   percent,
   resume,
   snapshot,
+  sparkSvg,
   stamp,
   testCounts,
   sessionTitle,
@@ -42,6 +44,8 @@ import {
 } from './metrics'
 
 const LEVELS = ['off', 'lite', 'full', 'ultra']
+// cost, tokens, time, reuse, callers, tests
+const MAX_COLS = 6
 const EMPTY: Band = {
   level: 'off',
   model: '',
@@ -61,6 +65,7 @@ const EMPTY: Band = {
   openCallers: [],
   tests: { state: 'none' },
   details: false,
+  picking: false,
 }
 // The counters of one task: what a new session or /clear starts over.
 const TASK = {
@@ -486,11 +491,17 @@ export const register: Register = (on, options) => {
     return next(e)
   }).catch(($, e, next) => next(e))
 
+  // The desktop icon pressed last: it has no card until the focus leaves the band, or every redraw would open it again.
+  let pressed: string | undefined
+  let wasFocused = false
+
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     if (e.props.hasSurvey || (await bandHidden($))) return next(e)
     // Other mods share this slot: draw theirs below ours instead of replacing it.
     // next(e) rejects only when nothing answers beneath (the test harness): the band still draws.
-    const below = await next(e).catch(() => undefined)
+    const drawn = await next(e).catch(() => undefined)
+    // Claude Code's own node draws nothing here, but stacked under the band the desktop still puts a gap before it.
+    const below = drawn?.type === 'engine' ? undefined : drawn
 
     const b = await load($)
     const now = await $.clock.now()
@@ -500,11 +511,12 @@ export const register: Register = (on, options) => {
     const last = b.turnCosts[b.turnCosts.length - 1]
 
     const setLevel = async (level: string) => {
-      await update($, band, x => ({ ...x, level }))
-      await run($, 'ponytail:ponytail', level)
+      await update($, band, x => ({ ...x, level, picking: false }))
+      // Picking the current level is the way to close the picker without spending a turn.
+      if (!b.picking || level !== b.level) await run($, 'ponytail:ponytail', level)
     }
     const toggle = async () => {
-      await update($, band, x => ({ ...x, details: !x.details }))
+      await update($, band, x => ({ ...x, details: !x.details, picking: false }))
       await $.store.set('details', !b.details)
     }
     const review = () => run($, 'ponytail:ponytail-review')
@@ -518,7 +530,7 @@ export const register: Register = (on, options) => {
     const { Box, Text, Button } = $.ui.resolve(e)
     // bodyColumns counts terminal cells; a graphical surface draws Buttons wider than their cells, so a row sized to it wraps there.
     const width = e.surface === 'terminal' ? e.props.bodyColumns : undefined
-    const stack =(mine: NonNullable<typeof below>) => (below ? <Box flexDirection="column">{mine}{below}</Box> : mine)
+    const stack =(mine: NonNullable<typeof drawn>) => (below ? <Box flexDirection="column">{mine}{below}</Box> : mine)
 
     const testsText =
       b.tests.state === 'pass'
@@ -531,7 +543,7 @@ export const register: Register = (on, options) => {
     const testsColor = b.tests.state === 'pass' ? 'success' : b.tests.state === 'fail' ? 'error' : undefined
     const hasOpen = b.openCallers.length > 0
 
-    if (!b.details) {
+    if (!b.details && e.surface !== 'desktop') {
       return stack(
         <Box flexDirection="row" alignItems="center" gap={2} width={width}>
           {/* A click opens the four levels: one click, one turn, no stops on levels nobody wanted. */}
@@ -598,9 +610,87 @@ export const register: Register = (on, options) => {
         </Box>
       </Box>
     )
-    // Text glyphs make broken lines in the desktop's proportional font; an SVG draws real ones.
+    const levels = LEVELS.map(level => (
+      <Button
+        key={`level-${level}`}
+        label={level}
+        {...(level === b.level ? { variant: 'primary' as const } : { plain: true as const, dimColor: true })}
+        onPress={() => setLevel(level)}
+      />
+    ))
+    // The desktop reopens a card by its number in the tree, not its key, so every view draws as many keyed boxes before the icons.
+    const spacers = (n: number) => Array.from({ length: n }, (_, i) => <Box key={`spacer-${i}`} display="none" />)
+    let actions = (
+      <>
+        <Button key="copy" plain label="Copy" onPress={copy} />
+        <Button key="review" plain label="Review" onPress={review} />
+        <Button key="audit" plain label="Audit" onPress={audit} />
+        <Button key="board" plain label="Board" onPress={board} />
+        <Button key="details" plain label="Compact" onPress={toggle} />
+      </>
+    )
     if (e.surface === 'desktop') {
       const { Svg } = $.ui.resolve(e)
+      if (wasFocused && !e.props.isFocused) pressed = undefined
+      wasFocused = e.props.isFocused === true
+      // The desktop lifts a hover card out of the band, so it shows whole above the row.
+      // shortcut: a clicked number keeps its card until the focus moves on; fix it once the desktop names the focused element.
+      const tip = (key: string, shown: typeof metrics, card: typeof metrics) => (
+        <Box key={`tip-${key}`} flexShrink={0}>
+          {shown}
+          {key === pressed ? undefined : <Box position="absolute" bottom={1} display="none" hover={{ display: 'flex' }}>{card}</Box>}
+        </Box>
+      )
+      const icon = (key: string, name: Parameters<typeof iconSvg>[0], label: string, hint: string, onPress: () => unknown) =>
+        tip(
+          key,
+          <Button key={key} plain label={label} onPress={() => { pressed = key; return onPress() }}><Svg source={iconSvg(name)} alt="" /></Button>,
+          <Text>{hint}</Text>,
+        )
+      actions = (
+        <Box flexDirection="row" alignItems="center" gap={1} flexShrink={0}>
+          {icon('review', 'review', 'Review', 'Review this change · starts a turn', review)}
+          {icon('audit', 'audit', 'Audit', 'Audit the whole repo · starts a turn', audit)}
+          <Svg source={iconSvg('divider')} alt="" />
+          {icon('copy', 'copy', 'Copy', 'Copy this task as Markdown', copy)}
+          {icon('board', 'board', 'Board', 'Open the board in your browser', board)}
+          {b.details ? icon('details', 'minimize', 'Minimize', 'Minimize', toggle) : icon('details', 'expand', 'Expand', 'Expand', toggle)}
+        </Box>
+      )
+
+      if (!b.details) {
+        const spark = sparkSvg(b.turnCosts)
+        // What needs attention comes right after the cost, so a narrow window drops it last.
+        const stats = [...cols.slice(0, 1), ...cols.slice(1).filter(c => c.tone), ...cols.slice(1).filter(c => !c.tone)]
+        return stack(
+          <Box flexDirection="row" alignItems="center" gap={2}>
+            {b.picking ? (
+              <Box key="tip-level" flexDirection="row" alignItems="center" gap={1} flexShrink={0}>{levels}</Box>
+            ) : (
+              tip('level', <Button key="level" onPress={() => update($, band, x => ({ ...x, picking: true }))}>{b.level} <Text dimColor>▾</Text></Button>, <Text>Ponytail level</Text>)
+            )}
+            {/* One line high and wrapping: a value that does not fit drops out whole instead of being cut. */}
+            <Box flexDirection="row" flexGrow={1} flexWrap="wrap" height={1} overflow="hidden" columnGap={2}>
+              {stats.map(c =>
+                tip(
+                  c.key,
+                  <Text bold={c.key === 'cost'} color={c.tone} dimColor={c.key !== 'cost' && !c.tone}>
+                    {c.key === 'cost' || c.key === 'time' || (c.key === 'tests' && c.tone) ? c.value : `${c.value} ${c.label}`}
+                  </Text>,
+                  <Box flexDirection="row" alignItems="center" gap={1}>
+                    {c.key === 'cost' && spark !== '' && <Svg source={spark} alt="Cost of the last turns" />}
+                    <Text>{[c.label, c.sub].filter(Boolean).join(' · ')}</Text>
+                  </Box>,
+                ),
+              )}
+              {spacers(MAX_COLS - stats.length)}
+            </Box>
+            {actions}
+          </Box>
+        )
+      }
+
+      // Text glyphs make broken lines in the desktop's proportional font; an SVG draws real ones.
       metrics = <Svg source={metricsSvg(cols, b.turnCosts)} alt={cols.map(c => `${c.label} ${c.value}`).join(', ')} />
     }
 
@@ -608,20 +698,10 @@ export const register: Register = (on, options) => {
       // The desktop's SVG draws its own line at the top, which would touch the buttons without the gap.
       <Box flexDirection="column" width={width} gap={e.surface === 'desktop' ? 1 : 0}>
         <Box flexDirection="row" alignItems="center" gap={1}>
-          {LEVELS.map(level => (
-            <Button
-              key={`level-${level}`}
-              label={level}
-              {...(level === b.level ? { variant: 'primary' as const } : { plain: true as const, dimColor: true })}
-              onPress={() => setLevel(level)}
-            />
-          ))}
+          {levels}
+          {e.surface === 'desktop' ? spacers(1 + MAX_COLS) : undefined}
           <Box flexGrow={1} />
-          <Button key="copy" plain label="Copy" onPress={copy} />
-          <Button key="review" plain label="Review" onPress={review} />
-          <Button key="audit" plain label="Audit" onPress={audit} />
-          <Button key="board" plain label="Board" onPress={board} />
-          <Button key="details" plain label="Compact" onPress={toggle} />
+          {actions}
         </Box>
         {metrics}
       </Box>

@@ -31,6 +31,7 @@ export type Band = {
   openCallers: string[]
   tests: Tests
   details: boolean
+  picking: boolean // The desktop's one-row view shows the four levels in place of the current one.
 }
 
 declare module 'claude-code' {
