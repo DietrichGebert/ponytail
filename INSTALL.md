@@ -221,6 +221,8 @@ Amp (Sourcegraph) reads `AGENTS.md` from the working directory and parent direct
 
 Jules (Google) reads `AGENTS.md` from the repository root, which this repo ships, so it picks up the ruleset with no setup.
 
+Unattended or sandboxed agents, with no plugin, no hooks and no file added to the project: save a copy of [`AGENTS.md`](AGENTS.md) where the agent can read it, and start the task prompt with `Read /path/to/AGENTS.md before writing code, and follow it.` The agent only sees the rules if it opens the file. Copy it from a release tag if you want to stay on one version.
+
 ## Uninstall
 
 | Host | Command |
