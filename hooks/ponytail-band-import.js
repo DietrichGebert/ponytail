@@ -383,6 +383,15 @@ function collectToolWaits(waits, turn) {
   }
 }
 
+// Every worker on the board passes the same growing list of saved traces. A trace never changes
+// after it is built, so serialize each one once instead of on every call.
+const traceKeys = new WeakMap();
+function traceKey(trace) {
+  let key = traceKeys.get(trace);
+  if (key === undefined) traceKeys.set(trace, key = JSON.stringify(trace));
+  return key;
+}
+
 // Overlap counts for independent agents. Within copies of a turn, subtract the time
 // already seen for its replies, even if a partial copy attributes a whole gap to one ID.
 function unpaidAgentTime(turns, booked = new Map(), savedTraces = [], idleMs = IDLE_MS, sharedWaits) {
@@ -395,7 +404,7 @@ function unpaidAgentTime(turns, booked = new Map(), savedTraces = [], idleMs = I
   const known = new Set();
   function remember(trace) {
     if (!trace.anchors.length) return;
-    const key = JSON.stringify(trace);
+    const key = traceKey(trace);
     if (known.has(key)) return;
     known.add(key);
     for (const [id, end] of trace.anchors) {

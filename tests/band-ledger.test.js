@@ -1113,6 +1113,44 @@ test('resume matches the remaining tokens and time before a late worker in eithe
   assert.deepEqual((await restore()).map(w => [w.id, w.tokens]), [['z', 31]]);
 });
 
+test('a restore serializes each saved trace once however many workers the chat has', async t => {
+  const { indexThreads } = require('../hooks/band/threads');
+  const dir = tempDir(t), projects = path.join(dir, 'projects'), folder = path.join(projects, 'shop');
+  const sub = path.join(folder, 'chat', 'subagents'), key = 'chat-1', turns = 20, workers = 20, workerTurns = 5;
+  fs.mkdirSync(sub, { recursive: true });
+  const at = s => new Date(Date.UTC(2026, 9, 1, 10) + s * 1000).toISOString();
+  const jsonl = records => records.map(r => JSON.stringify(r)).join('\n');
+  const main = [];
+  for (let i = 0; i < turns; i++) {
+    main.push({ type: 'user', uuid: 'u' + i, timestamp: at(i * 60), message: { content: 'turn ' + i } });
+    main.push({ type: 'assistant', timestamp: at(i * 60 + 5), message: { id: 'm' + i, model: 'test', usage: { input_tokens: 10 } } });
+  }
+  fs.writeFileSync(path.join(folder, 'chat.jsonl'), jsonl(main));
+  for (let w = 0; w < workers; w++) {
+    const log = [];
+    for (let i = 0; i < workerTurns; i++) {
+      const start = (w * workerTurns + i) * 30;
+      log.push({ type: 'user', isSidechain: true, agentId: 'w' + w, uuid: `w${w}-${i}`, timestamp: at(start) });
+      log.push({ type: 'assistant', isSidechain: true, agentId: 'w' + w, timestamp: at(start + 3), message: { id: `w${w}-${i}`, model: 'test', usage: { input_tokens: 5 } } });
+    }
+    fs.writeFileSync(path.join(sub, `agent-w${w}.jsonl`), jsonl(log));
+  }
+  fs.writeFileSync(path.join(dir, 'shop.csv'), [CSV_HEADER, boardRow(key)].join('\n'));
+  await indexThreads(dir, projects);
+
+  // Each worker rechecks every saved trace. Serializing them on each pass grew with workers x traces.
+  const stringify = JSON.stringify;
+  let serialized = 0;
+  t.mock.method(JSON, 'stringify', function (value, ...rest) {
+    if (Array.isArray(value?.anchors) && Array.isArray(value?.times)) serialized++;
+    return stringify.call(this, value, ...rest);
+  });
+  const restored = await indexThreads(dir, projects, { key, restore: true });
+  t.mock.restoreAll();
+  assert.equal(restored.agents.length, workers);
+  assert.ok(serialized <= 2 * (turns + workers * workerTurns), `serialized ${serialized} traces`);
+});
+
 test('a rounded ledger keeps both completed workers and a delayed save cannot erase the second', async t => {
   const { indexThreads } = require('../hooks/band/threads');
   const dir = tempDir(t), projects = path.join(dir, 'projects'), file = path.join(dir, 'shop.csv');
