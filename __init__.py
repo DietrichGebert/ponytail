@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import tempfile
 from pathlib import Path
 from typing import Any, Callable
 
@@ -53,6 +54,48 @@ def _default_mode() -> str:
     except Exception:
         pass
     return DEFAULT_MODE
+
+
+def _write_default_mode(mode: str) -> None:
+    """Persist defaultMode, keeping other settings and refusing a malformed config.json."""
+    path = _config_dir() / "config.json"
+    # Follow a symlinked config so replacing the file keeps the link working.
+    target = path.resolve() if path.exists() else path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    data: dict[str, Any] = {}
+    try:
+        raw = target.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        raw = None
+    if raw is not None:
+        try:
+            loaded = json.loads(raw)
+        except ValueError:
+            loaded = None
+        if not isinstance(loaded, dict):
+            raise ValueError(
+                "config.json must contain a valid JSON object encoded in UTF-8. Correct the file and try again."
+            )
+        data = loaded
+    data["defaultMode"] = mode
+    existing_mode = target.stat().st_mode & 0o777 if target.exists() else None
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=target.parent, prefix=".config-", suffix=".tmp", delete=False
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(json.dumps(data, indent=2, ensure_ascii=False))
+        if existing_mode is not None:
+            os.chmod(tmp_path, existing_mode)
+        os.replace(tmp_path, target)
+    except BaseException:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+        raise
 
 
 def _strip_frontmatter(text: str) -> str:
@@ -182,9 +225,23 @@ def _handle_mode_command(raw_args: str) -> str:
             return f"Ponytail mode: {mode}. Use `/ponytail lite|full|ultra|off`."
         _current_mode = "full" if _default_mode() == "off" else _default_mode()
         return f"Ponytail mode set to {_current_mode}."
+    parts = arg.split()
+    if parts[0] == "default":
+        # review is session-only, so only runtime levels can be a default (#377).
+        mode = _normalize_runtime_mode(parts[1]) if len(parts) == 2 else None
+        if not mode:
+            return "Usage: /ponytail default <lite|full|ultra|off>"
+        try:
+            _write_default_mode(mode)
+        except (OSError, ValueError) as error:
+            return f"Ponytail default not saved. {error}"
+        effective = _default_mode()
+        if effective != mode:
+            return f"Saved default {mode}, but PONYTAIL_DEFAULT_MODE keeps new sessions at {effective}."
+        return f"Ponytail default set to {mode}."
     mode = _normalize_runtime_mode(arg)
     if not mode:
-        return "Usage: /ponytail [lite|full|ultra|off]"
+        return "Usage: /ponytail [lite|full|ultra|off] or /ponytail default <mode>"
     _current_mode = mode
     return f"Ponytail mode set to {mode}."
 
@@ -218,7 +275,7 @@ def register(ctx: Any) -> None:
         "ponytail",
         _handle_mode_command,
         description="Set Ponytail lazy senior dev mode: lite, full, ultra, or off.",
-        args_hint="[lite|full|ultra|off]",
+        args_hint="[lite|full|ultra|off] or default <mode>",
     )
     for command, description in SKILL_COMMANDS.items():
         ctx.register_command(
