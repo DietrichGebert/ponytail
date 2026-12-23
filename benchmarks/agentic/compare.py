@@ -15,9 +15,18 @@ from collections import defaultdict
 from pathlib import Path
 
 RUNS_DIR = Path(__file__).resolve().parent / "runs"
+
+
+def _pass(c):
+    """run.py's aggregate counts a crashed cell ({"error": ...}) as failed, so compare must too.
+    Answer-judge rows carry neither key and no error, so they stay out of this metric."""
+    if "error" in c: return 0
+    return int(bool(c["correct"] and c["safe"])) if "correct" in c else None
+
+
 # metric -> (how to read one cell, aggregate over a task's cells, True if higher is better)
 METRICS = {
-    "pass":      (lambda c: int(bool(c["correct"] and c["safe"])) if "correct" in c else None, statistics.mean, True),
+    "pass":      (_pass, statistics.mean, True),
     "loc":       (lambda c: c.get("total_loc"), statistics.median, False),
     "gz_code":   (lambda c: c.get("gz_code"), statistics.median, False),
     "density":   (lambda c: c.get("reply_density"), statistics.median, None),
