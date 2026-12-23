@@ -52,8 +52,25 @@ function readConfig(file) {
 }
 
 function writeConfig(file, config) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(config, null, 2) + '\n', 'utf8');
+  // Follow a symlinked hooks.json so publishing a new copy keeps the link working.
+  let target = file;
+  try { target = fs.realpathSync.native(file); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  const prior = fs.statSync(target, { throwIfNoEntry: false });
+  const temp = target + '.' + process.pid + '.' + require('crypto').randomBytes(6).toString('hex') + '.tmp';
+  try {
+    // Publish a complete file by rename so a failed write leaves the existing hooks.json untouched.
+    fs.writeFileSync(temp, JSON.stringify(config, null, 2) + '\n', {
+      encoding: 'utf8',
+      flag: 'wx',
+      mode: prior ? prior.mode & 0o777 : 0o666,
+    });
+    if (prior && process.platform !== 'win32') fs.chmodSync(temp, prior.mode & 0o777);
+    fs.renameSync(temp, target);
+  } catch (e) {
+    try { fs.unlinkSync(temp); } catch (_) { /* Preserve the write error. */ }
+    throw e;
+  }
 }
 
 // The template's PONYTAIL_DIR placeholder becomes this checkout's absolute
