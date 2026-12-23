@@ -1,5 +1,7 @@
 // RFC 4180 rows: quoted fields may hold commas, doubled quotes and line breaks.
 function parseCsv(text, raw) {
+  // Windows editors can save a ledger with a UTF-8 BOM; keep it out of the first header name.
+  if (text.charCodeAt(0) === 0xfeff) text = text.slice(1)
   const rows = []
   let row = []
   let field = ''

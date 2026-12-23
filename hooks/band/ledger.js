@@ -241,6 +241,8 @@ function updateLedger(file, update, createMode) {
 
 // Keep each raw record intact. Quoted task names can span physical lines.
 function ledgerRows(csv) {
+  // A UTF-8 BOM from a Windows editor would otherwise turn the header into a data row.
+  csv = csv.replace(/^\uFEFF/, '');
   const rows = [];
   let start = 0;
   let quoted = false;
@@ -303,7 +305,7 @@ function csvField(value) {
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
-const headerOf = csv => csv.split('\n', 1)[0].replace(/\r$/, '');
+const headerOf = csv => csv.replace(/^\uFEFF/, '').split('\n', 1)[0].replace(/\r$/, '');
 const fullKeyRow = (row, key) => row.replace(/^(?:"(?:[^"]|"")*"|[^,]*)/, () => csvField(key));
 
 // Claim a legacy row under the writer lock before exposing its counters to a full session ID.
@@ -314,7 +316,7 @@ function readTask({ file, key, legacyKey, claimLegacy }) {
     const match = matchingRow(rows, key, legacyKey);
     selected = '';
     if (!match) return null;
-    const header = csv.split('\n', 1)[0].replace(/\r$/, '');
+    const header = headerOf(csv);
     const migrate = claimLegacy && rowKey(match) !== key;
     const row = migrate ? fullKeyRow(match, key) : match;
     selected = header + '\n' + row;
