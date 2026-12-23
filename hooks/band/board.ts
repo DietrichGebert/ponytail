@@ -171,6 +171,7 @@ h1{margin:2px 0 0;font-size:26px;font-weight:650;letter-spacing:-.02em}.top p{ma
 h3{margin:0;font-size:15px;font-weight:600}h3 .n{color:var(--faint);font-weight:400;margin-left:4px}
 .search{display:flex;align-items:center;gap:8px;background:var(--track);border:1px solid var(--line);border-radius:10px;padding:6px 10px;width:220px;color:var(--faint)}
 .search input{border:0;outline:0;background:transparent;color:var(--text);font:inherit;font-size:13px;width:100%}
+.pager{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;padding:12px 22px}.pager[hidden]{display:none}.pager .btn:disabled{opacity:.4;cursor:default}.pager .sub{white-space:nowrap}
 .table-wrap{overflow:auto;max-height:55vh}
 thead th{position:sticky;top:0;background:var(--panel);z-index:1}
 button.task{background:none;color:inherit;font:inherit;cursor:pointer;border:none;padding:0;text-align:left;display:block;width:100%}
@@ -221,7 +222,8 @@ td.num::before{display:block;content:attr(data-label);color:var(--muted);font:11
 const APP = `(function () {
   var D = JSON.parse(document.getElementById('board-data').textContent)
   var names = [], now = D.now, DAY = 86400000, NS = 'http://www.w3.org/2000/svg'
-  var state = { metric: 'time', q: '', period: 7, hidden: Object.create(null) }
+  var PAGE_SIZE = 100
+  var state = { page: 0, metric: 'time', q: '', period: 7, hidden: Object.create(null) }
   var opened = new Set()
   var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
   var PALETTE = ${JSON.stringify(PALETTE)}
@@ -298,6 +300,7 @@ const APP = `(function () {
   function isOverview() { return state.node.kind === 'home' || state.node.kind === 'project' }
   function scope() { return state.node.rows }
   function select(item) {
+    state.page = 0
     state.node = item
     state.hidden = Object.create(null); state.q = byId('q').value = ''
     if (item.children.length) opened.add(item)
@@ -531,6 +534,12 @@ const APP = `(function () {
     })
     list.sort(function (a, b) { return b.started.localeCompare(a.started) })
     byId('count').textContent = String(list.length)
+    state.page = Math.max(0, Math.min(state.page, Math.ceil(list.length / PAGE_SIZE) - 1))
+    var start = state.page * PAGE_SIZE, end = Math.min(start + PAGE_SIZE, list.length)
+    byId('pager').hidden = list.length <= PAGE_SIZE
+    byId('page-prev').disabled = start === 0
+    byId('page-next').disabled = end === list.length
+    byId('page-range').textContent = list.length ? (start + 1) + '–' + end + ' of ' + list.length : '0 rows'
     if (!list.length) {
       var text = !D.tasks.length ? 'No sessions yet. The band records a session after its first turn.' : 'No activity in this period.'
       if (item.kind === 'agent' && !item.rows.length) text = 'Separate usage is unavailable for this subagent.'
@@ -538,8 +547,8 @@ const APP = `(function () {
       var tr = h('tr'), td = h('td', 'empty', q ? 'No matching activity.' : text)
       td.colSpan = 6; tr.append(td); body.append(tr); return
     }
-    var max = Math.max.apply(null, list.map(function (t) { return t.agentMinutes })) || 1
-    list.forEach(function (t) {
+    var max = list.reduce(function (m, t) { return Math.max(m, t.agentMinutes) }, 0) || 1
+    list.slice(start, end).forEach(function (t) {
       var tr = h('tr'), name = h('td', 'name'), bar = h('div', 'bar'), tests = h('td')
       var parts = [t.project, shortDate(t.started.slice(0, 10)) + ', ' + t.started.slice(11), t.model && modelName(t.model)]
       if (t.agents) parts.push(plural(t.agents.length, 'subagent'))
@@ -682,13 +691,15 @@ const APP = `(function () {
     img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(cardText())
   }
 
-  byId('q').addEventListener('input', function (e) { state.q = e.target.value; table() })
+  byId('q').addEventListener('input', function (e) { state.q = e.target.value; state.page = 0; table() })
+  byId('page-prev').addEventListener('click', function () { state.page--; table() })
+  byId('page-next').addEventListener('click', function () { state.page++; table() })
   document.querySelectorAll('[data-metric]').forEach(function (b) {
     b.addEventListener('click', function () { state.metric = b.getAttribute('data-metric'); document.querySelectorAll('[data-metric]').forEach(function (x) { x.classList.toggle('on', x === b) }); chart() })
   })
   document.querySelectorAll('[data-period]').forEach(function (b) {
     b.addEventListener('click', function () {
-      state.period = +b.getAttribute('data-period'); state.hidden = Object.create(null)
+      state.page = 0; state.period = +b.getAttribute('data-period'); state.hidden = Object.create(null)
       document.querySelectorAll('[data-period]').forEach(function (x) { x.classList.toggle('on', x === b) })
       render()
     })
@@ -770,7 +781,7 @@ export function boardHtml(tasks: Task[], now: number, metadata = ''): string {
 <div class="chart-wrap"><svg id="stream" role="img" aria-label="Per project and day"></svg><div class="tip" id="tip" hidden></div></div><div class="legend" id="legend"></div></section>
 <div class="grid2">
 <section class="card list"><div class="list-head"><h3><span id="list-title">Threads</span><span class="n" id="count"></span></h3><label class="search">${SEARCH_ICON}<input id="q" type="search" placeholder="Search activity" aria-label="Search activity"></label></div>
-<div class="table-wrap"><table><thead><tr><th id="item">Thread</th><th class="r">Agent time</th><th class="r">Cost</th><th class="r">Tokens</th><th class="r">Turns</th><th>Tests</th></tr></thead><tbody id="rows"></tbody></table></div></section>
+<div class="table-wrap"><table><thead><tr><th id="item">Thread</th><th class="r">Agent time</th><th class="r">Cost</th><th class="r">Tokens</th><th class="r">Turns</th><th>Tests</th></tr></thead><tbody id="rows"></tbody></table></div><nav class="pager" id="pager" aria-label="Activity pages" hidden><button type="button" class="btn" id="page-prev">Previous</button><span class="sub" id="page-range" role="status"></span><button type="button" class="btn" id="page-next">Next</button></nav></section>
 <section class="card heat"><h3>Activity</h3><div class="sub">Agent time per day, last 12 weeks</div><svg id="heat" role="img" aria-label="Agent time per day, last 12 weeks"></svg>
 <div class="heroes"><div><div class="hero-label"><i style="color:#5fe08a">✦</i>Active days</div><div class="hero-value num" id="h-active"></div><div class="hero-sub" id="h-active-sub"></div></div>
 <div><div class="hero-label"><i style="color:#ffd166">◆</i>Streak</div><div class="hero-value num" id="h-streak"></div><div class="hero-sub" id="h-streak-sub"></div></div></div><div id="facts"></div></section>

@@ -147,6 +147,8 @@ Ponytail uses the first turn's origin and Claude Desktop's session links to iden
 
 The local board uses full session IDs for new entries. When local recording is on, resuming an older entry matches its eight-character prefix and start time and claims it under the full ID before restoring its totals. During history import, an old prefix can still hide another session with the same prefix. Older plugin versions can display full-ID entries but need the old key to resume them.
 
+The activity table shows up to 100 rows per page. Search, project and period filters apply before pagination. Previous and Next change the visible rows while preserving chart totals and the filtered row count.
+
 ## How it works
 
 <p align="center">
