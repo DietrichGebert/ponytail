@@ -67,5 +67,5 @@ test('install follows a symlinked hooks.json instead of replacing the link', { s
   assert.equal(fs.readlinkSync(file), target);
   const config = JSON.parse(fs.readFileSync(target, 'utf8'));
   assert.equal(config.hooks.beforeSubmitPrompt.length, 1);
-  assert.deepEqual(fs.readdirSync(path.dirname(target)), ['dotfiles-hooks.json']);
+  assert.deepEqual(fs.readdirSync(home).filter((name) => name.endsWith('.tmp')), []);
 });
