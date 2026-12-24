@@ -23,6 +23,7 @@
   },
   "files": [
     "AGENTS.md",
+    "hooks.json",
     "hooks/",
     "skills/",
     ".opencode/",

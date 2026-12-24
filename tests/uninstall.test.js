@@ -50,6 +50,11 @@ const configDir = path.join(temp, 'config-home', 'ponytail');
 fs.mkdirSync(configDir, { recursive: true });
 const configPath = path.join(configDir, 'config.json');
 fs.writeFileSync(configPath, JSON.stringify({ defaultMode: 'ultra' }));
+const agyModesDir = path.join(configDir, 'agy-modes');
+fs.mkdirSync(agyModesDir, { recursive: true });
+fs.writeFileSync(path.join(agyModesDir, 'conv-1'), 'ultra');
+const unrelatedConfigSibling = path.join(configDir, 'unrelated.txt');
+fs.writeFileSync(unrelatedConfigSibling, 'keep');
 
 // #1032: the statusline script copy kept in the config dir.
 const statuslineCopyPath = path.join(claudeDir, 'ponytail-statusline.sh');
@@ -94,6 +99,8 @@ assert.equal(fs.existsSync(opencodeFlagPath), false, 'OpenCode mode flag must be
 assert.equal(fs.existsSync(qoderCustomFlagPath), true, 'default Qoder uninstall must not touch a separate custom config');
 assert.equal(fs.existsSync(nudgeFlagPath), false, 'statusline nudge flag must be removed');
 assert.equal(fs.existsSync(configPath), false, 'config file must be removed');
+assert.equal(fs.existsSync(agyModesDir), false, 'Antigravity fallback mode dir must be removed');
+assert.equal(fs.readFileSync(unrelatedConfigSibling, 'utf8'), 'keep', 'sibling files in config dir must survive');
 assert.equal(fs.existsSync(cursorFlagPath), false, 'Cursor mode flag must be removed');
 assert.equal(fs.existsSync(statuslineCopyPath), false, 'statusline script copy must be removed (#1032)');
 assert.equal(fs.existsSync(statuslinePs1CopyPath), false, 'statusline .ps1 copy must be removed (#1032)');

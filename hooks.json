@@ -1,0 +1,30 @@
+{
+  "ponytail": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ./hooks/antigravity-hook.js",
+        "timeout": 15
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./hooks/antigravity-hook.js",
+        "timeout": 10
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "invoke_subagent|swarm",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/antigravity-hook.js",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
