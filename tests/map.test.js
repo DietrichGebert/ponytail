@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 const assert = require('assert');
+const { execFileSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -28,3 +29,29 @@ assert.ok(!/NOTICE|asking|leaked|outside/.test(map), map);
 assert.ok(map.includes('src/: Foo, Bar, baz'), map);
 assert.ok(map.includes('self.helper'), map);
 fs.rmSync(dir, { recursive: true, force: true });
+
+// Tracked dot-folders must not crowd visible code out of the first 20,000 paths (#1773).
+const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'ponytail-map-git-'));
+try {
+  const git = (args, input) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', input });
+  git(['init', '-q']);
+  for (const folder of ['.refs', 'src.v2/.cache']) {
+    fs.mkdirSync(path.join(repo, folder), { recursive: true });
+    fs.writeFileSync(path.join(repo, folder, 'lib.js'), 'export const thirdParty = 1\n');
+  }
+  fs.writeFileSync(path.join(repo, 'src.v2', 'strings.js'), 'export function slugify() {}\n');
+  const walked = buildMap(repo);
+  assert.ok(walked.includes('src.v2/: slugify'), walked);
+  git(['add', '-f', '.refs', 'src.v2/.cache']);
+  assert.strictEqual(buildMap(repo), ''); // Filtering every tracked file must not trigger a walk.
+  git(['add', '-f', 'src.v2/strings.js']);
+  assert.strictEqual(buildMap(repo), walked);
+
+  // Fill the index without writing 20,000 files to disk.
+  const blob = git(['rev-parse', ':.refs/lib.js']).trim();
+  const entries = Array.from({ length: 20000 }, (_, i) => `100644 ${blob}\t.repos/${i}.txt\n`);
+  git(['update-index', '--index-info'], entries.join(''));
+  assert.strictEqual(buildMap(repo), walked);
+} finally {
+  fs.rmSync(repo, { recursive: true, force: true });
+}

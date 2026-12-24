@@ -38,10 +38,10 @@ function listFiles(root) {
   try {
     // 64 MiB: in repos with many tracked files `git ls-files` overflows Node's 1 MiB
     // default, and the catch below reads that as "not a git repo" and falls back to a
-    // walk that ignores .gitignore. The list is capped at MAX_FILES * 5 lines anyway.
-    const tracked = execFileSync('git', ['ls-files'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000, maxBuffer: 64 * 1024 * 1024 })
-      .split('\n').filter(Boolean).slice(0, MAX_FILES * 5);
-    if (tracked.length) return tracked;
+    // walk that ignores .gitignore. The list is capped at MAX_FILES * 5 paths anyway.
+    const tracked = execFileSync('git', ['ls-files', '-z'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000, maxBuffer: 64 * 1024 * 1024 });
+    // Skip dot-folders before the cap so a large .repos/ cannot crowd out the project.
+    if (tracked) return tracked.split('\0').filter((f) => f && !/(^|\/)\.[^/]*\//.test(f)).slice(0, MAX_FILES * 5);
   } catch (e) { /* not a git repo: walk below */ }
   {
     // No git, or an untracked folder inside a parent repo (git ls-files is then empty, not an error).
