@@ -17,19 +17,22 @@ const { atomicWrite, updateLedger, ledgerRows, rowKey, csvField, importUsageRef 
 const CSV_HEADER = 'key,started,project,name,cost_usd,turns,agent_minutes,tokens_total,tokens_output,reuse_pct,reused,new,callers_open,tests,level,model,import_usage';
 
 // USD per million tokens from https://platform.claude.com/docs/en/about-claude/pricing, checked
-// 2026-10-17: [input, 5-minute cache write, 1-hour cache write, cache read, output]. Opus 5.5 and
+// 2026-12-24: [input, 5-minute cache write, 1-hour cache write, cache read, output]. Opus 5.5 and
 // Fable 5.1 also match Claude Code's own totals in real transcripts. A model missing here, or a
 // fast-mode reply, gets no estimate: an empty cost beats a guessed one.
 const OPUS = [5, 6.25, 10, 0.5, 25];
 const PRICES = {
+  'claude-fable-5-2': [8, 10, 16, 0.2, 40],
   'claude-fable-5-1': [10, 12.5, 20, 0.25, 50],
   'claude-fable-5': [10, 12.5, 20, 1, 50],
+  'claude-opus-5-6': [4, 5, 8, 0.2, 20],
   'claude-opus-5-5': [4, 5, 8, 0.2, 20],
   'claude-opus-5': OPUS,
   'claude-opus-4-8': OPUS,
   'claude-opus-4-7': OPUS,
   'claude-opus-4-6': OPUS,
   'claude-opus-4-5': OPUS,
+  'claude-sonnet-5-6': [2, 2.5, 4, 0.1, 10],
   'claude-sonnet-5-5': [2, 2.5, 4, 0.1, 10],
   'claude-sonnet-5': [2, 2.5, 4, 0.2, 10],
   'claude-sonnet-4-6': [3, 3.75, 6, 0.3, 15],
