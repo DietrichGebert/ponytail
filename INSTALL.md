@@ -189,6 +189,24 @@ node ponytail/scripts/cursor-hooks.js install
 
 Merges two native hooks into `~/.cursor/hooks.json` (add `--project` to write `<project>/.cursor/hooks.json` instead) and keeps any hooks you already have there. The entries run `node` from that checkout, so leave it where it is or re-run the install after moving it. Cursor reloads the file on save; open a new chat and the ruleset for your default level arrives through `sessionStart`. Send `/ponytail lite`, `/ponytail full`, `/ponytail ultra` or `/ponytail off` as a plain message to switch the level for the rest of the conversation; `/ponytail` reports it. Cursor's `subagentStart` cannot inject context, so subagents run without the ruleset, and cloud agents never fire `sessionStart`. The always-on rule (`.cursor/rules/ponytail.mdc`) and the hooks are alternatives: while the rule is in a workspace the hooks inject nothing and the mode commands answer with a notice, so delete the rule to let the hooks manage the level. Contract, verification record and limitations: [docs/cursor-hooks.md](docs/cursor-hooks.md). Uninstall: `node ponytail/scripts/cursor-hooks.js uninstall`.
 
+## jcode
+
+jcode loads the skills from an installed Claude Code plugin by itself, so `/ponytail` and `/ponytail-review` work as soon as ponytail is installed in Claude Code. Otherwise add them with the [skills CLI](#skills-cli).
+
+The band above the prompt needs a jcode with `status_command` and Node 22.18 or later:
+
+```bash
+git clone https://github.com/DietrichGebert/ponytail
+```
+
+```toml
+# ~/.jcode/config.toml
+[display]
+status_command = "node /home/you/ponytail/hooks/ponytail-jcode-band.js"
+```
+
+Use the absolute path of your checkout: jcode does not expand `~` in arguments. The band shows the level, cost, last turn, agent time and tests. Its buttons switch the level, run the review or the audit, copy the task as Markdown and open the board, and jcode sessions get their own rows there. Costs are estimates at Claude API prices. Other models show tokens instead. Reuse, open callers and the webhook are Claude Code only. To hide the band, remove the line.
+
 ## Settings
 
 Set the level for every new session with the `PONYTAIL_DEFAULT_MODE` env var (`lite`/`full`/`ultra`/`off`), or a `defaultMode` field in `~/.config/ponytail/config.json` (`%APPDATA%\ponytail\config.json` on Windows). The default is `full`.
