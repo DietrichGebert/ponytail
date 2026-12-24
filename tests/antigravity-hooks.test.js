@@ -86,7 +86,7 @@ test('hooks.json uses cross-platform node command across all three events and ke
   assert.equal(preInvocationHook.command, 'node ./hooks/antigravity-hook.js');
   assert.equal(preInvocationHook.timeout, 10);
 
-  assert.equal(preToolRule.matcher, 'invoke_subagent');
+  assert.equal(preToolRule.matcher, 'invoke_subagent|swarm');
   assert.equal(preToolHook.type, 'command');
   assert.equal(preToolHook.command, 'node ./hooks/antigravity-hook.js');
   assert.equal(preToolHook.timeout, 10);
@@ -597,4 +597,398 @@ test('antigravity-hook.js self-exits cleanly when stdin never closes', async () 
   assert.equal(code, 0, stderr);
   assert.equal(stderr, '');
   assert.equal(stdout, '{}');
+});
+
+function writeTranscript(filePath, entries, eol = '\n') {
+  const body = entries.map((e) => (typeof e === 'string' ? e : JSON.stringify(e))).join(eol) + eol;
+  fs.writeFileSync(filePath, body, 'utf8');
+  return filePath;
+}
+
+test('PreToolUse injects ponytail rules into swarm add briefs across active modes, sharded calls, and stays idempotent', () => {
+  const ctx = makeEnv('swarm-inject');
+
+  // Default mode ('full', no state file) still injects because swarm workers skip SessionStart.
+  const atDefault = runHook({
+    hookEventName: 'PreToolUse',
+    conversationId: 'conv-sw-default',
+    toolCall: {
+      name: 'swarm',
+      args: { action: 'add', name: 'parser', brief: 'Implement the parser' },
+    },
+  }, ctx.env);
+  assert.equal(atDefault.decision, 'allow');
+  assert.deepEqual(Object.keys(atDefault.overwrite || {}), ['brief']);
+  assert.match(atDefault.overwrite.brief, /\n\n---\nPONYTAIL MODE ACTIVE — level: full/);
+
+  // Idempotent on re-run with already rewritten brief.
+  const atDefaultRepeat = runHook({
+    hookEventName: 'PreToolUse',
+    conversationId: 'conv-sw-default',
+    toolCall: {
+      name: 'swarm',
+      args: { action: 'add', name: 'parser', brief: atDefault.overwrite.brief },
+    },
+  }, ctx.env);
+  assert.deepEqual(atDefaultRepeat, { decision: 'allow' });
+
+  // Prose mentioning "PONYTAIL MODE ACTIVE" without SWARM_MARKER still injects once.
+  const proseMention = runHook({
+    hookEventName: 'PreToolUse',
+    conversationId: 'conv-sw-default',
+    toolCall: {
+      name: 'swarm',
+      args: { action: 'add', name: 'docs', brief: 'Document PONYTAIL MODE ACTIVE behavior' },
+    },
+  }, ctx.env);
+  assert.equal(proseMention.decision, 'allow');
+  assert.match(proseMention.overwrite?.brief || '', /\n\n---\nPONYTAIL MODE ACTIVE — level: full/);
+
+  // Switched modes ('ultra' and 'lite') inject matching level.
+  for (const level of ['ultra', 'lite']) {
+    const convId = `conv-sw-${level}`;
+    runHook({
+      hookEventName: 'PreInvocation',
+      conversationId: convId,
+      invocationNum: 0,
+      lastUserInput: `/ponytail ${level}`,
+    }, ctx.env);
+    const out = runHook({
+      hookEventName: 'PreToolUse',
+      conversationId: convId,
+      toolCall: {
+        name: 'swarm',
+        args: { action: 'add', name: 'worker', brief: 'Handle task' },
+      },
+    }, ctx.env);
+    assert.equal(out.decision, 'allow');
+    assert.deepEqual(Object.keys(out.overwrite || {}), ['brief']);
+    assert.match(out.overwrite.brief, new RegExp(`\\n\\n---\\nPONYTAIL MODE ACTIVE — level: ${level}`));
+  }
+
+  // Sharded calls with n or tasks only overwrite brief (shallow-merge preserves n/tasks).
+  const withN = runHook({
+    hookEventName: 'PreToolUse',
+    conversationId: 'conv-sw-default',
+    toolCall: {
+      name: 'swarm',
+      args: { action: 'add', name: 'worker', n: 3, brief: 'Fix lint errors' },
+    },
+  }, ctx.env);
+  assert.equal(withN.decision, 'allow');
+  assert.deepEqual(Object.keys(withN.overwrite || {}), ['brief']);
+  assert.match(withN.overwrite.brief, /\n\n---\nPONYTAIL MODE ACTIVE — level: full/);
+
+  const withTasks = runHook({
+    hookEventName: 'PreToolUse',
+    conversationId: 'conv-sw-default',
+    toolCall: {
+      name: 'swarm',
+      args: { action: 'add', name: 'worker', tasks: ['a', 'b'], brief: 'Process shard' },
+    },
+  }, ctx.env);
+  assert.equal(withTasks.decision, 'allow');
+  assert.deepEqual(Object.keys(withTasks.overwrite || {}), ['brief']);
+  assert.match(withTasks.overwrite.brief, /\n\n---\nPONYTAIL MODE ACTIVE — level: full/);
+});
+
+test('PreToolUse skips swarm non-add actions, forks, system workers, off mode, non-string briefs, and unmatched workers', () => {
+  const ctx = makeEnv('swarm-skip');
+
+  // Non-add actions.
+  for (const action of ['status', 'models', 'model', 'kill', 'title', 'channel']) {
+    const out = runHook({
+      hookEventName: 'PreToolUse',
+      conversationId: 'conv-sw-skip',
+      toolCall: { name: 'swarm', args: { action, name: 'worker', brief: 'Ignored' } },
+    }, ctx.env);
+    assert.deepEqual(out, { decision: 'allow' }, `action=${action} must not overwrite`);
+  }
+
+  // Forked workers inherit conversation history.
+  for (const fork of ['coordinator', 'parser']) {
+    const out = runHook({
+      hookEventName: 'PreToolUse',
+      conversationId: 'conv-sw-skip',
+      toolCall: { name: 'swarm', args: { action: 'add', name: 'worker', fork, brief: 'Continue work' } },
+    }, ctx.env);
+    assert.deepEqual(out, { decision: 'allow' }, `fork=${fork} must not overwrite`);
+  }
+
+  // Infrastructure workers skipped; ordinary names like monitor-fix still inject.
+  for (const name of ['monitor', 'narrator', 'MONITOR', 'monitor-2', 'narrator-3']) {
+    const out = runHook({
+      hookEventName: 'PreToolUse',
+      conversationId: 'conv-sw-skip',
+      toolCall: { name: 'swarm', args: { action: 'add', name, brief: 'Watch board' } },
+    }, ctx.env);
+    assert.deepEqual(out, { decision: 'allow' }, `system worker ${name} must not overwrite`);
+  }
+  const monitorFix = runHook({
+    hookEventName: 'PreToolUse',
+    conversationId: 'conv-sw-skip',
+    toolCall: { name: 'swarm', args: { action: 'add', name: 'monitor-fix', brief: 'Fix monitor bug' } },
+  }, ctx.env);
+  assert.equal(monitorFix.decision, 'allow');
+  assert.match(monitorFix.overwrite?.brief || '', /\n\n---\nPONYTAIL MODE ACTIVE — level: full/);
+
+  // Active mode off -> no overwrite and no SUBAGENT_OFF_MARKER.
+  runHook({
+    hookEventName: 'PreInvocation',
+    conversationId: 'conv-sw-off',
+    invocationNum: 0,
+    lastUserInput: '/ponytail off',
+  }, ctx.env);
+  const atOff = runHook({
+    hookEventName: 'PreToolUse',
+    conversationId: 'conv-sw-off',
+    toolCall: { name: 'swarm', args: { action: 'add', name: 'worker', brief: 'Do work' } },
+  }, ctx.env);
+  assert.deepEqual(atOff, { decision: 'allow' });
+
+  // Non-string brief (missing or null).
+  for (const args of [
+    { action: 'add', name: 'worker' },
+    { action: 'add', name: 'worker', brief: null },
+  ]) {
+    const out = runHook({
+      hookEventName: 'PreToolUse',
+      conversationId: 'conv-sw-skip',
+      toolCall: { name: 'swarm', args },
+    }, ctx.env);
+    assert.deepEqual(out, { decision: 'allow' });
+  }
+
+  // PONYTAIL_SUBAGENT_MATCHER filtering.
+  const workerEnv = { ...ctx.env, PONYTAIL_SUBAGENT_MATCHER: '^worker-' };
+  const unmatched = runHook({
+    hookEventName: 'PreToolUse',
+    conversationId: 'conv-sw-skip',
+    toolCall: { name: 'swarm', args: { action: 'add', name: 'research', brief: 'Explore repo' } },
+  }, workerEnv);
+  assert.deepEqual(unmatched, { decision: 'allow' });
+
+  const omittedSkipped = runHook({
+    hookEventName: 'PreToolUse',
+    conversationId: 'conv-sw-skip',
+    toolCall: { name: 'swarm', args: { action: 'add', brief: 'Unnamed worker' } },
+  }, workerEnv);
+  assert.deepEqual(omittedSkipped, { decision: 'allow' });
+
+  const omittedMatched = runHook({
+    hookEventName: 'PreToolUse',
+    conversationId: 'conv-sw-skip',
+    toolCall: { name: 'swarm', args: { action: 'add', brief: 'Unnamed worker' } },
+  }, { ...ctx.env, PONYTAIL_SUBAGENT_MATCHER: '^swarm$' });
+  assert.equal(omittedMatched.decision, 'allow');
+  assert.match(omittedMatched.overwrite?.brief || '', /\n\n---\nPONYTAIL MODE ACTIVE — level: full/);
+
+  const matched = runHook({
+    hookEventName: 'PreToolUse',
+    conversationId: 'conv-sw-skip',
+    toolCall: { name: 'swarm', args: { action: 'add', name: 'worker-1', brief: 'Build feature' } },
+  }, workerEnv);
+  assert.equal(matched.decision, 'allow');
+  assert.match(matched.overwrite?.brief || '', /\n\n---\nPONYTAIL MODE ACTIVE — level: full/);
+});
+
+test('PreInvocation ignores stale lastUserInput on background wakeups (PLANNER_RESPONSE, GENERIC, CRLF)', () => {
+  const ctx = makeEnv('pre-invocation-wakeup');
+
+  // Wakeup after PLANNER_RESPONSE + SYSTEM_MESSAGE(SYSTEM) with stale /ponytail ultra must not switch mode.
+  const t1 = writeTranscript(path.join(ctx.home, 'wakeup-planner.jsonl'), [
+    { step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: '/ponytail ultra' },
+    { step_index: 1, type: 'PLANNER_RESPONSE', source: 'MODEL', content: 'Switched.' },
+    { step_index: 2, type: 'SYSTEM_MESSAGE', source: 'SYSTEM', content: '[Message] worker done' },
+  ]);
+  const out1 = runHook({
+    hookEventName: 'PreInvocation',
+    conversationId: 'conv-w1',
+    invocationNum: 0,
+    lastUserInput: '/ponytail ultra',
+    transcriptPath: t1,
+  }, ctx.env);
+  assert.deepEqual(out1, {});
+  assert.equal(fs.existsSync(ctx.modesDir), false, 'ignored wakeup must not write a mode file');
+
+  // Wakeup after GENERIC + SYSTEM_MESSAGE(SYSTEM) with stale stop ponytail keeps mode active.
+  runHook({
+    hookEventName: 'PreInvocation',
+    conversationId: 'conv-w2',
+    invocationNum: 0,
+    lastUserInput: '/ponytail ultra',
+  }, ctx.env);
+  const t2 = writeTranscript(path.join(ctx.home, 'wakeup-generic.jsonl'), [
+    { step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: 'stop ponytail' },
+    { step_index: 1, type: 'GENERIC', source: 'MODEL', content: 'tool result' },
+    { step_index: 2, type: 'SYSTEM_MESSAGE', source: 'SYSTEM', content: '[Message] bg done' },
+  ]);
+  const out2 = runHook({
+    hookEventName: 'PreInvocation',
+    conversationId: 'conv-w2',
+    invocationNum: 0,
+    lastUserInput: 'stop ponytail',
+    transcriptPath: t2,
+  }, ctx.env);
+  assert.deepEqual(out2, {});
+  const stillUltra = runHook({
+    hookEventName: 'PreInvocation',
+    conversationId: 'conv-w2',
+    invocationNum: 0,
+    lastUserInput: '/ponytail status',
+  }, ctx.env);
+  assert.equal(getStep(stillUltra).systemMessage, 'PONYTAIL MODE ACTIVE — level: ultra');
+
+  // Wakeup with CRLF transcript lines.
+  const t3 = writeTranscript(path.join(ctx.home, 'wakeup-crlf.jsonl'), [
+    { step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: '/ponytail status' },
+    { step_index: 1, type: 'PLANNER_RESPONSE', source: 'MODEL', content: 'Active.' },
+    { step_index: 2, type: 'SYSTEM_MESSAGE', source: 'SYSTEM', content: '[Message] ping' },
+  ], '\r\n');
+  const out3 = runHook({
+    hookEventName: 'PreInvocation',
+    conversationId: 'conv-w3',
+    invocationNum: 0,
+    lastUserInput: '/ponytail status',
+    transcriptPath: t3,
+  }, ctx.env);
+  assert.deepEqual(out3, {});
+});
+
+test('PreInvocation fires on fresh user turns (including consecutive commands and concurrent messages) and fails open on unreadable transcripts', () => {
+  const ctx = makeEnv('pre-invocation-fresh');
+
+  // Fresh turn 0: [USER_INPUT, SYSTEM_MESSAGE(SYSTEM_SDK from SessionStart)].
+  const tFresh0 = writeTranscript(path.join(ctx.home, 'fresh-0.jsonl'), [
+    { step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: '/ponytail status' },
+    { step_index: 1, type: 'SYSTEM_MESSAGE', source: 'SYSTEM_SDK', content: 'PONYTAIL MODE ACTIVE' },
+  ]);
+  const out0 = runHook({
+    hookEventName: 'PreInvocation',
+    conversationId: 'conv-f1',
+    invocationNum: 0,
+    lastUserInput: '/ponytail status',
+    transcriptPath: tFresh0,
+  }, ctx.env);
+  assert.equal(getStep(out0).systemMessage, 'PONYTAIL MODE ACTIVE — level: full');
+
+  // Second consecutive /ponytail status turn: [USER_INPUT, SYSTEM_MESSAGE, PLANNER_RESPONSE, USER_INPUT].
+  const tFresh1 = writeTranscript(path.join(ctx.home, 'fresh-1.jsonl'), [
+    { step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: '/ponytail status' },
+    { step_index: 1, type: 'SYSTEM_MESSAGE', source: 'SYSTEM_SDK', content: 'PONYTAIL MODE ACTIVE' },
+    { step_index: 2, type: 'PLANNER_RESPONSE', source: 'MODEL', content: 'Mode is full.' },
+    { step_index: 3, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: '/ponytail status' },
+  ]);
+  const out1 = runHook({
+    hookEventName: 'PreInvocation',
+    conversationId: 'conv-f1',
+    invocationNum: 0,
+    lastUserInput: '/ponytail status',
+    transcriptPath: tFresh1,
+  }, ctx.env);
+  assert.equal(getStep(out1).systemMessage, 'PONYTAIL MODE ACTIVE — level: full');
+
+  // Fresh turn coinciding with a queued [Message]: [PLANNER_RESPONSE, USER_INPUT, SYSTEM_MESSAGE(SYSTEM)].
+  const tQueued = writeTranscript(path.join(ctx.home, 'fresh-queued.jsonl'), [
+    { step_index: 0, type: 'PLANNER_RESPONSE', source: 'MODEL', content: 'Done.' },
+    { step_index: 1, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: '/ponytail status' },
+    { step_index: 2, type: 'SYSTEM_MESSAGE', source: 'SYSTEM', content: '[Message] concurrent reply' },
+  ]);
+  const outQueued = runHook({
+    hookEventName: 'PreInvocation',
+    conversationId: 'conv-f1',
+    invocationNum: 0,
+    lastUserInput: '/ponytail status',
+    transcriptPath: tQueued,
+  }, ctx.env);
+  assert.equal(getStep(outQueued).systemMessage, 'PONYTAIL MODE ACTIVE — level: full');
+
+  // Fail-open cases: omitted, nonexistent, empty file, corrupt JSONL, directory, and POSIX FIFO.
+  const emptyPath = path.join(ctx.home, 'empty.jsonl');
+  fs.writeFileSync(emptyPath, '', 'utf8');
+  const corruptPath = path.join(ctx.home, 'corrupt.jsonl');
+  fs.writeFileSync(corruptPath, '{not json\nstill broken\n', 'utf8');
+
+  const failOpenPaths = [undefined, path.join(ctx.home, 'missing.jsonl'), emptyPath, corruptPath, ctx.home];
+  if (process.platform !== 'win32') {
+    const fifoPath = path.join(ctx.home, 'transcript.fifo');
+    const mk = spawnSync('mkfifo', [fifoPath], { encoding: 'utf8' });
+    if (mk.status === 0) failOpenPaths.push(fifoPath);
+  }
+
+  for (const transcriptPath of failOpenPaths) {
+    const payload = {
+      hookEventName: 'PreInvocation',
+      conversationId: 'conv-f1',
+      invocationNum: 0,
+      lastUserInput: '/ponytail status',
+    };
+    if (transcriptPath !== undefined) payload.transcriptPath = transcriptPath;
+    const out = runHook(payload, ctx.env);
+    assert.equal(getStep(out).systemMessage, 'PONYTAIL MODE ACTIVE — level: full');
+  }
+
+  // Symlink pointing to a regular wakeup transcript still suppresses wakeup.
+  const wakeupTarget = writeTranscript(path.join(ctx.home, 'wakeup-target.jsonl'), [
+    { step_index: 0, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: '/ponytail ultra' },
+    { step_index: 1, type: 'PLANNER_RESPONSE', source: 'MODEL', content: 'Done.' },
+    { step_index: 2, type: 'SYSTEM_MESSAGE', source: 'SYSTEM', content: '[Message] wakeup' },
+  ]);
+  const wakeupLink = path.join(ctx.home, 'wakeup-link.jsonl');
+  try {
+    fs.symlinkSync(wakeupTarget, wakeupLink, 'file');
+    const outLink = runHook({
+      hookEventName: 'PreInvocation',
+      conversationId: 'conv-f1',
+      invocationNum: 0,
+      lastUserInput: '/ponytail ultra',
+      transcriptPath: wakeupLink,
+    }, ctx.env);
+    assert.deepEqual(outLink, {});
+  } catch (error) {
+    if (!(process.platform === 'win32' && error.code === 'EPERM')) throw error;
+  }
+});
+
+test('PreInvocation handles >256 KiB transcripts with multi-byte UTF-8 lines across the tail boundary', () => {
+  const ctx = makeEnv('pre-invocation-large');
+  const largePath = path.join(ctx.home, 'large.jsonl');
+
+  // Build >300 KiB of multi-byte UTF-8 lines so (size - 256 KiB) lands inside a line/codepoint.
+  const entries = [];
+  const utf8Chunk = 'Жёлтый тест — проверка границы хвоста 🚀 '.repeat(40);
+  for (let i = 0; i < 160; i++) {
+    entries.push({ step_index: i, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: utf8Chunk });
+  }
+  entries.push({ step_index: 160, type: 'PLANNER_RESPONSE', source: 'MODEL', content: 'Finished.' });
+  entries.push({ step_index: 161, type: 'SYSTEM_MESSAGE', source: 'SYSTEM', content: '[Message] subagent reply' });
+
+  writeTranscript(largePath, entries);
+  assert.ok(fs.statSync(largePath).size > 300 * 1024, 'fixture transcript should exceed 300 KiB');
+
+  // Case A: tail ends with PLANNER_RESPONSE + SYSTEM_MESSAGE -> wakeup ignored.
+  const wakeup = runHook({
+    hookEventName: 'PreInvocation',
+    conversationId: 'conv-large',
+    invocationNum: 0,
+    lastUserInput: '/ponytail ultra',
+    transcriptPath: largePath,
+  }, ctx.env);
+  assert.deepEqual(wakeup, {});
+
+  // Case B: append fresh USER_INPUT + SYSTEM_MESSAGE -> command executes normally.
+  fs.appendFileSync(
+    largePath,
+    JSON.stringify({ step_index: 62, type: 'USER_INPUT', source: 'USER_EXPLICIT', content: '/ponytail ultra' }) + '\n' +
+    JSON.stringify({ step_index: 63, type: 'SYSTEM_MESSAGE', source: 'SYSTEM_SDK', content: 'ctx' }) + '\n',
+    'utf8'
+  );
+  const fresh = runHook({
+    hookEventName: 'PreInvocation',
+    conversationId: 'conv-large',
+    invocationNum: 0,
+    lastUserInput: '/ponytail ultra',
+    transcriptPath: largePath,
+  }, ctx.env);
+  assert.match(getStep(fresh)?.systemMessage || '', /PONYTAIL MODE CHANGED — level: ultra/);
 });
