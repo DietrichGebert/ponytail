@@ -63,7 +63,13 @@ const shared = distinct.length === 1 ? distinct[0] : null;
 if (shared && process.env.GITHUB_REF_TYPE === 'tag') {
   const tag = process.env.GITHUB_REF_NAME || '';
   const tagVersion = tag.replace(/^v/, '');
-  if (PINNED_SEMVER.test(tagVersion) && tagVersion !== shared) {
+  if (!PINNED_SEMVER.test(tagVersion)) {
+    // The publish workflow runs on every `v*` tag, so a tag that is not a
+    // pinned X.Y.Z semver must fail here instead of slipping past the
+    // comparison below.
+    console.error(`release tag ${tag} is not a pinned X.Y.Z semver; tag the release as v${shared}`);
+    failed = true;
+  } else if (tagVersion !== shared) {
     console.error(`release tag ${tag} does not match version ${shared}; bump the version files before tagging`);
     failed = true;
   }
