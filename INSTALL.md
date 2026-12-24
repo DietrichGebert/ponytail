@@ -2,7 +2,7 @@
 
 Pick your agent below. Not listed? Most agents read [`AGENTS.md`](AGENTS.md): copy it into your project, or ask your agent to install [`skills/ponytail/SKILL.md`](skills/ponytail/SKILL.md) as a skill. Which files map to which agent: [Agent portability](docs/agent-portability.md).
 
-The Claude Code and Codex plugins (and the Cursor hooks) run two tiny Node.js lifecycle hooks, so `node` needs to be on your PATH (note for Nix/nvm users: it must be on the non-interactive shell's PATH). If it isn't, the skills still work, but every hook call shows a harmless `node: command not found` error; installing Node (or putting it on that PATH) makes it go away.
+The Claude Code, Codex, and Antigravity CLI plugins (and the Cursor hooks) run tiny Node.js lifecycle hooks, so `node` needs to be on your PATH (note for Nix/nvm users: it must be on the non-interactive shell's PATH). If it isn't, the skills still work, but every hook call shows a harmless `node: command not found` error; installing Node (or putting it on that PATH) makes it go away.
 
 ## Claude Code
 
@@ -118,7 +118,13 @@ For full plugin-tier support (automatic mode activation + ruleset injection on e
 agy plugin install https://github.com/DietrichGebert/ponytail
 ```
 
-Installs the skills, and Antigravity turns the `/ponytail` commands into skills as well, so you [call them as slash commands](https://www.antigravity.google/docs/skills#slash-command-conversion) such as `/ponytail-review`. No lifecycle hooks, so levels don't persist. For the always-on ruleset, copy [`AGENTS.md`](AGENTS.md) into your project; Antigravity [reads it as workspace rules](https://www.antigravity.google/docs/rules). Install verified with Antigravity CLI 1.3.3.
+Installs the skills, converts the `/ponytail` commands into [slash commands](https://www.antigravity.google/docs/skills#slash-command-conversion) such as `/ponytail-review`, and runs native lifecycle hooks from [`hooks.json`](hooks.json) and [`hooks/antigravity-hook.js`](hooks/antigravity-hook.js) (requires `node` on `PATH`, as noted above):
+
+- `SessionStart` activates your default level (`PONYTAIL_DEFAULT_MODE`, `~/.config/ponytail/config.json`, or `full`), injects the ruleset and codebase map, and shows a short `user_markdown` status line (respects `PONYTAIL_QUIET_STARTUP` and `PONYTAIL_HIDE_STATUS`).
+- `PreInvocation` (on `invocationNum === 0` only) handles `/ponytail [lite|full|ultra|off|status|default <mode>]` plus `stop ponytail` / `normal mode`, isolating per-session state by `conversationId` in `PLUGIN_DATA` (falling back to `~/.config/ponytail/agy-modes`).
+- `PreToolUse` (`matcher: "invoke_subagent"`) propagates mode overrides, `off`, and `PONYTAIL_SUBAGENT_MATCHER` filtering to subagents, since subagents fire their own `SessionStart` in Antigravity.
+
+For instruction-only mode or Antigravity IDE without hooks, copy [`AGENTS.md`](AGENTS.md) into your project; Antigravity [reads it as workspace rules](https://www.antigravity.google/docs/rules). Verified with Antigravity CLI 1.6.3.
 
 ## Hermes Agent
 
@@ -237,4 +243,4 @@ Jules (Google) reads `AGENTS.md` from the repository root, which this repo ships
 | Cursor hooks | `node scripts/cursor-hooks.js uninstall` (add `--project` for a project-level install); removes only ponytail's entries from `hooks.json` |
 | Cursor rule / Windsurf / Cline / Qoder / etc. | Delete the copied rule file |
 
-These remove the plugin's own files. They leave behind a small amount of state ponytail writes outside the plugin folder: the mode flag (`~/.claude/.ponytail-active`, or `~/.cursor/.ponytail-active` for Cursor), `~/.config/ponytail/config.json`, the statusline script copy (`~/.claude/ponytail-statusline.sh` or `.ps1`), ponytail's entries in `~/.cursor/hooks.json`, and (if you accepted the setup nudge) a `statusLine` entry in `~/.claude/settings.json`. Until they are removed, the statusline badge keeps showing the last mode. Run `node scripts/uninstall.js` to clean those up too. **Run it before the host remove command above**: the script is itself a plugin file, so removing the plugin first deletes it (or run it from a separate clone of this repo). It only removes the statusLine entry if it points at ponytail's own script, so a statusline you set up yourself is left untouched.
+These remove the plugin's own files. They leave behind a small amount of state ponytail writes outside the plugin folder: the mode flag (`~/.claude/.ponytail-active`, or `~/.cursor/.ponytail-active` for Cursor), `~/.config/ponytail/config.json`, the Antigravity fallback mode directory (`~/.config/ponytail/agy-modes`), the statusline script copy (`~/.claude/ponytail-statusline.sh` or `.ps1`), ponytail's entries in `~/.cursor/hooks.json`, and (if you accepted the setup nudge) a `statusLine` entry in `~/.claude/settings.json`. Until they are removed, the statusline badge keeps showing the last mode. Run `node scripts/uninstall.js` to clean those up too. **Run it before the host remove command above**: the script is itself a plugin file, so removing the plugin first deletes it (or run it from a separate clone of this repo). It only removes the statusLine entry if it points at ponytail's own script, so a statusline you set up yourself is left untouched.

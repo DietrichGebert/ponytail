@@ -9,7 +9,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { getConfigPath, getClaudeDir, getQoderDir } = require('../hooks/ponytail-config');
+const { getConfigDir, getConfigPath, getClaudeDir, getQoderDir } = require('../hooks/ponytail-config');
 const cursorHooks = require('./cursor-hooks');
 
 const STATUSLINE_SCRIPT = /(?:^|[\s"'\\/])ponytail-statusline\.(?:sh|ps1)(?=$|[\s"'])/;
@@ -35,6 +35,11 @@ for (const dir of [path.join(getClaudeDir(), 'ponytail-modes'), path.join(os.hom
 }
 removeIfExists(path.join(process.env.CODEBUDDY_CONFIG_DIR || path.join(os.homedir(), '.codebuddy'), '.ponytail-active'), 'CodeBuddy mode flag');
 removeIfExists(path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'opencode', '.ponytail-active'), 'OpenCode mode flag');
+const agyModesDir = path.join(getConfigDir(), 'agy-modes');
+if (fs.existsSync(agyModesDir)) {
+  fs.rmSync(agyModesDir, { recursive: true, force: true });
+  console.log(`Removed Antigravity mode flags: ${agyModesDir}`);
+}
 removeIfExists(getConfigPath(), 'config file');
 // Statusline script copies the activate hook keeps in the config dir (#1032).
 for (const name of ['ponytail-statusline.sh', 'ponytail-statusline.ps1']) {
