@@ -28,3 +28,17 @@ assert.ok(!/NOTICE|asking|leaked|outside/.test(map), map);
 assert.ok(map.includes('src/: Foo, Bar, baz'), map);
 assert.ok(map.includes('self.helper'), map);
 fs.rmSync(dir, { recursive: true, force: true });
+
+// In a git repo, tracked dot-folders are skipped as the walk skips them.
+const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'ponytail-map-'));
+fs.mkdirSync(path.join(repo, '.refs', 'lib'), { recursive: true });
+fs.mkdirSync(path.join(repo, 'src'));
+fs.writeFileSync(path.join(repo, '.refs', 'lib', 'index.js'), 'export function thirdParty() {}\n');
+fs.writeFileSync(path.join(repo, 'src', 'strings.js'), 'export function slugify(s) { return s }\n');
+const git = (...args) => require('child_process').execFileSync('git', args, { cwd: repo });
+git('init', '-q');
+git('add', '-A');
+const tracked = buildMap(repo);
+assert.ok(tracked.includes('src/: slugify'), tracked);
+assert.ok(!/thirdParty/.test(tracked), tracked);
+fs.rmSync(repo, { recursive: true, force: true });
