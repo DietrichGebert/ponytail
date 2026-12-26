@@ -1740,3 +1740,32 @@ test('an append between the scan and ledger write keeps turns and usage on one s
   run();
   assert.deepEqual(rows().map(r => [+r.tokens_total, +r.turns]), [[2220, 1], [1110, 1]]);
 });
+
+test('restore reuses cached counters for an imported session and rescans if its receipt disappears', async t => {
+  const { write, rows, dir, board } = fixture(t);
+  const source = write('aaaa', parent);
+  const workerFile = write('aaaa/subagents/agent-worker', [prompt('01:00', 'Work'), priced('02:00', 'worker', 31)]);
+  run();
+  const [{ key, import_usage }] = rows();
+  const receipt = path.join(dir, 'import-usage', import_usage.slice(3) + '.json');
+  const old = new Date(Date.now() - 10_000);
+  for (const f of [source, workerFile, receipt]) fs.utimesSync(f, old, old);
+  const projects = path.dirname(path.dirname(source));
+  await board();
+
+  const open = fs.openSync;
+  let opened = 0;
+  const spy = t.mock.method(fs, 'openSync', (target, ...args) => {
+    if (typeof target === 'string' && target.startsWith(projects)) opened++;
+    return open(target, ...args);
+  });
+  const cached = await require('../hooks/band/threads').indexThreads(dir, projects, { key, restore: true });
+  spy.mock.restore();
+  assert.equal(opened, 0);
+  assert.deepEqual(cached.agents.map(w => [w.id, w.tokens]), [['worker', 31]]);
+
+  fs.unlinkSync(receipt);
+  const afterUnlink = await require('../hooks/band/threads').indexThreads(dir, projects, { key, restore: true });
+  assert.equal(afterUnlink.agents[0].started, null);
+  assert.equal(afterUnlink.agents[0].logUsage?.tokens, 31);
+});

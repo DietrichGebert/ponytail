@@ -1113,6 +1113,87 @@ test('resume matches the remaining tokens and time before a late worker in eithe
   assert.deepEqual((await restore()).map(w => [w.id, w.tokens]), [['z', 31]]);
 });
 
+test('restore reuses cached session counters when transcripts and receipts are unchanged, and rescans when they change', async t => {
+  const { indexThreads } = require('../hooks/band/threads');
+  const dir = tempDir(t), projects = path.join(dir, 'projects'), folder = path.join(projects, 'shop');
+  const sub = path.join(folder, 'chat', 'subagents'), key = 'chat-1';
+  fs.mkdirSync(sub, { recursive: true });
+  const log = (id, start, end, tokens) => [
+    { type: 'user', timestamp: '2026-10-01T10:' + start + 'Z' },
+    { type: 'assistant', timestamp: '2026-10-01T10:' + end + 'Z', message: { id, model: 'test', usage: { input_tokens: tokens } } },
+  ].map(r => JSON.stringify(r)).join('\n');
+  const main = path.join(folder, 'chat.jsonl');
+  const workerA = path.join(sub, 'agent-a.jsonl');
+  fs.writeFileSync(main, log('main', '00:00', '03:00', 100));
+  fs.writeFileSync(workerA, log('work', '01:00', '02:00', 31));
+  const old = new Date(Date.now() - 10_000);
+  fs.utimesSync(main, old, old);
+  fs.utimesSync(workerA, old, old);
+  fs.writeFileSync(path.join(dir, 'shop.csv'), [CSV_HEADER, boardRow(key).replace('5.0,100', '4.0,131')].join('\n'));
+  await indexThreads(dir, projects);
+
+  // With unchanged logs and a fresh board-threads.json, restore must not open any transcript file.
+  const open = fs.openSync;
+  let opened = 0;
+  const spy = t.mock.method(fs, 'openSync', (target, ...args) => {
+    if (typeof target === 'string' && target.startsWith(projects)) opened++;
+    return open(target, ...args);
+  });
+  const cached = await indexThreads(dir, projects, { key, restore: true });
+  spy.mock.restore();
+  assert.equal(opened, 0);
+  assert.deepEqual(cached.agents.map(w => [w.id, w.tokens]), [['a', 31]]);
+
+  // Adding a second worker log invalidates the cached stamp and triggers a rescan.
+  const workerB = path.join(sub, 'agent-b.jsonl');
+  fs.writeFileSync(workerB, log('extra', '02:00', '02:30', 10));
+  const refreshed = await indexThreads(dir, projects, { key, restore: true });
+  assert.deepEqual(refreshed.agents.map(w => w.id).sort(), ['a', 'b']);
+  assert.equal(refreshed.agents.find(w => w.id === 'b').logUsage?.tokens, 10);
+
+  // Deleting that worker log invalidates the stamp again and clears its log usage.
+  fs.unlinkSync(workerB);
+  const afterDelete = await indexThreads(dir, projects, { key, restore: true });
+  assert.equal(afterDelete.agents.find(w => w.id === 'b').logUsage, null);
+  assert.equal(afterDelete.agents.find(w => w.id === 'b').tokens, null);
+});
+
+test('a cold restore serializes each saved trace once however many workers the chat has', async t => {
+  const { indexThreads } = require('../hooks/band/threads');
+  const dir = tempDir(t), projects = path.join(dir, 'projects'), folder = path.join(projects, 'shop');
+  const sub = path.join(folder, 'chat', 'subagents'), key = 'chat-1', turns = 20, workers = 20, workerTurns = 5;
+  fs.mkdirSync(sub, { recursive: true });
+  const at = s => new Date(Date.UTC(2026, 9, 1, 10) + s * 1000).toISOString();
+  const jsonl = records => records.map(r => JSON.stringify(r)).join('\n');
+  const main = [];
+  for (let i = 0; i < turns; i++) {
+    main.push({ type: 'user', uuid: 'u' + i, timestamp: at(i * 60), message: { content: 'turn ' + i } });
+    main.push({ type: 'assistant', timestamp: at(i * 60 + 5), message: { id: 'm' + i, model: 'test', usage: { input_tokens: 10 } } });
+  }
+  fs.writeFileSync(path.join(folder, 'chat.jsonl'), jsonl(main));
+  for (let w = 0; w < workers; w++) {
+    const log = [];
+    for (let i = 0; i < workerTurns; i++) {
+      const start = (w * workerTurns + i) * 30;
+      log.push({ type: 'user', isSidechain: true, agentId: 'w' + w, uuid: `w${w}-${i}`, timestamp: at(start) });
+      log.push({ type: 'assistant', isSidechain: true, agentId: 'w' + w, timestamp: at(start + 3), message: { id: `w${w}-${i}`, model: 'test', usage: { input_tokens: 5 } } });
+    }
+    fs.writeFileSync(path.join(sub, `agent-w${w}.jsonl`), jsonl(log));
+  }
+  fs.writeFileSync(path.join(dir, 'shop.csv'), [CSV_HEADER, boardRow(key)].join('\n'));
+
+  const stringify = JSON.stringify;
+  let serialized = 0;
+  const spy = t.mock.method(JSON, 'stringify', function (value, ...rest) {
+    if (Array.isArray(value?.anchors) && Array.isArray(value?.times)) serialized++;
+    return stringify.call(this, value, ...rest);
+  });
+  const restored = await indexThreads(dir, projects, { key, restore: true });
+  spy.mock.restore();
+  assert.equal(restored.agents.length, workers);
+  assert.ok(serialized <= 2 * (turns + workers * workerTurns), `serialized ${serialized} traces`);
+});
+
 test('a rounded ledger keeps both completed workers and a delayed save cannot erase the second', async t => {
   const { indexThreads } = require('../hooks/band/threads');
   const dir = tempDir(t), projects = path.join(dir, 'projects'), file = path.join(dir, 'shop.csv');
