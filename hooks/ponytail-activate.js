@@ -87,8 +87,8 @@ function activate(mode) {
     // plugin version that has since been deleted. Only absolute paths are checked,
     // so ~ or $HOME forms are never mistaken for missing files.
     const ref = statusCommand &&
-      statusCommand.match(/"([^"]*ponytail-statusline\.(?:sh|ps1))"|(\S*ponytail-statusline\.(?:sh|ps1))/);
-    const refPath = ref ? (ref[1] || ref[2]) : null;
+      statusCommand.match(/(["'])([^"']*ponytail-statusline\.(?:sh|ps1))\1|(\S*ponytail-statusline\.(?:sh|ps1))/);
+    const refPath = ref ? (ref[2] || ref[3]) : null;
     // isShellSafe keeps quotes, newlines and shell metacharacters from
     // settings.json out of the model context.
     // On Windows only drive-letter or UNC paths count: a Git Bash path such as
