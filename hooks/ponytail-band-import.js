@@ -108,6 +108,7 @@ function slim(r) {
 function readRecords(file, source) {
   const out = [];
   const take = line => {
+    if (line.charCodeAt(0) === 0xFEFF) line = line.slice(1);
     if (!line.startsWith('{')) return;
     try {
       const record = JSON.parse(line);
