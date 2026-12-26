@@ -75,6 +75,18 @@ test('a level switch while opening the flag still yields the selected mode', (t)
   assert.equal(readModeFlag(file), 'ultra');
 });
 
+// Node 22.16 (libuv 1.49) on Windows reports dev 0 for a path and the real volume for a descriptor.
+test('a path stat without a device number still reads the mode flag', (t) => {
+  const { readModeFlag, writeModeFlag } = require('../hooks/ponytail-config');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ponytail-dev-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, '.ponytail-active');
+  writeModeFlag(file, 'ultra');
+  const lstat = fs.lstatSync;
+  t.mock.method(fs, 'lstatSync', (...args) => Object.assign(lstat(...args), { dev: 0n }));
+  assert.equal(readModeFlag(file), 'ultra');
+});
+
 // Read inside each case so a missing/malformed file fails as a clean assertion,
 // not a load-time crash.
 function commandHooks() {

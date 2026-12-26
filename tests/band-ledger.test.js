@@ -97,6 +97,19 @@ test('a failed token write releases the unfinished claim', t => {
   upsertLedger(file, HEADER, 'two', 'two,keep');
 });
 
+test('a path stat without a device number still reclaims an empty lock', t => {
+  const file = path.join(tempDir(t), 'shop.csv');
+  const write = t.mock.method(fs, 'writeSync', () => { throw new Error('token write failed'); });
+  assert.throws(() => upsertLedger(file, HEADER, 'one', 'one,keep'), /token write failed/);
+  write.mock.restore();
+  const stat = fs.statSync;
+  t.mock.method(fs, 'statSync', (...args) => {
+    const found = stat(...args);
+    return found && Object.assign(found, { dev: 0 });
+  });
+  upsertLedger(file, HEADER, 'two', 'two,keep');
+});
+
 test('atomic replacement preserves the existing ledger mode under a stricter umask', { skip: process.platform === 'win32' }, t => {
   const file = path.join(tempDir(t), 'shop.csv');
   fs.writeFileSync(file, 'old\n');

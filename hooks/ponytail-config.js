@@ -46,7 +46,8 @@ function readModeFlag(file) {
     if (!opened.isFile() || opened.size > MAX_MODE_BYTES) return null;
     // Windows has no O_NOFOLLOW. A concurrent rename can publish a new regular flag.
     if (!fs.constants.O_NOFOLLOW) {
-      const matches = stat => stat.isFile() && stat.dev === opened.dev && stat.ino === opened.ino;
+      // shortcut: libuv 1.49 reports dev 0 for a path on Windows, so ino alone decides there; drop when Node 22.16 is gone.
+      const matches = stat => stat.isFile() && (stat.dev === opened.dev || !stat.dev) && stat.ino === opened.ino;
       if (!matches(entry) && !matches(fs.lstatSync(file, { bigint: true }))) return null;
     }
     const bytes = Buffer.alloc(MAX_MODE_BYTES + 1);

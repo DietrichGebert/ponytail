@@ -126,7 +126,7 @@ function withSharedLock(lock, deadline, starts, fn) {
           // act after publishing a token is to sweep our temp before reading the CSV.
           return fn(() => {
             const current = fs.statSync(lock, { throwIfNoEntry: false });
-            return current?.dev === stat.dev && current.ino === stat.ino && readLock(lock) === '';
+            return !!current && (!current.dev || current.dev === stat.dev) && current.ino === stat.ino && readLock(lock) === '';
           });
         }
         const match = /^(\d+):(\d+):(\d+)\n?$/.exec(contents);
