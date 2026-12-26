@@ -251,7 +251,8 @@ function ledgerRows(csv) {
     // Old writers left bare CRs in titles. Only CRLF is a record terminator.
     const end = c === '\n' && csv[i - 1] === '\r' ? i - 1 : i;
     const row = csv.slice(start, end);
-    if (row && !row.startsWith('key,')) rows.push(row);
+    // A spreadsheet-exported header can quote every field: "key","started",...
+    if (row && !/^"?key"?\s*,/.test(row)) rows.push(row);
     start = i + 1;
   }
   return rows;
