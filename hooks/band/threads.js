@@ -63,7 +63,7 @@ function origin(file, id) {
         const line = bytes.toString('utf8', start, end);
         start = end + 1;
         let r;
-        try { r = JSON.parse(line); } catch { continue; }
+        try { r = JSON.parse(line.charCodeAt(0) === 0xFEFF ? line.slice(1) : line); } catch { continue; }
         if (!r || r.isSidechain || (r.sessionId && r.sessionId !== id)) continue;
         if (typeof r.parentSessionId === 'string' && r.parentSessionId !== id) info.parent = r.parentSessionId;
         if (!startsTurn(r)) continue;
