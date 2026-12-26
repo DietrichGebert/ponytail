@@ -54,11 +54,13 @@ export function parsePonytailCommand(text, defaultMode = DEFAULT_MODE, currentMo
     return { type: "set-mode", mode: fallback === "off" ? "full" : fallback };
   }
 
-  const [primary, secondary] = normalizedText.split(/\s+/);
+  const parts = normalizedText.split(/\s+/);
+  const [primary, secondary] = parts;
 
   if (primary === "status") return { type: "status" };
 
   if (primary === "default") {
+    if (parts.length > 2) return { type: "invalid", reason: "invalid-default-mode" };
     // ponytail: a default must be a runtime level; review is session-only (#377).
     const mode = normalizeMode(secondary);
     return mode ? { type: "set-default", mode } : { type: "invalid", reason: "invalid-default-mode" };
@@ -75,20 +77,28 @@ export default function ponytailExtension(pi) {
   let configuredDefaultMode = getDefaultMode();
   let hideStatus = getHideStatus();
   let isActive = false;
+  let statusVisible = false;
   let lastCtx = null;
 
   // -- Status bar --
   function syncStatus(ctx) {
     if (ctx) lastCtx = ctx;
     const c = ctx || lastCtx;
-    // ponytail: hide the indicator but keep the ruleset active (#324).
-    if (hideStatus) return;
     if (!c?.ui?.setStatus) return;
+    // ponytail: hide the indicator but keep the ruleset active (#324).
+    if (hideStatus) {
+      if (statusVisible) {
+        c.ui.setStatus("ponytail", undefined);
+        statusVisible = false;
+      }
+      return;
+    }
     // ponytail: try/catch guards against pi-web theme proxy throwing before initTheme
     let theme;
     try { theme = c.ui.theme; if (!theme?.fg) return; } catch { return; }
     if (currentMode === "off") {
       c.ui.setStatus("ponytail", undefined);
+      statusVisible = false;
       return;
     }
     const levelIcons = { lite: "🌿", full: "⚡", ultra: "🔥" };
@@ -96,6 +106,7 @@ export default function ponytailExtension(pi) {
     const label = currentMode.toUpperCase();
     const indicator = isActive ? theme.fg("accent", "●") : theme.fg("dim", "○");
     c.ui.setStatus("ponytail", indicator + " 🐴 " + theme.fg("muted", "ponytail: ") + theme.fg("text", icon + " " + label));
+    statusVisible = true;
   }
 
   const setMode = (mode, ctx) => {

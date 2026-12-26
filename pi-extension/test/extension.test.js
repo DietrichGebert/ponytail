@@ -365,3 +365,33 @@ test("/ponytail autocompletes modes, commands and default <mode>", () => {
     assert.notEqual(parsePonytailCommand(value).type, "invalid", `Enter on "${value}" must run a valid command`);
   }
 });
+
+test("parsePonytailCommand rejects trailing arguments on default", () => {
+  assert.deepEqual(parsePonytailCommand("default full extra"), {
+    type: "invalid",
+    reason: "invalid-default-mode",
+  });
+  assert.deepEqual(parsePonytailCommand("default full"), {
+    type: "set-default",
+    mode: "full",
+  });
+});
+
+test("hideStatus clears previously rendered status indicator on session reload", async () => withTempConfig(async () => {
+  const { events } = createPiHarness();
+  const statusCalls = [];
+  const ctx = createCommandContext({
+    ui: {
+      notify() {},
+      setStatus(key, val) { statusCalls.push([key, val]); },
+      theme: { fg: (_k, s) => s },
+    },
+  });
+
+  await events.get("session_start")({ reason: "startup" }, ctx);
+  assert.ok(statusCalls.some(([k, v]) => k === "ponytail" && typeof v === "string"));
+
+  process.env.PONYTAIL_HIDE_STATUS = "1";
+  await events.get("session_start")({ reason: "reload" }, ctx);
+  assert.deepEqual(statusCalls.at(-1), ["ponytail", undefined]);
+}));
