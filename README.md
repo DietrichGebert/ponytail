@@ -207,6 +207,16 @@ Only install ponytail from `DietrichGebert/ponytail` on GitHub or `@dietrichgebe
 
 Commands need a skill-capable host (Claude Code, Codex, Devin CLI, OpenCode, Gemini, Antigravity CLI, pi, Hermes Agent, Qoder, Grok Build). In Codex CLI and the IDE extension they're skills under the plugin's namespace; invoke with `$ponytail:ponytail-review`. Cursor with the [hooks](INSTALL.md#cursor) gets `/ponytail` level switching only, typed as a plain message. The instruction-only adapters (Cursor's rule file, Windsurf, Cline, Copilot, Kiro, Antigravity's `AGENTS.md` fallback) load the always-on ruleset without the commands.
 
+## Development checks
+
+Before opening a pull request, run the test command from the repository root:
+
+```bash
+npm test
+```
+
+This runs the root Node.js test suite and the `pi-extension` test suite. For behavior changes, add or update a focused regression test and include the checks you ran in the pull request description.
+
 ## FAQ
 
 **Does it need a config file?**
