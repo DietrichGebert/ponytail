@@ -2,6 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
+const { createHash } = require('node:crypto');
 const { startsTurn, human, fromSdk, projectOf, workerLogs, workerStats, workerReceipt, paidReplies, tokenCount, combinedMessages, collectToolWaits } = require('../ponytail-band-import');
 const { updateLedger, importUsageRef } = require('./ledger');
 
@@ -290,6 +291,93 @@ function fitWorkers(agents, task, imported, completedOnly) {
   }
 }
 
+// Hash a file's size and mtime, plus its bytes when touched near scanTime to avoid same-tick races.
+function fileTag(filePath, stat, scanTime) {
+  const tag = `${stat.size}:${stat.mtimeMs}`;
+  if (stat.mtimeMs < scanTime - 2000) return tag;
+  let fd;
+  try {
+    fd = fs.openSync(filePath, 'r');
+    const hash = createHash('sha256');
+    if (stat.size <= 65536) {
+      const buf = Buffer.allocUnsafe(stat.size);
+      const n = stat.size ? fs.readSync(fd, buf, 0, stat.size, 0) : 0;
+      hash.update(buf.subarray(0, n));
+    } else {
+      const buf = Buffer.allocUnsafe(2048);
+      const head = fs.readSync(fd, buf, 0, 1024, 0);
+      const tail = fs.readSync(fd, buf, 1024, 1024, stat.size - 1024);
+      hash.update(buf.subarray(0, head)).update(buf.subarray(1024, 1024 + tail));
+    }
+    return `${tag}:${hash.digest('hex')}`;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+function sessionFilesHash(id, sources, task, scanTime) {
+  const hash = createHash('sha256');
+  hash.update(JSON.stringify([task.key, task.totals, task.level, importUsageRef(task.raw)]));
+  for (const folder of [...(sources || [])].sort()) {
+    hash.update('\0folder:' + folder);
+    const main = path.join(folder, id + '.jsonl');
+    const mainStat = fs.lstatSync(main, { throwIfNoEntry: false });
+    if (mainStat?.isFile()) {
+      const tag = fileTag(main, mainStat, scanTime);
+      if (!tag) return null;
+      hash.update('\0main:' + tag);
+    }
+    const session = path.join(folder, id), sub = path.join(session, 'subagents');
+    if (!fs.lstatSync(session, { throwIfNoEntry: false })?.isDirectory() ||
+        !fs.lstatSync(sub, { throwIfNoEntry: false })?.isDirectory()) continue;
+    const files = entries(sub)
+      .filter(e => e.isFile() && /^agent-([\w-]+)\.(meta\.json|jsonl)$/.test(e.name))
+      .map(e => e.name)
+      .sort();
+    for (const name of files) {
+      const full = path.join(sub, name);
+      const stat = fs.lstatSync(full, { throwIfNoEntry: false });
+      if (!stat?.isFile()) continue;
+      const tag = fileTag(full, stat, scanTime);
+      if (!tag) return null;
+      hash.update('\0' + name + ':' + tag);
+    }
+  }
+  return hash.digest('hex');
+}
+
+function receiptsHash(dir, receipts, scanTime) {
+  const hash = createHash('sha256');
+  for (const id of receipts) {
+    const file = path.join(dir, 'import-usage', id + '.json');
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!stat?.isFile()) {
+      hash.update('\0' + id + ':missing');
+      continue;
+    }
+    const tag = fileTag(file, stat, scanTime);
+    if (!tag) return null;
+    hash.update('\0' + id + ':' + tag);
+  }
+  return hash.digest('hex');
+}
+
+function matchesScanStamp(stamp, dir, id, sources, task) {
+  if (typeof stamp !== 'string') return false;
+  const parts = stamp.split(':');
+  if (parts.length !== 3 && parts.length !== 4) return false;
+  const scanTime = Number(parts[0]);
+  if (!Number.isFinite(scanTime)) return false;
+  if (sessionFilesHash(id, sources, task, scanTime) !== parts[1]) return false;
+  const ref = importUsageRef(task.raw);
+  const head = ref?.startsWith('v2.') ? [ref.slice(3)] : [];
+  const extra = parts[3] ? parts[3].split(',') : [];
+  if (!extra.every(id => /^[a-f0-9]{64}$/.test(id))) return false;
+  return receiptsHash(dir, [...head, ...extra], scanTime) === parts[2];
+}
+
 // Scan history only when opening the board or building the first index.
 async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)) {
   const reader = await import('./rows.mjs');
@@ -338,6 +426,11 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     if (live.transcript && path.basename(live.transcript) === current + '.jsonl') visit(path.dirname(live.transcript), current);
     if (!folders.has(current)) folders.set(current, new Set());
   }
+  if (live?.restore && saved?.key === live.key && cached?.[current]?.savedKey === live.key
+      && cached[current].savedTotals === saved.totals
+      && matchesScanStamp(cached[current].scanStamp, dir, current, folders.get(current), saved)) {
+    return cached[current];
+  }
   for (const [id, sources] of folders) {
     const task = wanted.get(id) || wanted.get(id.slice(0, 8));
     if (!task) continue;
@@ -358,6 +451,8 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
     // A restore can return one turn at a time. Recheck known historical logs on each full scan.
     const historical = scanAll && prior?.some(w => w.logUsage !== undefined && logs.has(w.id));
     const scanWorkers = logs.size && (!liveSave || hasRef || historical);
+    const scanTime = scanAll && scanWorkers ? Date.now() : 0;
+    const filesHash = scanTime ? sessionFilesHash(id, sources, task, scanTime) : null;
     const booked = scanWorkers && workerReceipt(task, dir, sources, id, liveSave, paidTokens);
     // Without a readable main log, only confirmed live counters can be trusted.
     if (scanWorkers && !booked) logs.clear();
@@ -883,6 +978,15 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
       }
     }
     if (agents.size) info.agents = [...agents.values()];
+    if (filesHash && booked && !booked.unreadable) {
+      const ref = importUsageRef(row);
+      const receipts = booked.receipts ?? (ref?.startsWith('v2.') ? [ref.slice(3)] : []);
+      const receiptHash = receiptsHash(dir, receipts, scanTime);
+      if (receiptHash) {
+        const extra = receipts.slice(1);
+        info.scanStamp = extra.length ? `${scanTime}:${filesHash}:${receiptHash}:${extra.join(',')}` : `${scanTime}:${filesHash}:${receiptHash}`;
+      }
+    }
     found.set(id, info);
   }
   if (full || (live && !live.agentId)) {
@@ -933,6 +1037,7 @@ async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)
         }
       }
       const merged = merge(previous, info);
+      if (!info.scanStamp) delete merged.scanStamp;
       liveWorkers(merged, previous, task, id === current ? live : undefined);
       index[id] = merged;
     }

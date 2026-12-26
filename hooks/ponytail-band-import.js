@@ -383,27 +383,60 @@ function collectToolWaits(waits, turn) {
   }
 }
 
+// Every worker on the board passes the same growing list of saved traces. A trace never changes
+// after it is built, so serialize each one once and index growing arrays incrementally.
+const traceKeys = new WeakMap();
+function traceKey(trace) {
+  let key = traceKeys.get(trace);
+  if (key === undefined) traceKeys.set(trace, key = JSON.stringify(trace));
+  return key;
+}
+
+const traceIndices = new WeakMap();
+function addTrace(trace, known, history) {
+  if (!trace.anchors.length) return;
+  const key = traceKey(trace);
+  if (known.has(key)) return;
+  known.add(key);
+  for (const [id, end] of trace.anchors) {
+    if (!history.has(id)) history.set(id, []);
+    history.get(id).push({ trace, end });
+  }
+}
+
 // Overlap counts for independent agents. Within copies of a turn, subtract the time
 // already seen for its replies, even if a partial copy attributes a whole gap to one ID.
 function unpaidAgentTime(turns, booked = new Map(), savedTraces = [], idleMs = IDLE_MS, sharedWaits) {
-  const history = new Map(), earned = new Map();
-  if (!turns.length) return { earned, history };
+  const earned = new Map();
+  if (!turns.length) return { earned, history: new Map() };
   const claimed = new Map();
-  for (const [id, ranges] of booked) if (ranges) claimed.set(id, ranges.map(r => [...r]));
+  const claimedRanges = id => claimed.has(id) ? claimed.get(id) : booked.get(id) || undefined;
   // A shared reply identifies the common prefix even if each copy omitted different
   // earlier replies. Work after the shared reply may belong to independent agents.
-  const known = new Set();
-  function remember(trace) {
-    if (!trace.anchors.length) return;
-    const key = JSON.stringify(trace);
-    if (known.has(key)) return;
-    known.add(key);
-    for (const [id, end] of trace.anchors) {
-      if (!history.has(id)) history.set(id, []);
-      history.get(id).push({ trace, end });
+  let base;
+  if (Array.isArray(savedTraces)) {
+    base = traceIndices.get(savedTraces);
+    if (!base || savedTraces.length < base.len || (base.len > 0 && savedTraces[base.len - 1] !== base.last)) {
+      base = { len: 0, last: undefined, known: new Set(), history: new Map() };
+      traceIndices.set(savedTraces, base);
+    }
+    for (; base.len < savedTraces.length; base.len++) {
+      base.last = savedTraces[base.len];
+      addTrace(base.last, base.known, base.history);
     }
   }
-  for (const trace of savedTraces) remember(trace);
+  const known = new Set(), localHistory = new Map();
+  function remember(trace) {
+    if (!trace.anchors.length) return;
+    const key = traceKey(trace);
+    if (base?.known.has(key) || known.has(key)) return;
+    known.add(key);
+    for (const [id, end] of trace.anchors) {
+      if (!localHistory.has(id)) localHistory.set(id, []);
+      localHistory.get(id).push({ trace, end });
+    }
+  }
+  if (!base) for (const trace of savedTraces) remember(trace);
   const updates = new Map(), undated = new Map(), waits = new Map();
   for (const turn of turns) {
     remember(turn.trace);
@@ -427,17 +460,20 @@ function unpaidAgentTime(turns, booked = new Map(), savedTraces = [], idleMs = I
         if (to > end) covered.push([Math.max(from, end), to]);
       }
       let latest = end;
-      for (const old of history.get(id) || []) {
-        latest = Math.max(latest, old.end);
-        prefixes.set(old.trace, Math.max(prefixes.get(old.trace) ?? -Infinity, end, old.end));
+      for (const list of [base?.history.get(id), localHistory.get(id)]) {
+        if (!list) continue;
+        for (const old of list) {
+          latest = Math.max(latest, old.end);
+          prefixes.set(old.trace, Math.max(prefixes.get(old.trace) ?? -Infinity, end, old.end));
+        }
       }
-      if (claimed.has(id)) sharedEnd = Math.max(sharedEnd, latest);
+      if (claimedRanges(id)) sharedEnd = Math.max(sharedEnd, latest);
     }
     // A copied reply can share tool work, but another agent's longer wait cannot cover our next reply.
     const through = new Map();
     for (const [id, , to] of intervals) through.set(id, Math.max(through.get(id) ?? sharedEnd, to));
     function cover(id, until) {
-      for (const [from, to] of claimed.get(id) || []) if (from < until) covered.push([from, Math.min(to, until)]);
+      for (const [from, to] of claimedRanges(id) || []) if (from < until) covered.push([from, Math.min(to, until)]);
     }
     for (const id of anchors.keys()) {
       cover(id, through.get(id) ?? sharedEnd);
@@ -459,6 +495,10 @@ function unpaidAgentTime(turns, booked = new Map(), savedTraces = [], idleMs = I
       let at = start;
       const add = until => {
         if (until <= at) return;
+        if (!claimed.has(id)) {
+          const prior = booked.get(id);
+          claimed.set(id, prior ? prior.map(r => [...r]) : []);
+        }
         appendRange(claimed, id, at, until);
         if (booked.get(id) !== null) appendRange(earned, id, at, until);
       };
@@ -488,7 +528,20 @@ function unpaidAgentTime(turns, booked = new Map(), savedTraces = [], idleMs = I
       if (end - prev <= idleMs) book(id, prev, end);
     }
   }
-  return { earned, history };
+  let mergedHistory;
+  return {
+    earned,
+    get history() {
+      if (mergedHistory) return mergedHistory;
+      if (!base) return mergedHistory = localHistory;
+      mergedHistory = new Map();
+      for (const [id, list] of base.history) mergedHistory.set(id, list.slice());
+      for (const [id, list] of localHistory) {
+        mergedHistory.set(id, mergedHistory.has(id) ? mergedHistory.get(id).concat(list) : list.slice());
+      }
+      return mergedHistory;
+    },
+  };
 }
 
 const rangeMs = ranges => ranges.reduce((sum, [from, to]) => sum + to - from, 0);
@@ -518,10 +571,11 @@ function workerLogs(logs, booked, parents) {
   function add(agent, readable, originals) {
     try {
       workers.push(workerLog(logs.get(agent), agent, booked, readable, originals, parents));
-    } catch { /* An unreadable worker cannot block the rest of the board. */ }
+    } catch { if (booked) booked.unreadable = true; /* An unreadable worker cannot block the rest of the board. */ }
   }
   for (const [agent, files] of logs) {
     const readable = workerFiles(files);
+    if (booked && readable.paths.length < files.length) booked.unreadable = true;
     if (!readable.copies.length) continue;
     const ids = new Map(), tools = new Set();
     for (const [index, copy] of readable.copies.entries()) {
@@ -988,14 +1042,18 @@ function workerReceipt({ raw: row, turns, level }, dir, sources, session, liveSa
     }
     return match;
   }
-  let readable = false;
+  let readable = false, unreadable = false;
+  const ref = importUsageRef(row);
+  if (!saved && ref?.startsWith('v2.') && fs.lstatSync(path.join(dir, 'import-usage', ref.slice(3) + '.json'), { throwIfNoEntry: false })?.isFile()) {
+    unreadable = true;
+  }
   for (const folder of sources) {
     const file = path.join(folder, session + '.jsonl');
     let records;
     try {
       if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) continue;
       records = readRecords(file);
-    } catch { continue; }
+    } catch { unreadable = true; continue; }
     readable = true;
     folders.add(path.join(folder, session, 'subagents'));
     if (!saved && !logOnly) legacyCopies.push(records);
@@ -1064,7 +1122,7 @@ function workerReceipt({ raw: row, turns, level }, dir, sources, session, liveSa
   }
   const local = (saved || level === 'import') && folders.size < sources.size ? folders : undefined;
   return { tokens, copied, local, mainTokens, mainMs, cutoffMs, logOnly, timeline: saved || logOnly ? undefined : [],
-    savedError, claimed: main, traces, work: saved?.agentWork, timed, lastReply, counts, measuredZero };
+    savedError, claimed: main, traces, work: saved?.agentWork, timed, lastReply, counts, measuredZero, unreadable, receipts: saved?.receipts };
 }
 
 function sessionStats(records, subagentRecords = [], sessionId = '') {
@@ -1522,6 +1580,7 @@ function readReceipt(raw, dir, session, counted) {
   if (counted) for (const ref of visited) counted.add(ref);
   const timeMatches = verifiedMinutes === totals.minutes;
   const items = [...merged.values()];
+  const receipts = [...visited].filter(r => r.startsWith('v2.')).map(r => r.slice(3));
   if (session && tokens < totals.tokens) {
     const extra = [];
     for (const [id, message] of session.messages) {
@@ -1532,9 +1591,9 @@ function readReceipt(raw, dir, session, counted) {
       output += item[2];
       if (tokens >= totals.tokens) break;
     }
-    if (tokens === totals.tokens && output === totals.output) return { own: savedCost(raw), items: items.concat(extra), agentWork, agentTraces, timeMatches };
+    if (tokens === totals.tokens && output === totals.output) return { own: savedCost(raw), items: items.concat(extra), agentWork, agentTraces, timeMatches, receipts };
   }
-  return { own, items, cursors, tokens, output, agentWork, agentTraces, timeMatches };
+  return { own, items, cursors, tokens, output, agentWork, agentTraces, timeMatches, receipts };
 }
 
 function matchedUsage(messages, billed, prior, target) {
