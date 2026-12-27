@@ -22,6 +22,7 @@ import {
   isCode,
   isSource,
   isTestCommand,
+  taskNotifications,
   legacyTaskKey,
   mainModel,
   markdown,
@@ -81,6 +82,7 @@ const TASK = {
   removed: [],
   openCallers: [],
   tests: { state: 'none' as const },
+  testRuns: [],
 }
 const band = atom({ plugin: 'ponytail', key: 'band' } as const, EMPTY)
 // State kept from an older version of the band lacks newer fields.
@@ -353,6 +355,16 @@ export const register: Register = (on, options) => {
 
   // The first prompt names the task until the session has a sidebar name.
   on('prompt.submit', async ($, e, next) => {
+    // A background test run reports back: its exit code says pass or fail, its output the counts.
+    if (e.origin.kind === 'task-notification') {
+      const runs = (await load($)).testRuns ?? []
+      for (const done of taskNotifications(e.text).filter(n => runs.includes(n.id))) {
+        // shortcut: counts come from the last 256 KB of the output; an unreadable file leaves only pass or fail.
+        const output = done.file ? (await $.fs.read(done.file).catch(() => '')).slice(-262144) : ''
+        const tests = { state: done.failed ? ('fail' as const) : ('pass' as const), ...testCounts(output) }
+        await update($, band, b => ({ ...EMPTY, ...b, tests, testRuns: (b.testRuns ?? []).filter(id => id !== done.id) }))
+      }
+    }
     const text = e.text.trim()
     if (e.origin.kind !== 'plugin' && text !== '' && !text.startsWith('/')) {
       const name = (text.split('\n')[0] ?? '').slice(0, 60)
@@ -367,8 +379,13 @@ export const register: Register = (on, options) => {
     if (e.tool === 'Bash') {
       const ran = await next(e)
       if (ran.deny === undefined && isTestCommand(e.command)) {
-        const tests = { state: ran.isError ? ('fail' as const) : ('pass' as const), ...testCounts(ran.text ?? '') }
-        await update($, band, b => ({ ...b, tests }))
+        const task = (ran.result as { backgroundTaskId?: string } | undefined)?.backgroundTaskId
+        // Backgrounded, the call returns at once: the result comes with the task's notification.
+        if (task) await update($, band, b => ({ ...b, testRuns: [...(b.testRuns ?? []), task] }))
+        else {
+          const tests = { state: ran.isError ? ('fail' as const) : ('pass' as const), ...testCounts(ran.text ?? '') }
+          await update($, band, b => ({ ...b, tests }))
+        }
       }
       return ran
     }

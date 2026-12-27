@@ -17,6 +17,7 @@ import {
   fmtTokens,
   inProject,
   isTestCommand,
+  taskNotifications,
   mainModel,
   markdown,
   metricsSvg,
@@ -337,6 +338,34 @@ describe('metrics', () => {
     expect(testCounts('ok')).toEqual({ passed: undefined, failed: undefined })
   })
 
+  test('Gradle test tasks count as test runs, and compile or lint tasks named after tests do not', () => {
+    for (const run of [
+      './gradlew :features:cart:presentation:test 2>&1',
+      './gradlew :app:test --tests com.example.CartPresenterTest -q',
+      './gradlew :domains:cart:impl:testDebugUnitTest --tests X',
+      "perl -e 'alarm 600; exec @ARGV' ./gradlew -q :app:connectedStagingGlobalDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=com.example.CartTest",
+      'gradle test', './gradlew check', './gradlew clean test',
+    ]) expect([run, isTestCommand(run)]).toEqual([run, true])
+    for (const run of [
+      './gradlew :app:compileStagingGlobalDebugAndroidTestKotlin 2>&1',
+      './gradlew :app:compileStagingGlobalDebugUnitTestKotlin',
+      './gradlew -q :app:ktlintAndroidTestSourceSetCheck',
+      './gradlew ktlintCheck', './gradlew :app:assembleDebug', 'git log --grep test',
+    ]) expect([run, isTestCommand(run)]).toEqual([run, false])
+    expect(testCounts('42 tests completed, 2 failed, 1 skipped\nFAILURE: Build failed')).toEqual({ passed: 39, failed: 2 })
+    expect(testCounts('5 tests completed, 1 failed')).toEqual({ passed: 4, failed: 1 })
+  })
+
+  test('task notifications give each task its output file and whether it failed', () => {
+    const note = (id: string, status: string, code: number) => `<task-notification>\n<task-id>${id}</task-id>\n<output-file>/tmp/${id}.output</output-file>\n<status>${status}</status>\n<summary>Background command "Run tests" completed (exit code ${code})</summary>\n</task-notification>`
+    expect(taskNotifications(`${note('a1', 'completed', 0)}\n${note('b2', 'completed', 1)}\n${note('c3', 'killed', 0)}`)).toEqual([
+      { id: 'a1', file: '/tmp/a1.output', failed: false },
+      { id: 'b2', file: '/tmp/b2.output', failed: true },
+      { id: 'c3', file: '/tmp/c3.output', failed: true },
+    ])
+    expect(taskNotifications('no notification here')).toEqual([])
+  })
+
   test('shows the reuse share only once there is something to share, and a readable time', () => {
     expect(percent(5, 1)).toBe(83)
     expect(percent(0, 1)).toBeUndefined()
@@ -456,6 +485,53 @@ test("another plugin's command runs without the band's hook, so its output is no
 test('the Node helper path keeps the Windows drive or network share', () => {
   expect(ledgerWriterPath('file:///C:/My%20Plugins/band/register.tsx')).toBe('C:/My Plugins/band/ledger.js')
   expect(ledgerWriterPath('file://server/share/My%20Plugins/band/register.tsx')).toBe('//server/share/My Plugins/band/ledger.js')
+})
+
+test('a Gradle test run in the background reports pass or fail and its counts when it is done', async ($, on) => {
+  mock.clock(on)
+  mock.store(on)
+  on('env.get', ($, e) => ({ value: e.name === 'HOME' ? '/home/u' : undefined }))
+  on('session.repo', () => ({ value: { root: '/repo/shop' } }) as never)
+  on('session.id', () => ({ value: 's1' }))
+  on('session.turns', () => ({ value: 1 }))
+  on('session.usage', () => ({ value: { startedAt: 0, cost: { usd: 0.1 } } }) as never)
+  let row = ''
+  on('process.run', ($, e) => {
+    if (e.argv[0] !== 'node') return { value: { exitCode: 1, stdout: '', stderr: '' } } as never
+    const input = JSON.parse(e.init!.stdin!)
+    if (input.read) return { value: { exitCode: 0, stdout: JSON.stringify({ csv: '', changed: false }), stderr: '' } } as never
+    if (input.row) row = input.row
+    return { value: { exitCode: 0, stdout: '', stderr: '' } } as never
+  })
+  const outputs: Record<string, string> = { '/tmp/t1.output': '> Task :app:testDebugUnitTest\n12 tests completed, 3 failed\nFAILURE: Build failed with an exception.' }
+  on('fs.exists', () => ({ value: false }))
+  on('fs.read', ($, e) => (e.path in outputs ? { value: outputs[e.path] } : { deny: 'missing' }) as never)
+  on('fs.list', () => ({ value: [] }))
+  on('fs.write', () => ({ value: undefined }))
+  on('ui.status', () => ({ value: undefined }))
+  on('session.start', ($, e) => ({ cwd: e.cwd }))
+  on('turn.complete', () => ({ text: '' }))
+  on('prompt.submit', ($, e) => ({ text: e.text }) as never)
+  let task = 't1'
+  on('tool.call', { tool: 'Bash' }, () => ({ result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: task }, text: 'Running in the background', isError: false }) as never)
+  const usage = { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
+  const tests = () => parseCsv(row)[0]?.[13]
+  const done = (id: string, code: number) => $.prompt.submit({ text: `<task-notification>\n<task-id>${id}</task-id>\n<output-file>/tmp/${id}.output</output-file>\n<status>completed</status>\n<summary>Background command "Unit tests" completed (exit code ${code})</summary>\n</task-notification>`, wait: false, origin: { kind: 'task-notification' } } as never)
+  await $.session.start({ cwd: '/repo/shop', surface: null } as never)
+  await $.tool.call({ tool: 'Bash', command: './gradlew :app:testDebugUnitTest', run_in_background: true } as never)
+  await $.turn.complete({ answer: '', durationMs: 1000, usage } as never)
+  // Still running: the launch is not a pass.
+  expect(tests()).toBe('not run')
+  await done('t1', 1)
+  await $.turn.complete({ answer: '', durationMs: 1000, usage } as never)
+  expect(tests()).toBe('3 failed')
+  // A quiet passing run (-q prints nothing) still passes, without a count; another task's notification changes nothing.
+  task = 't2'
+  await $.tool.call({ tool: 'Bash', command: './gradlew -q :app:test', run_in_background: true } as never)
+  await done('other', 1)
+  await done('t2', 0)
+  await $.turn.complete({ answer: '', durationMs: 1000, usage } as never)
+  expect(tests()).toBe('passed')
 })
 
 test('a resumed Windows session sends its old totals and both keys to the locked writer', async ($, on) => {

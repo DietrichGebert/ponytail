@@ -71,13 +71,23 @@ export function inProject(file: string, root: string): boolean {
 
 const TEST_CMD = /\b(npm (run )?test|pnpm (run )?test|yarn test|bun test|npx (jest|vitest)|jest|vitest|pytest|python3? -m pytest|go test|cargo test|mvn test|gradle test|rspec|phpunit|dotnet test|node --test|deno test|make test)\b/
 
-export const isTestCommand = (command: string) => TEST_CMD.test(command)
+// Gradle and its wrapper: a task that starts with test (test, testDebugUnitTest) or is connected…AndroidTest or check,
+// as its own word or after a project path (:app:test). compile…UnitTestKotlin and ktlint…Check are not test runs.
+const GRADLE_TEST = /\bgradlew?\b[^|;&\n]*?(?:\s|:)(?:test\w*|connected\w*AndroidTest|check)(?![\w-])/
 
-// Pass and fail counts from common runners: pytest, jest/vitest, cargo, node --test, TAP.
+export const isTestCommand = (command: string) => TEST_CMD.test(command) || GRADLE_TEST.test(command)
+
+// Pass and fail counts from common runners: pytest, jest/vitest, cargo, node --test, TAP, Gradle.
 export function testCounts(output: string): { passed?: number; failed?: number } {
   const num = (re: RegExp) => {
     const m = re.exec(output)
     return m ? Number(m[1]) : undefined
+  }
+  // Gradle prints a total only when tests fail: "10 tests completed, 2 failed, 1 skipped".
+  const gradle = /(\d+) tests? completed, (\d+) failed(?:, (\d+) skipped)?/.exec(output)
+  if (gradle) {
+    const [total, failed, skipped] = [gradle[1], gradle[2], gradle[3]].map(n => Number(n ?? 0))
+    return { passed: Math.max(0, total! - failed! - skipped!), failed }
   }
   return {
     passed: num(/(\d+) (?:passed|passing)\b/) ?? num(/(?:ℹ |# )pass (\d+)/),
@@ -321,4 +331,16 @@ export function webhookRequest(url: string, token: string, sendNames: boolean, r
   // Existing webhook boards update tasks by their original short key.
   const body = JSON.stringify({ ...row, key: legacyTaskKey(row.key), name: sendNames ? row.name : '' })
   return { url: target.href, init: { method: 'POST', headers, body } }
+}
+
+// A background task's notifications: its id, its output file and whether it failed (a non-zero exit code,
+// or a failed or killed status). One prompt can carry several.
+export function taskNotifications(text: string): { id: string, file: string, failed: boolean }[] {
+  return [...text.matchAll(/<task-notification>([\s\S]*?)<\/task-notification>/g)].flatMap(([, body = '']) => {
+    const tag = (name: string) => new RegExp(`<${name}>([^<]*)</${name}>`).exec(body)?.[1]?.trim() ?? ''
+    const id = tag('task-id')
+    if (!id) return []
+    const code = /exit code (-?\d+)/.exec(tag('summary'))?.[1]
+    return [{ id, file: tag('output-file'), failed: /failed|killed/i.test(tag('status')) || (code !== undefined && code !== '0') }]
+  })
 }
