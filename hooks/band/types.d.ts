@@ -30,6 +30,8 @@ export type Band = {
   removed: string[]
   openCallers: string[]
   tests: Tests
+  // Test commands still running in the background: their results come with the task's notification.
+  testRuns?: string[]
   details: boolean
 }
 
