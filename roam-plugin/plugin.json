@@ -1,0 +1,7 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "pirutty.ponytail",
+	"title": "Ponytail",
+	"version": "0.1.0",
+	"description": "Choose a Ponytail level for each session, publish skills and prompt templates, and check for updates."
+}
