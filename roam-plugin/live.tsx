@@ -61,6 +61,17 @@ const descriptions = {
 const label = (v: string) => v.charAt(0).toUpperCase() + v.slice(1);
 function Picker({ data, busy, change }: { data: Status; busy: boolean; change: (cmd: Command) => void }) {
 	const [confirming, confirm] = useState(false);
+	// Base UI focuses the first button once the popover is open; the chosen row takes the focus instead, so the ring
+	// sits on the chosen one and Tab goes on from there.
+	const chosen = useRef<HTMLButtonElement>(null);
+	useEffect(() => {
+		const move = (event: FocusEvent) => {
+			const first = chosen.current?.parentElement?.querySelector<HTMLElement>("[data-first]");
+			if (event.target === first) chosen.current?.focus({ preventScroll: true });
+		};
+		document.addEventListener("focusin", move, true);
+		return () => document.removeEventListener("focusin", move, true);
+	}, []);
 	const available = data.updates.startsWith("Update available");
 	return (
 		<PickerShell
@@ -69,13 +80,13 @@ function Picker({ data, busy, change }: { data: Status; busy: boolean; change: (
 			trigger={
 				<button
 					type="button"
-					className={`${s.chip} ${s[data.mode] ?? ""}`}
+					className={s.chip}
 					title={`Ponytail: ${label(data.mode)}`}
 					aria-label={`Ponytail: ${label(data.mode)}${available ? " · Update available" : ""}`}
 				>
 					<SettingsIcon />
 					<span>
-						Ponytail: {label(data.mode)}
+						Ponytail: <b className={s[data.mode]}>{label(data.mode)}</b>
 						{available ? " · Update available" : ""}
 					</span>
 				</button>
@@ -89,6 +100,8 @@ function Picker({ data, busy, change }: { data: Status; busy: boolean; change: (
 							type="button"
 							key={value}
 							className={s[value]}
+							data-first={value === "off" ? "" : undefined}
+							ref={data.mode === value ? chosen : undefined}
 							aria-pressed={data.mode === value}
 							disabled={busy}
 							onClick={() => {

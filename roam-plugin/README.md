@@ -1,6 +1,6 @@
 # Ponytail
 
-Install from a local checkout of the fork, not a copy of this folder. Use the same Node as Pi Roam (26.15.1 or later). In `roam-plugin/` run `npm ci`, then `pi-roam plugin install .`. This plugin reads the sibling `skills/` folder. Server and worker must share the same home directory.
+Install from a local checkout of this repository, not a copy of this folder. Use the same Node as Pi Roam (26.15.1 or later). In `roam-plugin/` run `npm ci`, then `pi-roam plugin install .`. This plugin reads the sibling `skills/` folder. Server and worker must share the same home directory.
 
 Open **Ponytail** inside the composer (the gear on narrow screens) as the owner. Off adds no instructions. Lite suggests a smaller option, Full applies the smallest complete change, Ultra challenges unnecessary work. The level is saved on first use of a session (initially Full). Changing **New sessions** leaves existing choices alone. The worker reads the level on each request. The chip, not a slash command in a skill, controls persistence.
 

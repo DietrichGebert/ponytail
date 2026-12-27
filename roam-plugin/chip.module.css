@@ -38,6 +38,11 @@
 		height: 18px;
 	}
 }
+.chip b {
+	font-weight: inherit;
+	color: var(--mode, inherit);
+}
+
 .chip:hover,
 .panel button:hover,
 .panel button[aria-pressed="true"] {
@@ -59,23 +64,6 @@
 	--mode: var(--primitive-color-coral-red-400);
 }
 
-.chip.lite,
-.chip.full,
-.chip.ultra {
-	color: var(--mode);
-}
-
-.chip.lite span,
-.chip.full span,
-.chip.ultra span {
-	color: inherit;
-}
-
-.panel button.lite b,
-.panel button.full b,
-.panel button.ultra b {
-	color: var(--mode);
-}
 .panel {
 	padding: 10px;
 	width: 100%;
@@ -91,6 +79,11 @@
 .panel b {
 	color: var(--semantic-color-text-primary);
 	font-weight: 550;
+}
+
+/* The mode's colour on its row, pressed or not (the pressed row's own text colour would win otherwise). */
+.panel button:is(.lite, .full, .ultra) b {
+	color: var(--mode);
 }
 .panel > button {
 	display: flex;
