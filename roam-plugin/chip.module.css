@@ -1,0 +1,105 @@
+.chip,
+.panel button {
+	background: transparent;
+	color: inherit;
+	border: 0;
+	border-radius: 7px;
+	cursor: pointer;
+	font: inherit;
+	padding: 6px 8px;
+}
+.chip {
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+	display: inline-flex;
+	align-items: center;
+	min-width: 0;
+	white-space: nowrap;
+}
+.chip span {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.chip svg {
+	display: none;
+}
+@container (width < 32rem) {
+	.chip {
+		justify-content: center;
+		min-width: 44px;
+		min-height: 44px;
+	}
+	.chip span {
+		display: none;
+	}
+	.chip svg {
+		display: block;
+		width: 18px;
+		height: 18px;
+	}
+}
+.chip:hover,
+.panel button:hover,
+.panel button[aria-pressed="true"] {
+	background: var(--semantic-color-background-fill-ghost-neutral-hover);
+	color: var(--semantic-color-text-primary);
+}
+.panel {
+	padding: 10px;
+	width: min(338px, 86vw);
+	max-height: 68dvh;
+	overflow: auto;
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-tertiary);
+	overflow-wrap: anywhere;
+}
+.panel strong,
+.panel b {
+	color: var(--semantic-color-text-primary);
+	font-weight: 550;
+}
+.panel > button {
+	display: flex;
+	text-align: left;
+	width: 100%;
+	margin-top: 3px;
+}
+.panel b {
+	min-width: 52px;
+}
+.panel label,
+.panel footer {
+	display: flex;
+	justify-content: space-between;
+	align-items: center;
+	margin-top: 8px;
+}
+.defaults {
+	border: 0;
+	padding: 0;
+	margin: 12px 0 0;
+	display: grid;
+	grid-template-columns: repeat(4, 1fr);
+	gap: 3px;
+}
+.defaults legend {
+	padding: 0 0 5px;
+	color: var(--semantic-color-text-primary);
+	font-weight: 550;
+}
+.defaults button[aria-pressed="true"] {
+	box-shadow: inset 0 0 0 1px currentColor;
+}
+.skills {
+	margin: 10px 0;
+	padding: 12px 0;
+	border-block: 1px solid var(--semantic-color-border-secondary);
+}
+.skills label,
+.skills input {
+	cursor: pointer;
+}
+.skills input {
+	width: 16px;
+	height: 16px;
+}
