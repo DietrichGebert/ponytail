@@ -32,6 +32,7 @@ import {
   DEF_PATHS,
   GREP_DEFS,
   webhookRequest,
+  settleBackground,
 } from '../hooks/band/metrics'
 
 test('definition and caller searches skip binary files', async ($, on) => {
@@ -207,6 +208,28 @@ describe('metrics', () => {
     busyMs: 1_560_000, name: 'Fix the cart | totals, again', project: 'shop', session: '4c69e3db-57a0', transcript: '', reused: ['to_cents'], created: [],
     removed: [], openCallers: [], tests: { state: 'pass', passed: 14 }, details: false,
   }
+
+  test('a background run adds only its time outside its loop\'s turns and runs already counted', () => {
+    const min = 60000
+    const turn = (loop: string, start: number, end: number) => ({ loop, start: start * min, end: end * min })
+    const run = (id: string, loop: string, start: number, end?: number) => ({ id, loop, start: start * min, ...(end === undefined ? {} : { end: end * min }) })
+    const settle = (runs: ReturnType<typeof run>[], spans: ReturnType<typeof turn>[], open: string[] = [], now = 1000) =>
+      settleBackground({ runs, spans, open }, now * min)
+    // Launched at 1 min in a turn that ended at 2, done at 12: 10 min outside the turn.
+    expect(settle([run('a', 'main', 1, 12)], [turn('main', 0, 2)]).ms).toBe(10 * min)
+    // Two watchers side by side, 1-12 and 5-15: the overlap counts once.
+    expect(settle([run('a', 'main', 1, 12), run('b', 'main', 5, 15)], [turn('main', 0, 2)]).ms).toBe(13 * min)
+    // Another loop's turn does not cover this loop's run.
+    expect(settle([run('a', 'main', 1, 12)], [turn('worker', 0, 12)]).ms).toBe(11 * min)
+    // A loop with a turn open waits; a run still going waits; neither counts yet.
+    expect(settle([run('a', 'main', 1, 12)], [], ['main'])).toMatchObject({ ms: 0, background: { runs: [run('a', 'main', 1, 12)] } })
+    expect(settle([run('a', 'main', 1)], []).ms).toBe(0)
+    // Capped at 6 h; one that never reports back is dropped after 24 h.
+    expect(settle([run('a', 'main', 0, 600)], []).ms).toBe(360 * min)
+    expect(settle([run('a', 'main', 0)], [], [], 24 * 60 + 1).background.runs).toEqual([])
+    // Settled runs leave; spans no pending run can reach are dropped.
+    expect(settle([run('a', 'main', 1, 12)], [turn('main', 0, 2)]).background).toEqual({ runs: [], spans: [], open: [] })
+  })
 
   test('a band that starts again mid-session goes on from its row instead of from zero', () => {
     const csv = `${CSV_HEADER}\nother-1,2026-10-14 09:00,shop,Other,1.00,2,3.0,500,50,,0,0,0,not run,full\n4c69e3db-7,2026-10-15 01:10,shop,"Fix the cart, again",46.09,32,55.5,107900000,250000,,0,0,0,stale,full\n`
@@ -456,6 +479,52 @@ test("another plugin's command runs without the band's hook, so its output is no
 test('the Node helper path keeps the Windows drive or network share', () => {
   expect(ledgerWriterPath('file:///C:/My%20Plugins/band/register.tsx')).toBe('C:/My Plugins/band/ledger.js')
   expect(ledgerWriterPath('file://server/share/My%20Plugins/band/register.tsx')).toBe('//server/share/My Plugins/band/ledger.js')
+})
+
+test('a background command that runs past its turn adds its time once it reports back', async ($, on) => {
+  mock.store(on)
+  let now = 0
+  on('clock.now', () => ({ value: now }))
+  on('env.get', ($, e) => ({ value: e.name === 'HOME' ? '/home/u' : undefined }))
+  on('session.repo', () => ({ value: { root: '/repo/shop' } }) as never)
+  on('session.id', () => ({ value: 's1' }))
+  on('session.turns', () => ({ value: 1 }))
+  on('session.usage', () => ({ value: { startedAt: 0, cost: { usd: 0.1 } } }) as never)
+  let row = ''
+  on('process.run', ($, e) => {
+    if (e.argv[0] !== 'node') return { value: { exitCode: 1, stdout: '', stderr: '' } } as never
+    const input = JSON.parse(e.init!.stdin!)
+    if (input.read) return { value: { exitCode: 0, stdout: JSON.stringify({ csv: '', changed: false }), stderr: '' } } as never
+    if (input.row) row = input.row
+    return { value: { exitCode: 0, stdout: '', stderr: '' } } as never
+  })
+  on('fs.exists', () => ({ value: false }))
+  on('fs.read', () => ({ deny: 'missing' }) as never)
+  on('fs.list', () => ({ value: [] }))
+  on('fs.write', () => ({ value: undefined }))
+  on('ui.status', () => ({ value: undefined }))
+  on('session.start', ($, e) => ({ cwd: e.cwd }))
+  on('turn.start', ($, e) => ({ turnId: e.turnId }) as never)
+  on('turn.complete', () => ({ text: '' }))
+  on('prompt.submit', ($, e) => ({ text: e.text }) as never)
+  on('tool.call', { tool: 'Bash' }, () => ({ result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'b1' }, text: 'Running in the background', isError: false }) as never)
+  const usage = { input_tokens: 1, output_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
+  const minutes = () => parseCsv(row)[0]?.[6]
+  await $.session.start({ cwd: '/repo/shop', surface: null } as never)
+  await $.turn.start({ text: 'build it', turnId: 't1' } as never)
+  now = 60_000
+  await $.tool.call({ tool: 'Bash', command: './gradlew build', run_in_background: true } as never)
+  now = 120_000
+  await $.turn.complete({ answer: '', turnId: 't1', durationMs: 120_000, usage } as never)
+  expect(minutes()).toBe('2.0')
+  // The build reports back 10 minutes after the turn ended; the turn that reads it settles it.
+  now = 720_000
+  await $.prompt.submit({ text: '<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n</task-notification>', wait: false, origin: { kind: 'task-notification' } } as never)
+  await $.turn.start({ text: '', turnId: 't2' } as never)
+  now = 726_000
+  await $.turn.complete({ answer: '', turnId: 't2', durationMs: 6_000, usage } as never)
+  // 2 min turn + 0.1 min turn + the 10 min the build ran outside the first turn.
+  expect(minutes()).toBe('12.1')
 })
 
 test('a resumed Windows session sends its old totals and both keys to the locked writer', async ($, on) => {

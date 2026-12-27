@@ -5,6 +5,8 @@ import { boardHtml, tasksFrom } from './board'
 import type { Band } from './types'
 import type { Col } from './metrics'
 import {
+  NO_BACKGROUND,
+  settleBackground,
   CSV_HEADER,
   DEF_PATH_ENV,
   DEF_PATHS,
@@ -65,6 +67,7 @@ const EMPTY: Band = {
 // The counters of one task: what a new session or /clear starts over.
 const TASK = {
   workers: [],
+  background: NO_BACKGROUND,
   interactive: false,
   ledgerReadFailed: false,
   restoredRow: undefined,
@@ -310,6 +313,12 @@ async function start($: EngineInterface, options: Options): Promise<Map<string, 
   return grep?.exitCode === 0 ? parseDefs(grep.stdout) : new Map()
 }
 
+// Closes a loop's turn for background timing: its span is known now, so ended runs of that loop can settle.
+function closeTurn(b: Band, loop: string, durationMs: number, now: number) {
+  const bg = b.background ?? NO_BACKGROUND
+  return settleBackground({ ...bg, open: bg.open.filter(l => l !== loop), spans: [...bg.spans, { loop, start: now - durationMs, end: now }] }, now)
+}
+
 export const register: Register = (on, options) => {
   // Definitions that existed when the session started: what new code can reuse.
   let known = new Map<string, string>()
@@ -353,6 +362,17 @@ export const register: Register = (on, options) => {
 
   // The first prompt names the task until the session has a sidebar name.
   on('prompt.submit', async ($, e, next) => {
+    // A background task's notification ends its run (#1795); the next turn's end settles it.
+    if (e.origin.kind === 'task-notification') {
+      const ids = [...e.text.matchAll(/<task-id>([^<]+)<\/task-id>/g)].map(m => m[1])
+      if (ids.length) {
+        const now = await $.clock.now()
+        await update($, band, b => {
+          const bg = b.background ?? NO_BACKGROUND
+          return { ...EMPTY, ...b, background: { ...bg, runs: bg.runs.map(r => r.end === undefined && ids.includes(r.id) ? { ...r, end: now } : r) } }
+        })
+      }
+    }
     const text = e.text.trim()
     if (e.origin.kind !== 'plugin' && text !== '' && !text.startsWith('/')) {
       const name = (text.split('\n')[0] ?? '').slice(0, 60)
@@ -366,6 +386,15 @@ export const register: Register = (on, options) => {
   on('tool.call', async ($, e, next) => {
     if (e.tool === 'Bash') {
       const ran = await next(e)
+      // A command that went to the background keeps working after its turn (#1795).
+      const task = ran.deny === undefined ? (ran.result as { backgroundTaskId?: string } | undefined)?.backgroundTaskId : undefined
+      if (task) {
+        const now = await $.clock.now(), loop = e.agentId ?? 'main'
+        await update($, band, b => {
+          const bg = b.background ?? NO_BACKGROUND
+          return { ...EMPTY, ...b, background: { ...bg, runs: [...bg.runs, { id: task, loop, start: now }] } }
+        })
+      }
       if (ran.deny === undefined && isTestCommand(e.command)) {
         const tests = { state: ran.isError ? ('fail' as const) : ('pass' as const), ...testCounts(ran.text ?? '') }
         await update($, band, b => ({ ...b, tests }))
@@ -401,14 +430,26 @@ export const register: Register = (on, options) => {
     return ran
   }).catch(($, e, next) => next(e))
 
+  // A loop with a turn open: its background runs wait for that turn's span before they count.
+  on('turn.start', async ($, e, next) => {
+    const loop = e.agentId ?? 'main'
+    await update($, band, b => {
+      const bg = b.background ?? NO_BACKGROUND
+      return bg.open.includes(loop) ? b : { ...EMPTY, ...b, background: { ...bg, open: [...bg.open, loop] } }
+    })
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
   on('turn.complete', async ($, e, next) => {
     const used = e.usage
     if (e.agentId !== undefined) {
       // Subagents add work even in parallel. Their cost is already in the session total.
       const durationMs = e.durationMs || 0, agentId = e.agentId
       if (used || durationMs) {
-        const started = stamp(await $.clock.now() - durationMs)
+        const now = await $.clock.now()
+        const started = stamp(now - durationMs)
         const b = await update($, band, b => {
+          const settled = closeTurn(b, agentId, durationMs, now)
           const workers = b.workers?.slice() ?? []
           const i = workers.findIndex(w => w.id === agentId)
           const prior = workers[i]
@@ -420,7 +461,8 @@ export const register: Register = (on, options) => {
           return {
             ...EMPTY, ...b, workers,
             tokens: used ? addTokens(b.tokens ?? NO_TOKENS, used) : (b.tokens ?? NO_TOKENS),
-            busyMs: (b.busyMs ?? 0) + durationMs,
+            busyMs: (b.busyMs ?? 0) + durationMs + settled.ms,
+            background: settled.background,
           }
         })
         if ((b.ledgerKey || b.turns > 0) && (options.ledger !== false || options.webhookUrl)) {
@@ -457,8 +499,10 @@ export const register: Register = (on, options) => {
       }
     }
 
+    const now = await $.clock.now()
     const b = await update($, band, x => {
       const b = { ...EMPTY, ...x }
+      const settled = closeTurn(b, 'main', e.durationMs, now)
       const cost = usage.cost?.usd ?? b.cost
       // A cost below the baseline means the engine started its ledger over.
       const turn = cost >= b.cost ? cost - b.cost : cost
@@ -473,7 +517,8 @@ export const register: Register = (on, options) => {
         turns,
         turnCosts: [...b.turnCosts, turn].slice(-20),
         tokens: used ? addTokens(b.tokens, used) : b.tokens,
-        busyMs: b.busyMs + e.durationMs,
+        busyMs: b.busyMs + e.durationMs + settled.ms,
+        background: settled.background,
         name: title ?? b.name,
         model: model || b.model,
         removed: stillRemoved,

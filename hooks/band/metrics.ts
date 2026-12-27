@@ -2,7 +2,7 @@
 
 import { definitionRules } from './definition-search.mjs'
 import { duration, elapsed, fmtTokens, parseCsv } from './board'
-import type { Band, Tokens } from './types'
+import type { Background, Band, Span, Tokens } from './types'
 
 export { DEF_PATH_ENV, DEF_PATHS, GREP_DEFS } from './definition-search.mjs'
 export { duration, elapsed, fmtTokens }
@@ -321,4 +321,43 @@ export function webhookRequest(url: string, token: string, sendNames: boolean, r
   // Existing webhook boards update tasks by their original short key.
   const body = JSON.stringify({ ...row, key: legacyTaskKey(row.key), name: sendNames ? row.name : '' })
   return { url: target.href, init: { method: 'POST', headers, body } }
+}
+
+// shortcut: a background run counts at most 6 h, and one that never reports back is dropped after 24 h
+// (a killed task, a closed session, a subagent's run whose notification the main loop never sees).
+const RUN_CAP_MS = 6 * 3600e3, RUN_DROP_MS = 24 * 3600e3
+export const NO_BACKGROUND: Background = { runs: [], spans: [], open: [] }
+
+// Length of [start, end] not covered by the spans.
+function uncovered(start: number, end: number, spans: Span[]): number {
+  const parts = spans.filter(s => s.end > start && s.start < end).map(s => [Math.max(s.start, start), Math.min(s.end, end)] as const).sort((a, b) => a[0] - b[0])
+  let covered = 0, at = start
+  for (const [s, e] of parts) {
+    if (e <= at) continue
+    covered += e - Math.max(s, at)
+    at = e
+  }
+  return end - start - covered
+}
+
+// What ended background runs add to agent time: each run's time outside its loop's turns and outside
+// runs of that loop already counted, so a turn waiting on its own job or two parallel watchers count once (#1795).
+// A loop with a turn still open waits: that turn's span is not known yet.
+export function settleBackground(bg: Background, now: number): { ms: number, background: Background } {
+  let ms = 0
+  const spans = bg.spans.slice(), runs: Background['runs'] = []
+  for (const run of bg.runs) {
+    if (run.end === undefined || bg.open.includes(run.loop)) {
+      if (run.end !== undefined || now - run.start < RUN_DROP_MS) runs.push(run)
+      continue
+    }
+    const end = Math.min(run.end, run.start + RUN_CAP_MS)
+    if (end > run.start) {
+      ms += uncovered(run.start, end, spans.filter(s => s.loop === run.loop))
+      spans.push({ loop: run.loop, start: run.start, end })
+    }
+  }
+  // Only spans a pending run can still overlap are kept.
+  const oldest = Math.min(now, ...runs.map(r => r.start))
+  return { ms, background: { ...bg, runs, spans: spans.filter(s => s.end > oldest) } }
 }
