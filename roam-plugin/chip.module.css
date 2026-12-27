@@ -44,11 +44,45 @@
 	background: var(--semantic-color-background-fill-ghost-neutral-hover);
 	color: var(--semantic-color-text-primary);
 }
+
+/* A mode's colour on its chip and its pressed row: Lite green, Full yellow, Ultra warm coral (the palette's orange
+   side, hue 25), Off the plain text. */
+.lite {
+	--mode: var(--semantic-color-text-positive);
+}
+
+.full {
+	--mode: var(--semantic-color-text-warning);
+}
+
+.ultra {
+	--mode: var(--primitive-color-coral-red-400);
+}
+
+.chip.lite,
+.chip.full,
+.chip.ultra {
+	color: var(--mode);
+}
+
+.chip.lite span,
+.chip.full span,
+.chip.ultra span {
+	color: inherit;
+}
+
+.panel button.lite b,
+.panel button.full b,
+.panel button.ultra b {
+	color: var(--mode);
+}
 .panel {
 	padding: 10px;
-	width: min(338px, 86vw);
-	max-height: 68dvh;
-	overflow: auto;
+	width: 100%;
+	max-height: min(32rem, 80vh);
+	overflow: hidden auto;
+	scrollbar-width: thin;
+	scrollbar-color: var(--semantic-color-border-primary) transparent;
 	color: var(--semantic-color-text-secondary);
 	font: var(--semantic-typography-ui-tertiary);
 	overflow-wrap: anywhere;

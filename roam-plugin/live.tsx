@@ -69,7 +69,7 @@ function Picker({ data, busy, change }: { data: Status; busy: boolean; change: (
 			trigger={
 				<button
 					type="button"
-					className={s.chip}
+					className={`${s.chip} ${s[data.mode] ?? ""}`}
 					title={`Ponytail: ${label(data.mode)}`}
 					aria-label={`Ponytail: ${label(data.mode)}${available ? " · Update available" : ""}`}
 				>
@@ -88,6 +88,7 @@ function Picker({ data, busy, change }: { data: Status; busy: boolean; change: (
 						<button
 							type="button"
 							key={value}
+							className={s[value]}
 							aria-pressed={data.mode === value}
 							disabled={busy}
 							onClick={() => {
