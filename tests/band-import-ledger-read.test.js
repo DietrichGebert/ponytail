@@ -10,6 +10,8 @@ function fixture(t) {
   const before = { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME };
   process.env.CLAUDE_CONFIG_DIR = path.join(dir, 'claude');
   process.env.XDG_CONFIG_HOME = path.join(dir, 'config');
+  // run() reads Codex too; without a home of its own the test would import the machine's sessions.
+  process.env.CODEX_HOME = path.join(dir, 'codex');
   t.after(() => {
     for (const [key, value] of Object.entries(before)) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value;

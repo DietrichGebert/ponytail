@@ -7,7 +7,8 @@ const os = require('os');
 const path = require('path');
 
 const root = path.join(__dirname, '..');
-const { CSV_HEADER, replyCost, sessionStats, csvRow, mergeRows, run } = require('../hooks/ponytail-band-import');
+const { CSV_HEADER, replyCost, sessionStats, csvRow, mergeRows, run, runCodex } = require('../hooks/ponytail-band-import');
+const { codexSessions, readRollout } = require('../hooks/band/codex');
 
 // The import writes the band's own columns.
 const metrics = fs.readFileSync(path.join(root, 'hooks', 'band', 'metrics.ts'), 'utf8');
@@ -160,9 +161,11 @@ for (const [unmarked, marked] of [[projects, worktree], [worktree, projects]]) {
   fs.writeFileSync(path.join(unmarked, name), jsonl(legacy.map(withCwd)));
   fs.writeFileSync(path.join(marked, name), jsonl([withCwd({ type: 'user', turnOrigin: 'automation' })]));
 }
-const env = { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME };
+const env = { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, CODEX_HOME: process.env.CODEX_HOME };
 process.env.CLAUDE_CONFIG_DIR = path.join(temp, 'claude');
 process.env.XDG_CONFIG_HOME = path.join(temp, 'config');
+// run() reads Codex too; without a home of its own the test would import the machine's sessions.
+process.env.CODEX_HOME = path.join(temp, 'codex');
 try {
   assert.deepEqual(run(), { sessions: 1, added: 1 }, 'the typed session is imported, the automated one is not');
   const ledger = path.join(temp, 'config', 'ponytail', 'band', 'shop.csv');
@@ -241,6 +244,80 @@ try {
 } finally {
   for (const [k, v] of Object.entries(env)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
   fs.rmSync(temp, { recursive: true, force: true });
+}
+
+// Codex rollouts: one session per file, turns from root task_started, time from task_complete,
+// tokens cumulative per thread, and the prompt after the injected environment block.
+{
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-'));
+  const day = path.join(home, 'sessions', '2026', '12', '27');
+  fs.mkdirSync(day, { recursive: true });
+  const line = (type, payload, timestamp) => JSON.stringify({ timestamp, type, payload });
+  const rollout = [
+    line('session_meta', { session_id: 'aaaaaaaa-1111-7000-8000-000000000001' }, '2026-12-27T00:00:00.000Z'),
+    line('turn_context', { cwd: '/work/shop', model: 'gpt-6.1-terra' }),
+    line('response_item', { type: 'message', role: 'developer', content: [{ text: 'system' }] }),
+    line('response_item', { type: 'message', role: 'user', content: [{ text: '<environment_context>\n  <cwd>x</cwd>' }] }),
+    line('response_item', { type: 'message', role: 'user', content: [{ text: 'Fix the cart totals\nsecond line' }] }),
+    line('event_msg', { type: 'task_started', turn_attribution: { turn_id: 't1', parent_turn_id: null } }),
+    line('event_msg', { type: 'task_started', turn_attribution: { turn_id: 't2', parent_turn_id: 't1' } }),
+    line('event_msg', { type: 'task_complete', turn_id: 't1', duration_ms: 90000 }),
+    line('token_usage_record', { thread_token_usage: { total_tokens: 500, output_tokens: 50 } }),
+    line('token_usage_record', { thread_token_usage: { total_tokens: 1200, output_tokens: 90 } }),
+    '',
+  ].join('\n');
+  fs.writeFileSync(path.join(day, 'rollout-2026-12-27T00-00-00-aaaaaaaa.jsonl'), rollout);
+
+  const one = readRollout(path.join(day, 'rollout-2026-12-27T00-00-00-aaaaaaaa.jsonl'));
+  assert.equal(one.turns, 1, 'a subagent turn carries a parent and is not a turn of its own');
+  assert.equal(one.agentMs, 90000, 'Codex measures the turn, so no idle rule is needed');
+  assert.equal(one.tokens, 1200, 'thread usage is cumulative: the largest is the total');
+  assert.equal(one.output, 90);
+  assert.equal(one.name, 'Fix the cart totals', 'the injected environment block is not the prompt');
+  assert.equal(one.model, 'gpt-6.1-terra');
+
+  assert.equal(readRollout(path.join(day, 'missing.jsonl')), null, 'an unreadable rollout is skipped');
+  assert.equal(codexSessions(home).length, 1);
+
+  // Two sessions that share their first eight characters must both survive the ledger merge.
+  const twin = id => [
+    line('session_meta', { session_id: id }, '2026-12-27T01:00:00.000Z'),
+    line('turn_context', { cwd: '/work/shop', model: 'gpt-6.1-terra' }),
+    line('response_item', { type: 'message', role: 'user', content: [{ text: 'Twin ' + id.slice(-1) }] }),
+    line('event_msg', { type: 'task_started', turn_attribution: { parent_turn_id: null } }),
+    line('event_msg', { type: 'task_complete', duration_ms: 1000 }),
+    '',
+  ].join('\n');
+  fs.writeFileSync(path.join(day, 'rollout-b1.jsonl'), twin('bbbbbbbb-1111-7000-8000-00000000000a'));
+  fs.writeFileSync(path.join(day, 'rollout-b2.jsonl'), twin('bbbbbbbb-2222-7000-8000-00000000000b'));
+
+  const store = fs.mkdtempSync(path.join(os.tmpdir(), 'band-'));
+  const before = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = home;
+  try {
+    const first = runCodex(store, new Map());
+    assert.equal(first.sessions, 3);
+    assert.equal(first.added, 3, 'every Codex session reaches the ledger');
+    assert.deepEqual(runCodex(store, new Map()), { sessions: 3, added: 0 }, 'a second import adds nothing');
+
+    const csv = fs.readFileSync(path.join(store, 'shop.csv'), 'utf8');
+    assert.equal(csv.split('\n')[0], CSV_HEADER);
+    const rows = csv.trimEnd().split('\n').slice(1);
+    assert.equal(rows.length, 3);
+    assert.equal(rows.filter(r => r.startsWith('bbbbbbbb')).length, 2, 'an eight-character twin is not dropped');
+    const cells = rows[0].split(',');
+    assert.equal(cells[3], 'Fix the cart totals');
+    assert.equal(cells[4], '', 'Codex cost is unknown, never guessed');
+    assert.equal(cells[5], '1');
+    assert.equal(cells[6], '1.5');
+    assert.equal(cells[7], '1200');
+    assert.equal(cells[15], 'gpt-6.1-terra');
+    assert.equal(cells.length, CSV_HEADER.split(',').length, 'a Codex row fills every column');
+  } finally {
+    if (before === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = before;
+    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(store, { recursive: true, force: true });
+  }
 }
 
 console.log('band import checks passed');

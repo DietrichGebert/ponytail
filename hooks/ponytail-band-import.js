@@ -11,6 +11,7 @@ const { createHash } = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
 const { StringDecoder } = require('string_decoder');
 const { getClaudeDir } = require('./ponytail-config');
+const { codexSessions } = require('./band/codex');
 const { atomicWrite, updateLedger, ledgerRows, rowKey, csvField, importUsageRef } = require('./band/ledger');
 
 // The band's columns (CSV_HEADER in hooks/band/metrics.ts; a test keeps the two equal).
@@ -1825,11 +1826,34 @@ function writeStages(sessions, planned) {
   return stages;
 }
 
+// Codex sessions, recorded next to the Claude ones. Cost stays empty: Codex prices depend on the
+// user's plan and no gpt-* model is in PRICES, so a guessed figure would pollute the board's total.
+function runCodex(dir, roots) {
+  const sessions = codexSessions().filter(s => s.cwd && !temporary(s.cwd));
+  if (!sessions.length) return { sessions: 0, added: 0 };
+  const byFile = new Map();
+  for (const s of sessions) {
+    const project = projectOf(s.cwd, roots);
+    const file = project.replace(/[^\w.-]/g, '_') + '.csv';
+    if (!byFile.has(file)) byFile.set(file, []);
+    byFile.get(file).push(csvRow(s.id, project, { ...s, cost: null }) + ',');
+  }
+  let added = 0;
+  for (const [name, rows] of byFile) {
+    updateLedger(path.join(dir, name), existing => {
+      const merged = mergeRows(existing, rows, recordedSessions(dir, path.join(dir, name), existing).keys());
+      added += merged.added;
+      return merged.added ? merged.text : null;
+    });
+  }
+  return { sessions: sessions.length, added };
+}
+
 function run() {
   const root = path.join(getClaudeDir(), 'projects');
   const roots = new Map();
   let dirs = [];
-  try { dirs = fs.readdirSync(root); } catch (e) { return { sessions: 0, added: 0 }; }
+  try { dirs = fs.readdirSync(root); } catch (e) { dirs = []; }
   const sources = new Map();
   for (const dir of dirs) {
     let files = [];
@@ -1868,7 +1892,8 @@ function run() {
   const best = combinedMessages(loaded);
   const dir = ledgerDir();
   fs.mkdirSync(dir, { recursive: true });
-  if (!loaded.length) return { sessions: 0, added: 0 };
+  const codex = runCodex(dir, roots);
+  if (!loaded.length) return codex;
   let added = 0;
   let changed;
   do {
@@ -1902,10 +1927,10 @@ function run() {
       if (changed) break;
     }
   } while (changed);
-  return { sessions: loaded.length, added };
+  return { sessions: loaded.length + codex.sessions, added: added + codex.added };
 }
 
-module.exports = { projectOf, workerLog, workerLogs, workerStats, workerReceipt, paidReplies, tokenCount, combinedMessages, collectToolWaits, startsTurn, human, fromSdk, CSV_HEADER, PRICES, replyCost, sessionStats, csvRow, mergeRows, readRecords, liveReceipt, run };
+module.exports = { projectOf, workerLog, workerLogs, workerStats, workerReceipt, paidReplies, tokenCount, combinedMessages, collectToolWaits, startsTurn, human, fromSdk, CSV_HEADER, PRICES, replyCost, sessionStats, csvRow, mergeRows, readRecords, liveReceipt, run, runCodex, codexSessions };
 
 if (require.main === module) {
   const { sessions, added } = run();
