@@ -129,7 +129,12 @@ test('shared hook commands are shell-agnostic (no bash-only exec prefix)', () =>
   for (const cmd of commands) {
     assert.doesNotMatch(cmd, /(^|\s)exec\s/, `command must not use the bash-only 'exec' builtin (breaks under PowerShell): ${cmd}`);
     assert.match(cmd, /^node\s+/, `command must invoke node directly so it runs in both bash and PowerShell: ${cmd}`);
-    assert.doesNotMatch(cmd, /;\s*exit 0$/, `command must not leave a shell wrapper waiting on node: ${cmd}`);
+    // `; exit 0` is deliberate (#1752): sh and PowerShell 5.1 both parse it
+    // (cmd.exe passes it as extra argv, which the launcher ignores), and it
+    // keeps a machine without node from
+    // failing every hook with exit 127. The wrapper it leaves behind is
+    // covered by each hook's stdin self-exit guard (#443/#477).
+    assert.match(cmd, /; exit 0$/, `command must degrade silently without node: ${cmd}`);
   }
 });
 
