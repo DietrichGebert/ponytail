@@ -75,6 +75,12 @@ export const isTestCommand = (command: string) => TEST_CMD.test(command)
 
 // Pass and fail counts from common runners: pytest, jest/vitest, cargo, node --test, TAP.
 export function testCounts(output: string): { passed?: number; failed?: number } {
+  const cargo = [...output.matchAll(/^test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed;/gm)]
+  if (cargo.length > 0) {
+    const sum = (i: number) => cargo.reduce((n, m) => n + Number(m[i]), 0)
+    // A crashed test binary prints no result line, so zero must not read as "0 failed".
+    return { passed: sum(1), failed: sum(2) || undefined }
+  }
   const num = (re: RegExp) => {
     const m = re.exec(output)
     return m ? Number(m[1]) : undefined
