@@ -335,6 +335,9 @@ describe('metrics', () => {
     expect(testCounts('===== 14 passed, 1 failed in 0.31s =====')).toEqual({ passed: 14, failed: 1 })
     expect(testCounts('ℹ pass 141\nℹ fail 1')).toEqual({ passed: 141, failed: 1 })
     expect(testCounts('ok')).toEqual({ passed: undefined, failed: undefined })
+    const cargo = (status: string, passed: number, failed: number) => `test result: ${status}. ${passed} passed; ${failed} failed; 0 ignored; 0 measured; 0 filtered out\n\n`
+    expect(testCounts(cargo('ok', 0, 0) + cargo('ok', 3, 0) + cargo('ok', 2, 0))).toEqual({ passed: 5, failed: undefined })
+    expect(testCounts(cargo('ok', 3, 0) + cargo('FAILED', 1, 1))).toEqual({ passed: 4, failed: 1 })
   })
 
   test('shows the reuse share only once there is something to share, and a readable time', () => {
