@@ -123,9 +123,12 @@ let result;
 // These run the manifest commands through /bin/sh, which native Windows lacks
 // (#774); skip them there so the rest of this file still runs.
 if (fs.existsSync('/bin/sh')) {
-  // The shared Claude/Codex command must stay guard-free: VS Code runs it in
-  // Windows PowerShell, which cannot parse `||` (see hooks-windows.test.js), so
-  // it only has to run clean with node.
+  // The shared Claude/Codex command cannot use a POSIX guard: VS Code runs it
+  // in Windows PowerShell, which cannot parse `||` (see hooks-windows.test.js).
+  // `; exit 0` is the spelling every shell parses, so a machine without node
+  // degrades silently instead of failing every hook with exit 127 (#1752).
+  // Like Copilot's `|| exit 0` below, it also hides a broken hook, so the
+  // with-node run must leave stderr empty.
   // WSL2 can hand hooks a backslashed root (\home\user\...); the commands turn it
   // back into a POSIX path, so both shapes must load the script (#646).
   const roots = [root, root.split(path.sep).join('\\')];
@@ -135,6 +138,9 @@ if (fs.existsSync('/bin/sh')) {
       result = runShell(command, { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_PLUGIN_ROOT: pluginRoot });
       assert.equal(result.status, 0, result.stderr);
       assert.equal(result.stderr, '', command);
+
+      result = runShell(command, { HOME: home, USERPROFILE: home, CLAUDE_PLUGIN_ROOT: pluginRoot, PATH: '' });
+      assert.equal(result.status, 0, result.stderr);
     }
   }
 
