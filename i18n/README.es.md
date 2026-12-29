@@ -139,7 +139,11 @@ En Claude Code, ponytail ahora muestra una barra encima del prompt: cuánto cues
   <img src="../assets/band/board.png" width="880" alt="El board de ponytail, una página local: 61 sesiones, 20h 13m de tiempo de agente, $285.30 y 492.5M tokens en los últimos 30 días; tiempo de agente por proyecto a lo largo del tiempo; las últimas sesiones con sus tests; días activos y racha.">
 </p>
 
-**Board** abre una página local con todas las tareas de tus proyectos: coste, tiempo de agente y tokens a lo largo del tiempo, cada sesión con sus tests y los días que trabajaste. Por defecto, todo se queda en tu máquina, en `~/.config/ponytail/band/`. `/ponytail band import` añade tus sesiones anteriores de Claude Code al board, con su coste, tiempo de agente y tokens.
+**Board** abre un panel local. Despliega un proyecto en la barra lateral y luego un chat para ver sus chats laterales, subagentes y series de benchmark vinculadas. Selecciona un nombre para ver sus cifras y su gráfico. Cuando un guardado antiguo no puede justificar el uso de un subagente, el board lo marca como “From the subagent log” (del registro del subagente). Estos detalles no cambian los totales guardados del hilo, ni siquiera al reanudar. Los subagentes no tienen una factura aparte. Si al mover un proyecto quedaron varias instantáneas, el board cuenta la que tiene más turnos y, a igualdad, la que tiene más tokens.
+
+Ponytail usa el origen del primer turno y los enlaces de sesión de Claude Desktop para identificar los chats. Las series de benchmark registradas y las ejecuciones automáticas independientes tienen sus propias secciones. Las sesiones sin información suficiente quedan en **Unassigned** (sin asignar). **All activity** (toda la actividad) incluye todas las sesiones registradas. El board guarda un índice local junto a los CSV en `~/.config/ponytail/band/`. `/ponytail band import` añade sesiones anteriores de Claude Code.
+
+El board local usa IDs de sesión completos para las entradas nuevas. Con el registro local activado, al reanudar una entrada antigua se busca por su prefijo de ocho caracteres y su hora de inicio, y se reclama con el ID completo antes de restaurar sus totales. Durante la importación del historial, un prefijo antiguo todavía puede ocultar otra sesión con el mismo prefijo. Las versiones anteriores del plugin pueden mostrar entradas con ID completo, pero necesitan la clave antigua para reanudarlas.
 
 ## Cómo funciona
 
