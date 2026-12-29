@@ -1088,9 +1088,15 @@ function sessionStats(records, subagentRecords = [], sessionId = '') {
 const two = n => String(n).padStart(2, '0');
 const stamp = t => { const d = new Date(t); return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`; };
 
-function csvRow(sessionId, project, s) {
+// Only for matching rows saved before formula protection was introduced.
+function legacyCsvField(value) {
+  const s = value == null ? '' : String(value);
+  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+}
+
+function csvRow(sessionId, project, s, field = csvField) {
   return [`${sessionId}-${s.startedMs}`, stamp(s.startedMs), project, s.name, s.cost === null ? '' : s.cost.toFixed(2), s.turns,
-    (s.agentMs / 60000).toFixed(1), s.tokens, s.output, '', '', '', '', '', 'import', s.model].map(csvField).join(',');
+    (s.agentMs / 60000).toFixed(1), s.tokens, s.output, '', '', '', '', '', 'import', s.model].map(field).join(',');
 }
 
 // Deduplicate sessions across timestamps and projects. Old ledgers only know the first eight characters.
@@ -1428,7 +1434,8 @@ function savedPrefix(session, row) {
   for (let cut = start; cut <= end; cut++) {
     const prefix = records.slice(0, cut);
     const stats = sessionStats(prefix, [], session.id);
-    if (!stats || csvRow(session.id, session.project, stats) !== row) continue;
+    if (!stats || (csvRow(session.id, session.project, stats) !== row
+      && csvRow(session.id, session.project, stats, legacyCsvField) !== row)) continue;
     const messages = new Map();
     collectUsage(messages, prefix);
     return { own: stats.own, items: [...messages].map(([id, message]) => usageItem(id, message)) };
