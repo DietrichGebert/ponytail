@@ -21,3 +21,8 @@ test('npm package ships the advertised cleanup script', () => {
     'scripts/uninstall.js is listed in files but missing on disk',
   );
 });
+
+test('Claude keeps webhook task names off by default', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(root, '.claude-plugin', 'plugin.json'), 'utf8'));
+  assert.equal(manifest.userConfig.sendNames.default, false);
+});

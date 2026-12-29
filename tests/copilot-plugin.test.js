@@ -15,6 +15,7 @@ const REQUIRED_COMMAND_FILES = [
   'ponytail-debt.toml',
   'ponytail-gain.toml',
   'ponytail-help.toml',
+  'ponytail-task-to-pr.toml',
 ];
 
 function readJSON(relPath) {

@@ -497,7 +497,10 @@ def main():
     # Cells run outside any git repo, then move into out_dir. Inside a repo, Claude Code shows the
     # model that repo's branch and recent commit messages, so this repo's own history leaked into
     # every task without its own git snapshot.
-    scratch = Path(tempfile.mkdtemp(prefix=f"ponytail-bench-{stamp}-"))
+    # The workspace name survives in the Claude project folder after the scratch directory is gone.
+    parent = os.environ.get("CLAUDE_CODE_SESSION_ID", "")
+    origin = f"from-{parent}-" if re.fullmatch(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", parent) else ""
+    scratch = Path(tempfile.mkdtemp(prefix=f"ponytail-bench-{stamp}-{origin}"))
 
     def _one(spec):
         tid, arm, model, r = spec
