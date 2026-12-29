@@ -16,6 +16,7 @@ SKILL_COMMANDS = {
     "ponytail-debt": "List every deliberate `shortcut:` comment and its upgrade path.",
     "ponytail-gain": "Show the measured-impact scoreboard (less code, less cost, more speed).",
     "ponytail-help": "Show the Ponytail command reference.",
+    "ponytail-task-to-pr": "Turn a task into a GitHub PR, then review and fix it until nothing is left.",
 }
 
 ROOT = Path(__file__).resolve().parent
