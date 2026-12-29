@@ -1218,6 +1218,36 @@ test('a new fork retains replies appended to its parent after the first import',
   assert.equal(csv(), imported);
 });
 
+// A receipt-less row written before the formula guard must still identify only its saved prefix.
+for (const [project, name, protectedRow] of [
+  ['shop', '@src/index.ts fix bug', false],
+  ['-repo', '- fix bug', false],
+  ['shop', '@src/index.ts, fix bug', false],
+  ['shop', '@src/index.ts fix bug', true],
+  ['shop', "'@literal title", false],
+]) {
+  test(`formula-shaped legacy prefix preserves fork usage (${project}, ${name}, protected: ${protectedRow})`, t => {
+    const { write, csv, dir } = fixture(t);
+    const first = [prompt('00:00', name), reply('00:10', 'first', 100)];
+    write('aaaa', first, project);
+    run();
+    const file = path.join(dir, project + '.csv');
+    let old = csv(project).replace(/,import_usage(?=\n)/, '').replace(/,v2\.[a-f0-9]{64}(?=\n)/g, '');
+    if (!protectedRow) {
+      if (/^[=+\-@]/.test(project)) old = old.replace(",'" + project, ',' + project);
+      if (/^[=+\-@]/.test(name)) old = old.replace(",'" + name, ',' + name).replace(",\"'" + name, ',\"' + name);
+    }
+    fs.writeFileSync(file, old);
+    const more = [...first, prompt('01:00', 'More'), reply('01:10', 'second', 200)];
+    write('aaaa', more, project);
+    write('bbbb', [...more, prompt('02:00', 'Fork'), reply('02:10', 'third', 50)], project);
+    assert.deepEqual(run(), { sessions: 2, added: 1 });
+    const { parseCsv } = require('../hooks/band/rows.mjs');
+    const [, saved, fork] = parseCsv(csv(project));
+    assert.deepEqual([+saved[7], +fork[7], +fork[8]], [1100, 2250, 250]);
+  });
+}
+
 for (const legacy of [false, true]) {
   test(`renames and later partial snapshots preserve the billed prefix (legacy: ${legacy})`, t => {
     const { write, rows, csv, dir } = fixture(t);

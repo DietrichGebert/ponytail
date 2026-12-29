@@ -287,6 +287,13 @@ describe('metrics', () => {
 
   test('the CSV quotes a task name containing punctuation', () => {
     expect(csvRow(snapshot(BASE, Date.UTC(2026, 9, 15, 12, 0)))).toContain('"Fix the cart | totals, again"')
+    for (const value of ['=2+2', '+2+2', '-2+2', '@SUM(1,2)', '\t=2+2', '\r=2+2', '\n=2+2']) {
+      const row = snapshot({ ...BASE, project: value, name: value }, Date.UTC(2026, 9, 15, 12, 0))
+      const [fields] = parseCsv(csvRow(row))
+      expect(fields.slice(2, 4)).toEqual(["'" + value, "'" + value])
+      expect(parseCsv(csvRow(row, { name: "'" + value }))[0][3]).toBe("'" + value)
+    }
+
   })
 
   test('the desktop row is one SVG with real dividers, escaped and cut to fit', () => {

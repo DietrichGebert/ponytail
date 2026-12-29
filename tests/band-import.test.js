@@ -123,6 +123,16 @@ for (const ignored of [tool('00:00'), { ...legacy[1], isMeta: true }, { ...legac
 
 // CSV: the band's format, an older header replaced, a recorded session never imported twice.
 const row = csvRow('abcd1234-0000', 'shop', s);
+const { parseCsv } = require('../hooks/band/rows.mjs');
+for (const value of ['=2+2', '+2+2', '-2+2', '@SUM(1,2)', '\t=2+2', '\r=2+2', '\n=2+2']) {
+  const fields = parseCsv(csvRow('abcd1234-0000', value, { ...s, name: value }))[0];
+  assert.equal(fields[2], "'" + value, 'formula-shaped project is written as text');
+  assert.equal(fields[3], "'" + value, 'formula-shaped name is written as text');
+}
+const { csvField } = require('../hooks/band/ledger');
+assert.equal(csvField(-4), '-4', 'numeric values stay numeric');
+assert.equal(csvField("'=2+2"), "'=2+2", 'already protected values do not grow another quote');
+
 assert.ok(row.startsWith(`abcd1234-0000-${s.startedMs},`) && row.endsWith(',import,claude-opus-5-5'));
 const withCR = csvRow('abcd1234-0000', 'shop', { ...s, name: 'previous\rtitle' });
 assert.ok(withCR.includes(',"previous\rtitle",'));
