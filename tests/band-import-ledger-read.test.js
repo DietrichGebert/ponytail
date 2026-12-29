@@ -7,7 +7,7 @@ const { CSV_HEADER, run } = require('../hooks/ponytail-band-import');
 
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ponytail-ledger-read-'));
-  const before = { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME };
+  const before = { CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, CODEX_HOME: process.env.CODEX_HOME };
   process.env.CLAUDE_CONFIG_DIR = path.join(dir, 'claude');
   process.env.XDG_CONFIG_HOME = path.join(dir, 'config');
   // run() reads Codex too; without a home of its own the test would import the machine's sessions.

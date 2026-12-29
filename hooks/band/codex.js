@@ -47,6 +47,7 @@ function readRollout(file) {
         // A subagent turn carries a parent; counting only root turns matches the band's "turns".
         if (payload.type === 'task_started' && !(payload.turn_attribution || {}).parent_turn_id) s.turns++;
         // Codex measures the turn itself, so the band needs no idle rule here.
+        // Subagent turns count here on purpose: agentMs is total agent time, so parallel subagents can exceed wall-clock.
         if (payload.type === 'task_complete') s.agentMs += payload.duration_ms || 0;
         break;
       case 'token_usage_record': {
