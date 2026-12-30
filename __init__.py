@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
@@ -204,12 +205,100 @@ def _make_skill_command_handler(ctx: Any, command: str) -> Callable[[str], str]:
     return handler
 
 
+
+def _local_frontmatter(text: str) -> dict[str, Any]:
+    """Minimal frontmatter reader for hosts without their own parser.
+
+    Handles the shapes shipped in skills/*/SKILL.md: plain scalars and folded
+    (``>``) or literal (``|``) block scalars. Returns only the name and
+    description keys.
+    """
+    result: dict[str, Any] = {}
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return result
+    index = 1
+    while index < len(lines):
+        line = lines[index]
+        if line.strip() == "---":
+            break
+        match = re.match(r"^([A-Za-z0-9_-]+):\s*(.*)$", line)
+        if not match:
+            index += 1
+            continue
+        key, value = match.group(1), match.group(2).strip()
+        index += 1
+        if value in (">", "|", ">-", "|-", ">+", "|+"):
+            parts = []
+            while index < len(lines) and lines[index].strip() and lines[index][0] in (" ", "\t"):
+                parts.append(lines[index].strip())
+                index += 1
+            value = (" " if value.startswith(">") else "\n").join(parts)
+        elif len(value) >= 2 and value[0] == value[-1] and value[0] in ("\"", "'"):
+            value = value[1:-1]
+        if key in ("name", "description"):
+            result[key] = value
+    return result
+
+
+def _skill_frontmatter(skill_md: Path) -> dict[str, Any]:
+    """SKILL.md frontmatter, from the host parser when it has one.
+
+    Older Hermes hosts have no ``agent.skill_utils`` parser, so fall back to a
+    minimal local reader instead of registering an empty description. Returns
+    ``{}`` for unreadable files.
+    """
+    try:
+        text = skill_md.read_text(encoding="utf-8-sig")
+    except OSError:
+        return {}
+    local = _local_frontmatter(text)
+    try:
+        from agent.skill_utils import parse_frontmatter
+
+        parsed = parse_frontmatter(text)
+        frontmatter = parsed[0] if isinstance(parsed, tuple) else parsed
+        if isinstance(frontmatter, dict):
+            merged = {**local, **frontmatter}
+            if not merged.get("description"):
+                merged["description"] = local.get("description", "")
+            return merged
+    except Exception:
+        pass
+    return local
+
+
+def _register_skill(ctx: Any, name: str, skill_md: Path) -> None:
+    """Register a bundled skill, passing its frontmatter when the host accepts it.
+
+    Hermes defaults ``description`` to "" when it is omitted, so every bundled
+    skill reached the available-skills index as a bare name and the model could
+    not tell what the skills do or copy their qualified names. Hosts whose
+    ``register_skill`` takes no description keep the old two-argument call.
+    """
+    frontmatter = _skill_frontmatter(skill_md)
+    kwargs: dict[str, Any] = {}
+    try:
+        params = inspect.signature(ctx.register_skill).parameters
+    except (TypeError, ValueError):
+        params = {}
+    accepts_kwargs = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+    if accepts_kwargs or "description" in params:
+        kwargs["description"] = str(frontmatter.get("description") or "")
+    if accepts_kwargs or "frontmatter" in params:
+        kwargs["frontmatter"] = frontmatter
+    if kwargs:
+        ctx.register_skill(name, skill_md, **kwargs)
+    else:
+        ctx.register_skill(name, skill_md)
+
+
 def register(ctx: Any) -> None:
     """Register Ponytail hooks, skills, and slash commands with Hermes."""
     for child in sorted(SKILLS_DIR.iterdir() if SKILLS_DIR.exists() else []):
         skill_md = child / "SKILL.md"
         if child.is_dir() and skill_md.exists():
-            ctx.register_skill(child.name, skill_md)
+            _register_skill(ctx, child.name, skill_md)
 
     ctx.register_hook("pre_llm_call", _pre_llm_call)
     ctx.register_hook("pre_gateway_dispatch", rewrite_gateway_command)
