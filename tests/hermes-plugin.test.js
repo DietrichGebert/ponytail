@@ -102,6 +102,60 @@ print(json.dumps({'skills': ctx.skills, 'hooks': ctx.hooks, 'commands': ctx.comm
   assert.ok(data.commands.includes('ponytail-review'));
 });
 
+test('Hermes plugin passes each SKILL.md description and frontmatter to register_skill', () => {
+  const output = python(String.raw`
+import importlib.util, json, sys
+sys.modules['agent'] = None
+sys.modules['agent.skill_utils'] = None
+spec = importlib.util.spec_from_file_location('ponytail_hermes_plugin', '__init__.py')
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+class ModernCtx:
+    def __init__(self):
+        self.skills = []
+    def register_skill(self, name, path, description="", frontmatter=None):
+        self.skills.append({'name': name, 'description': description, 'frontmatter_name': (frontmatter or {}).get('name')})
+    def register_hook(self, name, handler):
+        pass
+    def register_command(self, name, handler, description='', args_hint=''):
+        pass
+class DescriptionOnlyCtx:
+    def __init__(self):
+        self.skills = []
+    def register_skill(self, name, path, description=""):
+        self.skills.append({'name': name, 'description': description})
+    def register_hook(self, name, handler):
+        pass
+    def register_command(self, name, handler, description='', args_hint=''):
+        pass
+modern = ModernCtx()
+mod.register(modern)
+legacy = DescriptionOnlyCtx()
+mod.register(legacy)
+print(json.dumps({'modern': modern.skills, 'legacy': legacy.skills}, sort_keys=True))
+`);
+  const data = JSON.parse(output);
+  const byName = Object.fromEntries(data.modern.map((skill) => [skill.name, skill]));
+  assert.deepEqual(Object.keys(byName).sort(), [
+    'ponytail',
+    'ponytail-audit',
+    'ponytail-debt',
+    'ponytail-gain',
+    'ponytail-help',
+    'ponytail-review',
+    'ponytail-task-to-pr',
+  ]);
+  for (const skill of data.modern) {
+    assert.ok(skill.description.length > 20, `${skill.name} description missing`);
+    assert.ok(!skill.description.includes('\n'), `${skill.name} description has a newline`);
+    assert.equal(skill.frontmatter_name, skill.name);
+  }
+  assert.match(byName.ponytail.description, /^Lazy senior dev mode/);
+  assert.match(byName['ponytail-debt'].description, /^List every/);
+  assert.match(byName['ponytail-help'].description, /^Quick reference/);
+  assert.ok(data.legacy.every((skill) => skill.description.length > 20));
+});
+
 test('Hermes plugin builds mode-aware injected context from the canonical skill', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ponytail-config-'));
   const output = python(String.raw`
