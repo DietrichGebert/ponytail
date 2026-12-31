@@ -1268,6 +1268,51 @@ test('origin and desktop IDs identify real chats, side sessions and worker count
   }
 });
 
+test('Claude Desktop chats are found in every folder the app keeps them in', async t => {
+  const { indexThreads } = require('../hooks/band/threads');
+  const env = { ...process.env }, platform = Object.getOwnPropertyDescriptor(process, 'platform');
+  t.after(() => {
+    for (const name of ['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'XDG_CONFIG_HOME']) {
+      if (env[name] === undefined) delete process.env[name]; else process.env[name] = env[name];
+    }
+    Object.defineProperty(process, 'platform', platform);
+  });
+  delete process.env.XDG_CONFIG_HOME;
+  for (const [system, ...folders] of [
+    ['darwin', 'Library/Application Support/Claude'],
+    ['darwin', 'Library/Application Support/Claude-3p'],
+    ['linux', '.config/Claude'],
+    ['linux', '.config/Claude-3p'],
+    ['win32', 'Roaming/Claude'],
+    ['win32', 'Local/Claude-3p'],
+    ['win32', 'Local/Packages/Claude_id/LocalCache/Roaming/Claude'],
+    ['win32', 'Local/Packages/Claude_id/LocalCache/Local/Claude-3p'],
+    ['win32', 'Local/Claude-Data/claude_id'],
+    // An update can leave older files behind.
+    ['win32', 'Roaming/Claude', 'Local/Claude-Data/claude_id'],
+  ]) {
+    const home = tempDir(t), dir = path.join(home, 'band'), label = [system, ...folders].join(' ');
+    Object.defineProperty(process, 'platform', { ...platform, value: system });
+    process.env.HOME = process.env.USERPROFILE = home;
+    process.env.APPDATA = path.join(home, 'Roaming');
+    process.env.LOCALAPPDATA = path.join(home, 'Local');
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, 'shop.csv'), [CSV_HEADER, boardRow('main-1'), boardRow('side-1')].join('\n'));
+    // Only the first folder has the side chat. The last one has the current title of the main chat.
+    for (const folder of folders) for (const id of folder === folders[0] ? ['main', 'side'] : ['main']) {
+      const data = path.join(home, folder), app = path.join(data, 'claude-code-sessions', 'account', 'workspace');
+      const sessionId = 'desk-' + id;
+      fs.mkdirSync(app, { recursive: true });
+      fs.writeFileSync(path.join(app, sessionId + '.json'), JSON.stringify({ sessionId, cliSessionId: id, title: id + ' in ' + folder,
+        cwd: path.join(data, 'scratch-workspaces', id), spawnedFrom: id === 'side' ? { sessionId: 'desk-main' } : undefined }));
+    }
+    await indexThreads(dir, path.join(home, '.claude', 'projects'));
+    const { main, side } = JSON.parse(fs.readFileSync(path.join(dir, 'board-threads.json'), 'utf8'));
+    assert.deepEqual([main?.kind, main?.title, main?.project], ['chat', 'main in ' + folders.at(-1), 'No project'], label);
+    assert.deepEqual([side?.kind, side?.title, side?.parent], ['child', 'side in ' + folders[0], 'main'], label);
+  }
+});
+
 test('worktree copies keep the first origin, repository and each distinct worker reply on refresh', async t => {
   const { indexThreads } = require('../hooks/band/threads');
   const dir = tempDir(t), projects = path.join(dir, 'projects'), desktop = path.join(dir, 'desktop');
