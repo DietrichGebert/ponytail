@@ -185,14 +185,22 @@ test('a Windows config keeps its protected access rules on replacement', {
   fs.writeFileSync(file, '{}');
   const { execFileSync } = require('node:child_process');
   execFileSync('icacls.exe', [file, '/inheritance:d']);
-  const descriptor = () => execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-    "$s = [Security.AccessControl.AccessControlSections]'Owner,Group,Access'; [IO.File]::GetAccessControl($env:PONYTAIL_TEST_CONFIG, $s).GetSecurityDescriptorSddlForm($s)"], {
+  const powershell = (command) => execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    `$ErrorActionPreference = 'Stop'; $s = [Security.AccessControl.AccessControlSections]'Owner,Group,Access'; $acl = [IO.File]::GetAccessControl($env:PONYTAIL_TEST_CONFIG, $s); ${command}`], {
     env: { ...process.env, PONYTAIL_TEST_CONFIG: file }, encoding: 'utf8',
   }).trim();
+  // .NET reorders rules whose account IDs are this far apart each time it copies them.
+  powershell(`foreach ($id in 1, 2000000000, 4000000000) {
+    $sid = [Security.Principal.SecurityIdentifier]"S-1-5-21-$id-1-1-1001"
+    $acl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule($sid, 'Read', 'Allow')))
+  }
+  [IO.File]::SetAccessControl($env:PONYTAIL_TEST_CONFIG, $acl)`);
+  const descriptor = () => powershell('$acl.GetSecurityDescriptorSddlForm($s)').split(/(?=\()/).sort();
   const before = descriptor();
-  assert.match(before, /D:P/);
+  assert.match(before.join(''), /D:P/);
+  assert.match(before.join(''), /S-1-5-21-4000000000-1-1-1001/);
   assert.equal(writeDefaultMode('lite'), 'lite');
-  assert.equal(descriptor(), before);
+  assert.deepEqual(descriptor(), before);
 });
 
 for (const code of ['EACCES', 'EIO', 'EMFILE']) {

@@ -199,16 +199,24 @@ function stageExistingConfig(source, staged, prior) {
   if (process.platform === 'win32') {
     fs.closeSync(fs.openSync(staged, 'wx'));
     // Access rules can be explicit or inherited. Verify the staged descriptor before publication.
+    // .NET can reorder rules of the same kind, which grants the same access in a canonical list.
     const script = [
       "$ErrorActionPreference = 'Stop'",
       "$sections = [Security.AccessControl.AccessControlSections]'Owner,Group,Access'",
       "$stage = $env:PONYTAIL_CONFIG_STAGE",
-      "$expected = [IO.File]::GetAccessControl($env:PONYTAIL_CONFIG_SOURCE, $sections).GetSecurityDescriptorSddlForm($sections)",
+      "$source = [IO.File]::GetAccessControl($env:PONYTAIL_CONFIG_SOURCE, $sections)",
+      "$expected = $source.GetSecurityDescriptorSddlForm($sections)",
+      "function Test-Preserved($acl) {",
+      "  $actual = $acl.GetSecurityDescriptorSddlForm($sections)",
+      "  if ($actual -ceq $expected) { return $true }",
+      "  if (-not ($source.AreAccessRulesCanonical -and $acl.AreAccessRulesCanonical)) { return $false }",
+      "  -not (Compare-Object ($expected -split '(?=\\()') ($actual -split '(?=\\()') -CaseSensitive)",
+      "}",
       "$copy = [IO.File]::GetAccessControl($stage, $sections)",
-      "if ($copy.GetSecurityDescriptorSddlForm($sections) -cne $expected) {",
+      "if (-not (Test-Preserved $copy)) {",
       "  $copy.SetSecurityDescriptorSddlForm($expected, $sections)",
       "  [IO.File]::SetAccessControl($stage, $copy)",
-      "  if ([IO.File]::GetAccessControl($stage, $sections).GetSecurityDescriptorSddlForm($sections) -cne $expected) { throw 'Config access rules could not be preserved' }",
+      "  if (-not (Test-Preserved ([IO.File]::GetAccessControl($stage, $sections)))) { throw 'Config access rules could not be preserved' }",
       "}",
     ].join('\n');
     const powershell = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
