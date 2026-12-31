@@ -57,10 +57,27 @@ const debtSamples = [
   ['/* ponytail: block marker, closed here */', true],
   ['/*ponytail: block marker, no space */', true],
   ['/* ponytail: block opener, closed some lines below', true],
+  ['/** shortcut: one-line JSDoc marker */', true],
+  [' * shortcut: marker inside a JSDoc block', true],
+  ['**shortcut:** bold prose', false],
+  ['a * shortcut: mid-line star', false],
+  // SQL, Lua and HTML comments, then INI and Lisp ones.
+  ['-- shortcut: double-dash marker', true],
+  ['<!-- shortcut: HTML marker -->', true],
+  ['; shortcut: semicolon marker', true],
+  ['SELECT 1;-- shortcut: double dash right after a statement', true],
+  ['--- shortcut: Lua doc marker', true],
+  [';; shortcut: Lisp marker on its own line', true],
+  // Flags, CSS variables and mid-line code are not comments.
+  ['foo --shortcut: flag', false],
+  ["const cssVar = '--shortcut: value'", false],
+  ['foo=bar;shortcut: baz', false],
+  ['return a; shortcut: inline code', false],
+  ['type Item = { label: string; shortcut: string }', false],
   ['prose that merely mentions ponytail: markers stays out of the ledger', false],
 ];
 
-test('every ponytail-debt copy greps #, // and /* markers but not prose', (t) => {
+test('every ponytail-debt copy greps #, //, /*, JSDoc, -- and ; markers but not prose', (t) => {
   const input = debtSamples.map(([line]) => line).join('\n') + '\n';
   const expected = debtSamples.flatMap(([line, hit], i) => (hit ? [`${i + 1}:${line}`] : []));
 
