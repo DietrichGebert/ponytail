@@ -18,6 +18,12 @@ assert.equal(isShellSafe('/home/u/.claude/plugins/ponytail/hooks/ponytail-status
 assert.equal(isShellSafe('/tmp/a"&calc.exe&"/x.sh'), false);
 assert.equal(isShellSafe('/tmp/$(calc)/x.sh'), false);
 assert.equal(isShellSafe('/tmp/a;rm -rf/x.sh'), false);
+// Non-ASCII user names are ordinary paths, in composed and decomposed (macOS) form.
+// PowerShell reads typographic quotes as real quotes, so those stay rejected.
+assert.equal(isShellSafe('C:\\Users\\Şükrü Öztürk\\.claude\\ponytail-statusline.ps1'), true);
+assert.equal(isShellSafe('/Users/José/ponytail'.normalize('NFD')), true);
+assert.equal(isShellSafe('/home/김철수/ponytail'), true);
+assert.equal(isShellSafe('C:\\Users\\a\u201D;calc;\u201C\\x.ps1'), false);
 
 function run(script, env, input = '') {
   return spawnSync(process.execPath, [path.join(root, 'hooks', script)], {
