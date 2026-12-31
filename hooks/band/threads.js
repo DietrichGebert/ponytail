@@ -10,19 +10,34 @@ function entries(dir) {
   catch { return []; }
 }
 
-function desktopRoot(projects) {
-  if (path.resolve(projects) !== path.join(os.homedir(), '.claude', 'projects')) return;
-  const base = process.platform === 'darwin' ? path.join(os.homedir(), 'Library', 'Application Support')
-    : process.platform === 'win32' ? process.env.APPDATA : process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config');
-  return base && path.join(base, 'Claude', 'claude-code-sessions');
+// Claude Desktop's data folder depends on the system, the installer and the edition (Claude-3p uses a third-party model provider).
+function desktopRoots(projects) {
+  const home = os.homedir();
+  if (path.resolve(projects) !== path.join(home, '.claude', 'projects')) return [];
+  const editions = dir => [path.join(dir, 'Claude'), path.join(dir, 'Claude-3p')];
+  let apps;
+  if (process.platform === 'win32') {
+    const roaming = process.env.APPDATA || path.join(home, 'AppData', 'Roaming');
+    const local = process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local');
+    const inside = name => entries(path.join(local, name)).map(e => path.join(local, name, e.name));
+    // Windows can keep a packaged app's AppData in its own cache, where other programs have to look for it.
+    const cached = inside('Packages').filter(dir => path.basename(dir).startsWith('Claude_'))
+      .flatMap(dir => [path.join(dir, 'LocalCache', 'Roaming'), path.join(dir, 'LocalCache', 'Local')]);
+    // An update can leave older files behind, so the newest location comes last and wins.
+    apps = [roaming, ...cached, local].flatMap(editions).concat(inside('Claude-Data'));
+  } else {
+    apps = editions(process.platform === 'darwin' ? path.join(home, 'Library', 'Application Support')
+      : process.env.XDG_CONFIG_HOME || path.join(home, '.config'));
+  }
+  return apps.map(app => path.join(app, 'claude-code-sessions'));
 }
 
 // Desktop links side chats by its own session ID. The ledger uses the CLI ID.
-function desktopChats(root) {
+function desktopChats(roots) {
   const chats = new Map(), ids = new Map();
-  if (!root || !fs.lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) return chats;
+  const found = [].concat(roots).filter(root => entries(path.dirname(root)).some(e => e.name === path.basename(root) && e.isDirectory()));
   const folders = dir => entries(dir).filter(e => e.isDirectory()).map(e => path.join(dir, e.name));
-  for (const dir of folders(root).flatMap(folders)) {
+  for (const dir of found.flatMap(folders).flatMap(folders)) {
     for (const file of entries(dir)) {
       if (!file.isFile() || !file.name.endsWith('.json')) continue;
       try {
@@ -91,7 +106,7 @@ function applyDesktop(info, chat, roots) {
   } else if (!info.kind) info.kind = 'chat';
   if (typeof chat.title === 'string' && chat.title.trim()) info.title = chat.title.trim().slice(0, 120);
   if (typeof chat.cwd === 'string' && chat.cwd) {
-    info.project = /[\\/]Claude[\\/]scratch-workspaces[\\/]/.test(chat.cwd) ? 'No project' : projectOf(chat.cwd, roots);
+    info.project = /[\\/]Claude(?:-3p|-Data[\\/][^\\/]+)?[\\/]scratch-workspaces[\\/]/.test(chat.cwd) ? 'No project' : projectOf(chat.cwd, roots);
   }
 }
 
@@ -291,7 +306,7 @@ function fitWorkers(agents, task, imported, completedOnly) {
 }
 
 // Scan history only when opening the board or building the first index.
-async function indexThreads(dir, projects, live, desktop = desktopRoot(projects)) {
+async function indexThreads(dir, projects, live, desktop = desktopRoots(projects)) {
   const reader = await import('./rows.mjs');
   const file = path.join(dir, 'board-threads.json');
   const found = new Map(), folders = new Map();
