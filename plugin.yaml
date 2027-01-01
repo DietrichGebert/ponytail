@@ -1,23 +1,25 @@
+manifest_version: 2
 name: ponytail
-version: 5.4.0
-description: Lazy senior dev mode for Hermes Agent, always-on context, bundled skills, and slash commands.
+version: "5.4.0"
+description: >-
+  Lazy senior dev mode. The best code is the code never written. Injects
+  ponytail instructions into every turn via a pre_llm_call hook. Bundles
+  7 skills: ponytail, ponytail-review, ponytail-audit, ponytail-debt,
+  ponytail-gain, ponytail-help, ponytail-task-to-pr. Smallest complete
+  change wins. Deletion over addition. No speculative code.
 author: Dietrich Gebert
-provides_hooks:
-  - pre_llm_call
-  - pre_gateway_dispatch
-provides_commands:
-  - ponytail
-  - ponytail-review
-  - ponytail-audit
-  - ponytail-debt
-  - ponytail-gain
-  - ponytail-help
-  - ponytail-task-to-pr
-provides_skills:
-  - ponytail
-  - ponytail-review
-  - ponytail-audit
-  - ponytail-debt
-  - ponytail-gain
-  - ponytail-help
-  - ponytail-task-to-pr
+license: MIT
+homepage: https://github.com/dietrichgebert/ponytail
+tags: [coding, code-review, simplicity, yagni, lazy]
+provides_hooks: [pre_llm_call, pre_gateway_dispatch]
+provides_commands: [ponytail, ponytail-review, ponytail-audit, ponytail-debt, ponytail-gain, ponytail-help, ponytail-task-to-pr]
+config_schema:
+  mode:
+    type: str
+    default: "full"
+    label: Ponytail level
+    description: >-
+      lite: build what was asked, name the smaller option. full: smallest
+      complete change (default). ultra: also question the request.
+      off: disable the hook entirely.
+    choices: ["off", "lite", "full", "ultra"]
