@@ -91,6 +91,16 @@ function copilotCommands() {
     .flatMap((entry) => [entry.bash, entry.powershell]);
 }
 
+test('SessionStart matcher covers the fork source (#1821)', () => {
+  const config = JSON.parse(fs.readFileSync(path.join(root, HOOKS_JSON), 'utf8'));
+  const matcher = config.hooks.SessionStart[0].matcher;
+  assert.ok(matcher, 'SessionStart entry must keep a matcher');
+  const re = new RegExp(`^(${matcher})$`);
+  for (const source of ['startup', 'resume', 'clear', 'compact', 'fork']) {
+    assert.match(source, re, `SessionStart matcher must cover ${source}: ${matcher}`);
+  }
+});
+
 // commandWindows is not part of the supported hooks schema on the Claude.ai
 // plugin marketplace validator (#593). Since the shared `command` field
 // already runs cross-platform (plain Node, no shell-specific
