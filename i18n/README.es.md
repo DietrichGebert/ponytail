@@ -177,6 +177,15 @@ codex plugin add ponytail@ponytail
 
 Después abre `/hooks` en Codex, confía en sus dos hooks de ciclo de vida y empieza un hilo nuevo.
 
+**GitHub Copilot CLI:**
+
+```bash
+copilot plugin marketplace add DietrichGebert/ponytail
+copilot plugin install ponytail@ponytail
+```
+
+Copilot CLI antepone el nombre del plugin a cada comando: `/ponytail:ponytail ultra`, `/ponytail:ponytail-review`.
+
 **Cualquier otro agente:** copia [`AGENTS.md`](../AGENTS.md) en tu proyecto, o pídele a tu agente que instale [`skills/ponytail/SKILL.md`](../skills/ponytail/SKILL.md) como skill. Paso a paso para Copilot, Cursor, OpenCode, Gemini y el resto (en inglés): **[INSTALL.md](../INSTALL.md)**.
 
 Eso era todo. Estaría orgulloso. No lo va a decir.

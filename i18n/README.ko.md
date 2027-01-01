@@ -177,6 +177,15 @@ codex plugin add ponytail@ponytail
 
 그다음 Codex에서 `/hooks`를 열어 라이프사이클 훅 두 개를 신뢰하고, 새 스레드를 시작한다.
 
+**GitHub Copilot CLI:**
+
+```bash
+copilot plugin marketplace add DietrichGebert/ponytail
+copilot plugin install ponytail@ponytail
+```
+
+Copilot CLI에서는 각 명령어 앞에 플러그인 이름이 붙는다: `/ponytail:ponytail ultra`, `/ponytail:ponytail-review`.
+
 **그 밖의 에이전트:** [`AGENTS.md`](../AGENTS.md)를 프로젝트에 복사하거나, 에이전트에게 [`skills/ponytail/SKILL.md`](../skills/ponytail/SKILL.md)를 스킬로 설치해 달라고 하면 된다. Copilot, Cursor, OpenCode, Gemini 등의 단계별 설치 방법(영어): **[INSTALL.md](../INSTALL.md)**.
 
 이게 다다. 그 사람이라면 뿌듯해할 것이다. 말은 안 하겠지만.

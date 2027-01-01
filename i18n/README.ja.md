@@ -177,6 +177,15 @@ codex plugin add ponytail@ponytail
 
 そのあと Codex で `/hooks` を開き、二つのライフサイクルフックを信頼して、新しいスレッドを始める。
 
+**GitHub Copilot CLI：**
+
+```bash
+copilot plugin marketplace add DietrichGebert/ponytail
+copilot plugin install ponytail@ponytail
+```
+
+Copilot CLI では、各コマンドの前にプラグイン名が付く：`/ponytail:ponytail ultra`、`/ponytail:ponytail-review`。
+
 **その他のエージェント：**[`AGENTS.md`](../AGENTS.md) をプロジェクトにコピーするか、エージェントに [`skills/ponytail/SKILL.md`](../skills/ponytail/SKILL.md) を skill としてインストールするよう頼む。Copilot、Cursor、OpenCode、Gemini などの手順（英語）：**[INSTALL.md](../INSTALL.md)**。
 
 これで終わり。彼なら満足するだろう。口には出さないが。
