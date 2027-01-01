@@ -59,6 +59,18 @@
     <img src="../assets/retriever-logo-light.svg" height="128" alt="Retriever">
   </picture>
 </a>
+<a href="https://photoreunion.app/?ref=ponytail-gh">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../assets/photoreunion-logo-dark.svg">
+    <img src="../assets/photoreunion-logo-light.svg" height="128" alt="PhotoReunion">
+  </picture>
+</a>
+<a href="https://braids.page/?ref=ponytail-gh">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../assets/braids-logo-dark.svg">
+    <img src="../assets/braids-logo-light.svg" height="128" alt="Braids">
+  </picture>
+</a>
 
 ---
 
@@ -106,6 +118,28 @@ Ponytail 把他放进你的 AI 智能体里。
 </p>
 
 `/ponytail-audit` 对整个仓库做同样的检查。它先摸清代码的全貌：入口在哪、数据怎么流动、项目预计要承受多大负载。然后给发现的问题排好优先级，告诉你先修哪个。旧版审计只会列出可以删掉的东西。
+
+## 5.4 新功能：从任务到 PR
+
+<p align="center">
+  <img src="../assets/task-to-pr/flow.png" width="880" alt="谁在什么时候做什么。你给出任务，智能体复述计划，你点头开始。智能体创建 worktree 和分支，写代码和测试，然后打开 PR。审查循环最多 10 轮：一个没有聊天记录的新审查者通读整个 PR 并留下行内评论，智能体逐条判断，修复、回复并解决，然后进入下一轮。10 轮之后如果还有未解决的问题，它会问你。当一次审查什么也没发现时，PR 就是干净的：所有评论都已回复，测试通过，由你来合并。">
+</p>
+
+`/ponytail-task-to-pr` 接收一个任务（工单、issue，或你和智能体讨论过的需求），交回一个审查过的 PR。它先复述计划，等你点头。然后在自己的 worktree 和分支里工作，所以你可以在同一个项目里同时跑多个任务。它写代码和测试，然后打开 PR。每一轮都有一个新的审查者通读整个 PR 并留下行内评论，智能体逐条修复、回复并解决。被拒绝的发现会连同理由交给下一个审查者，所以不会再回来。审查者什么也没发现时循环结束；10 轮之后它会问你。它从不合并，这一步留给你。
+
+## 5.3 新功能：信息栏
+
+<p align="center">
+  <img src="../assets/band/band.png" width="880" alt="Claude Code 提示框上方的 ponytail 信息栏。详细模式：成本 $23.80，上一轮 $1.14，每轮平均 $0.72；token 56.7M，输出 168k，33 轮；智能体时间 52m 14s；复用 71%（复用 5 个，新写 2 个）；最后一次改动后测试通过。紧凑模式把同样的内容显示在一行里。">
+</p>
+
+在 Claude Code 中，ponytail 现在会在提示框上方显示一条信息栏：当前任务花了多少钱、用了多少 token 和智能体时间、有多少次复用了已有代码而不是写新代码，以及最后一次改动后测试是否通过。它的按钮可以切换级别、运行 `/ponytail-review` 或 `/ponytail-audit`、把任务复制为 Markdown，还能把信息栏折叠成一行。不想要它？`/ponytail band` 可以隐藏它，同一个命令会让它重新显示。需要 Claude Code 2.1.290 或更高版本，在终端或桌面应用中显示。在 VS Code 聊天面板、云端会话和 `claude -p` 中不会显示。
+
+<p align="center">
+  <img src="../assets/band/board.png" width="880" alt="ponytail 看板，一个本地页面：最近 30 天 61 个会话，智能体时间 20h 13m，$285.30，token 492.5M；各项目的智能体时间变化；最近的会话及其测试结果；活跃天数和连续天数。">
+</p>
+
+**Board** 会打开一个本地页面，汇总你所有项目的任务：随时间变化的成本、智能体时间和 token，每个会话及其测试结果，以及你工作过的日子。默认情况下，所有数据都留在你的电脑上，位于 `~/.config/ponytail/band/`。`/ponytail band import` 会把你以前的 Claude Code 会话连同成本、智能体时间和 token 一起加入看板。
 
 ## 工作原理
 
@@ -157,10 +191,13 @@ codex plugin add ponytail@ponytail
 | 命令 | 作用 |
 |------|------|
 | `/ponytail [lite \| full \| ultra \| off]` | 设置强度或关闭。不带参数时：如果已关闭，就以默认级别打开；否则显示当前级别。 |
+| `/ponytail band [on \| off]` | 仅限 Claude Code：隐藏或显示提示框上方的信息栏。不带参数时切换。级别不变。 |
+| `/ponytail band import` | 仅限 Claude Code：把以前的会话连同成本、智能体时间和 token 加入看板。 |
 | `/ponytail-review` | 像出了故障会被叫醒的资深开发者那样审查当前 diff：bug、安全、真实负载、没有测试的高风险代码、慢的地方，以及可以删掉的东西。每条发现都写清这段代码做什么、哪里出错、怎么修、不修会怎样。用普通的话指定目标来缩小或扩大范围：`uncommitted`、`staged`、`branch`，或一个 PR 链接。 |
 | `/ponytail-audit` | 对整个仓库做同样的检查，最重要的排在前面。 |
 | `/ponytail-debt` | 把你推迟处理的 `shortcut:` 捷径收集成一份清单，免得"以后再说"变成"永远不做"。 |
 | `/ponytail-gain` | 以计分板形式显示基准测试测得的效果（更少代码、更低成本、更快速度）。 |
+| `/ponytail-task-to-pr` | 把一个任务（工单、issue 或一段文字）做成 GitHub PR，再一轮轮审查：每轮由新的审查者留下行内评论，逐条修复、回复并解决，直到某一轮没有发现。从不合并。只在你调用时运行。 |
 | `/ponytail-help` | 上述命令的速查表。 |
 
 命令需要支持 skill 的宿主（Claude Code、Codex、Devin CLI、OpenCode、Gemini、Antigravity CLI、pi、Hermes Agent、Qoder、Grok Build）。在 Codex CLI 和 IDE 扩展中，它们是插件命名空间下的 skill，用 `$ponytail:ponytail-review` 调用。使用 [hooks](../INSTALL.md#cursor) 的 Cursor 只支持 `/ponytail` 级别切换，以普通消息输入。只有指令的适配器（Cursor 的规则文件、Windsurf、Cline、Copilot、Kiro、Antigravity 的 `AGENTS.md` 备用模式）会加载始终生效的规则，但没有这些命令。

@@ -59,6 +59,18 @@
     <img src="../assets/retriever-logo-light.svg" height="128" alt="Retriever">
   </picture>
 </a>
+<a href="https://photoreunion.app/?ref=ponytail-gh">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../assets/photoreunion-logo-dark.svg">
+    <img src="../assets/photoreunion-logo-light.svg" height="128" alt="PhotoReunion">
+  </picture>
+</a>
+<a href="https://braids.page/?ref=ponytail-gh">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../assets/braids-logo-dark.svg">
+    <img src="../assets/braids-logo-light.svg" height="128" alt="Braids">
+  </picture>
+</a>
 
 ---
 
@@ -106,6 +118,28 @@ Ponytail은 그 사람을 당신의 AI 에이전트 안에 넣는다.
 </p>
 
 `/ponytail-audit`는 같은 점검을 저장소 전체에 한다. 먼저 코드의 지도를 그린다: 진입점, 데이터가 흘러가는 길, 프로젝트가 예상하는 부하. 그다음 찾은 것에 순위를 매기고 무엇부터 고칠지 알려 준다. 예전 감사 기능은 지울 것만 나열했다.
+
+## 5.4의 새 기능: 작업에서 PR까지
+
+<p align="center">
+  <img src="../assets/task-to-pr/flow.png" width="880" alt="누가 언제 무엇을 하는지. 사용자가 작업을 주면 에이전트가 계획을 다시 정리하고, 사용자가 진행을 승인한다. 에이전트는 worktree와 브랜치를 만들고, 코드와 테스트를 쓰고, PR을 연다. 리뷰 루프는 최대 10라운드: 채팅 기록이 없는 새 리뷰어가 PR 전체를 읽고 인라인 코멘트를 남기면, 에이전트가 각 지적을 판단해 고치고, 답하고, 해결한 뒤 다음 라운드가 시작된다. 10라운드 뒤에도 남은 것이 있으면 사용자에게 묻는다. 리뷰에서 아무것도 나오지 않으면 PR은 깨끗하고, 모든 코멘트에 답했고, 테스트는 통과한 상태이며, 머지는 사용자가 한다.">
+</p>
+
+`/ponytail-task-to-pr`는 작업(티켓, 이슈, 또는 에이전트와 이야기한 요구사항)을 받아 리뷰를 마친 PR로 돌려준다. 먼저 계획을 다시 정리하고 승인을 기다린다. 그다음 자기만의 worktree와 브랜치에서 작업하므로 같은 프로젝트에서 여러 작업을 동시에 돌릴 수 있다. 코드와 테스트를 쓰고 PR을 연다. 라운드마다 새 리뷰어가 PR 전체를 읽고 인라인 코멘트를 남기고, 에이전트는 하나씩 고치고, 답하고, 해결한다. 거절한 지적은 이유와 함께 다음 리뷰어에게 전달되므로 다시 돌아오지 않는다. 리뷰어가 아무것도 찾지 못하면 루프가 끝나고, 10라운드가 지나면 사용자에게 묻는다. 머지는 하지 않는다. 그건 사용자의 몫이다.
+
+## 5.3의 새 기능: 밴드
+
+<p align="center">
+  <img src="../assets/band/band.png" width="880" alt="Claude Code 프롬프트 위의 ponytail 밴드. 자세히 보기: 비용 $23.80, 마지막 턴 $1.14, 턴당 평균 $0.72; 토큰 56.7M, 출력 168k, 33턴; 에이전트 시간 52m 14s; 재사용 71%, 5개 재사용, 2개 새로 작성; 마지막 변경 뒤 테스트 통과. 간단히 보기는 같은 내용을 한 줄로 보여 준다.">
+</p>
+
+이제 Claude Code에서 ponytail은 프롬프트 위에 밴드를 보여 준다: 지금 작업에 든 비용, 사용한 토큰과 에이전트 시간, 새 코드를 쓰는 대신 기존 코드를 얼마나 재사용했는지, 마지막 변경 뒤에 테스트가 통과했는지. 버튼으로 레벨을 바꾸고, `/ponytail-review`나 `/ponytail-audit`를 실행하고, 작업을 Markdown으로 복사하고, 밴드를 한 줄로 접을 수 있다. 필요 없다면 `/ponytail band`로 숨기고, 같은 명령으로 다시 켤 수 있다. Claude Code 2.1.290 이상이 필요하며, 터미널이나 데스크톱 앱에서 보인다. VS Code 채팅 패널, 클라우드 세션, `claude -p`에서는 보이지 않는다.
+
+<p align="center">
+  <img src="../assets/band/board.png" width="880" alt="ponytail 보드, 로컬 페이지: 최근 30일 동안 세션 61개, 에이전트 시간 20h 13m, $285.30, 토큰 492.5M; 프로젝트별 에이전트 시간 추이; 테스트 결과가 붙은 최근 세션; 활동한 날과 연속 기록.">
+</p>
+
+**Board**는 모든 프로젝트의 작업을 모은 로컬 페이지를 연다: 시간에 따른 비용, 에이전트 시간, 토큰, 테스트 결과가 붙은 세션 목록, 작업한 날. 기본 설정에서는 모든 데이터가 내 컴퓨터의 `~/.config/ponytail/band/`에만 남는다. `/ponytail band import`는 지난 Claude Code 세션을 비용, 에이전트 시간, 토큰과 함께 보드에 추가한다.
 
 ## 작동 방식
 
@@ -157,10 +191,13 @@ ponytail은 GitHub의 `DietrichGebert/ponytail`이나 npm의 `@dietrichgebert/po
 | 명령어 | 하는 일 |
 |--------|---------|
 | `/ponytail [lite \| full \| ultra \| off]` | 강도를 정하거나 끈다. 인자 없이 쓰면, 꺼져 있을 때는 기본 레벨로 켜고, 켜져 있을 때는 현재 레벨을 알려 준다. |
+| `/ponytail band [on \| off]` | Claude Code 전용: 프롬프트 위의 밴드를 숨기거나 다시 보여 준다. 인자 없이 쓰면 전환한다. 레벨은 바뀌지 않는다. |
+| `/ponytail band import` | Claude Code 전용: 지난 세션을 비용, 에이전트 시간, 토큰과 함께 보드에 추가한다. |
 | `/ponytail-review` | 장애가 나면 호출되는 시니어 개발자처럼 현재 diff를 리뷰한다: 버그, 보안, 실제 부하, 테스트 없는 위험한 코드, 느린 부분, 지울 수 있는 것. 지적마다 그 코드가 하는 일, 무엇이 잘못되는지, 고치는 방법, 고치지 않으면 생기는 일을 적는다. 범위를 좁히거나 넓히려면 대상을 평범한 말로 적는다: `uncommitted`, `staged`, `branch`, 또는 PR 링크. |
 | `/ponytail-audit` | 같은 점검을 저장소 전체에 하고, 중요한 것부터 보여 준다. |
 | `/ponytail-debt` | 미뤄 둔 `shortcut:` 지름길을 목록으로 모아, "나중에"가 "절대 안 함"이 되지 않게 한다. |
 | `/ponytail-gain` | 벤치마크에서 측정한 효과(코드 감소, 비용 감소, 속도 향상)를 점수판으로 보여 준다. |
+| `/ponytail-task-to-pr` | 작업(티켓, 이슈, 또는 글)을 GitHub PR로 만들고 라운드마다 리뷰한다. 매 라운드 새 리뷰어가 인라인 코멘트를 달고, 이를 고치고 답하고 해결하며, 지적이 없을 때까지 계속한다. 머지는 하지 않는다. 직접 호출할 때만 실행된다. |
 | `/ponytail-help` | 위 명령어들의 빠른 참고. |
 
 명령어는 스킬을 지원하는 호스트가 있어야 한다 (Claude Code, Codex, Devin CLI, OpenCode, Gemini, Antigravity CLI, pi, Hermes Agent, Qoder, Grok Build). Codex CLI와 IDE 확장에서는 플러그인 네임스페이스 아래의 스킬이므로 `$ponytail:ponytail-review`처럼 부른다. [훅](../INSTALL.md#cursor)을 쓰는 Cursor는 `/ponytail` 레벨 전환만 되고, 일반 메시지로 입력한다. 지시문만 쓰는 어댑터(Cursor 규칙 파일, Windsurf, Cline, Copilot, Kiro, Antigravity의 `AGENTS.md` 대체 모드)는 명령어 없이 항상 켜진 규칙만 불러온다.

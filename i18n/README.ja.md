@@ -59,6 +59,18 @@
     <img src="../assets/retriever-logo-light.svg" height="128" alt="Retriever">
   </picture>
 </a>
+<a href="https://photoreunion.app/?ref=ponytail-gh">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../assets/photoreunion-logo-dark.svg">
+    <img src="../assets/photoreunion-logo-light.svg" height="128" alt="PhotoReunion">
+  </picture>
+</a>
+<a href="https://braids.page/?ref=ponytail-gh">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../assets/braids-logo-dark.svg">
+    <img src="../assets/braids-logo-light.svg" height="128" alt="Braids">
+  </picture>
+</a>
 
 ---
 
@@ -106,6 +118,28 @@ Ponytail は、その人をあなたの AI エージェントの中に入れる�
 </p>
 
 `/ponytail-audit` は同じチェックをリポジトリ全体に対して行う。まずコードの全体像をつかむ：エントリーポイント、データの流れ、プロジェクトが想定する負荷。それから見つけたものを重要な順に並べ、最初に何を直すべきかを教える。以前の監査は、削除するものを一覧にするだけだった。
+
+## 5.4 の新機能：タスクから PR へ
+
+<p align="center">
+  <img src="../assets/task-to-pr/flow.png" width="880" alt="誰が何をいつするか。あなたがタスクを渡し、エージェントが計画を言い直し、あなたが GO を出す。エージェントは worktree とブランチを作り、コードとテストを書いて PR を開く。レビューループは最大 10 ラウンド：チャット履歴を持たない新しいレビュアーが PR 全体を読んでインラインコメントを付け、エージェントは各指摘を判断して修正・返信・解決し、次のラウンドに進む。10 ラウンド後もまだ残っていれば、あなたに聞く。レビューで何も見つからなければ PR はクリーンで、コメントはすべて返信済み、テストは成功。マージするのはあなた。">
+</p>
+
+`/ponytail-task-to-pr` はタスク（チケット、issue、またはエージェントと話し合った要件）を受け取り、レビュー済みの PR を返す。まず計画を言い直して、あなたの GO を待つ。そのあと専用の worktree とブランチで作業するので、同じプロジェクトで複数のタスクを同時に進められる。コードとテストを書き、PR を開く。各ラウンドで新しいレビュアーが PR 全体を読んでインラインコメントを付け、エージェントがひとつずつ修正・返信・解決する。却下した指摘は理由と一緒に次のレビュアーに渡るので、同じ指摘は戻ってこない。レビュアーが何も見つけなければループは終わり、10 ラウンドを過ぎるとあなたに聞く。マージはしない。それはあなたの仕事だ。
+
+## 5.3 の新機能：バンド
+
+<p align="center">
+  <img src="../assets/band/band.png" width="880" alt="Claude Code のプロンプトの上にある ponytail のバンド。詳細モード：コスト $23.80、直近のターン $1.14、1 ターン平均 $0.72。トークン 56.7M、出力 168k、33 ターン。エージェント時間 52m 14s。再利用 71%（既存 5、新規 2）。最後の変更のあとテストは成功。コンパクトモードは同じ内容を 1 行で表示する。">
+</p>
+
+Claude Code では、ponytail がプロンプトの上にバンドを表示するようになった。いまのタスクのコスト、使ったトークンとエージェント時間、新しいコードを書く代わりに既存のコードをどれだけ再利用したか、最後の変更のあとにテストが通ったか。ボタンでレベルを切り替え、`/ponytail-review` や `/ponytail-audit` を実行し、タスクを Markdown でコピーし、バンドを 1 行にたためる。不要なら `/ponytail band` で隠せる。同じコマンドでまた表示される。Claude Code 2.1.290 以降が必要で、ターミナルかデスクトップアプリで表示される。VS Code のチャットパネル、クラウドセッション、`claude -p` では表示されない。
+
+<p align="center">
+  <img src="../assets/band/board.png" width="880" alt="ponytail のボード（ローカルページ）：直近 30 日でセッション 61、エージェント時間 20h 13m、$285.30、トークン 492.5M。プロジェクトごとのエージェント時間の推移、テスト結果つきの最近のセッション、作業した日と連続記録。">
+</p>
+
+**Board** は、すべてのプロジェクトのタスクをまとめたローカルページを開く。時間ごとのコスト、エージェント時間、トークン、テスト結果つきのセッション一覧、作業した日。デフォルトでは、すべて自分のマシンの `~/.config/ponytail/band/` に残る。`/ponytail band import` で、過去の Claude Code セッションをコスト、エージェント時間、トークンと一緒にボードに追加できる。
 
 ## 仕組み
 
@@ -157,10 +191,13 @@ ponytail は GitHub の `DietrichGebert/ponytail` か npm の `@dietrichgebert/p
 | コマンド | 内容 |
 |----------|------|
 | `/ponytail [lite \| full \| ultra \| off]` | 強度を設定するか、オフにする。引数なしの場合、オフならデフォルトのレベルでオンにし、オンなら現在のレベルを表示する。 |
+| `/ponytail band [on \| off]` | Claude Code のみ：プロンプトの上のバンドを隠す、または表示する。引数なしで切り替える。レベルは変わらない。 |
+| `/ponytail band import` | Claude Code のみ：過去のセッションをコスト、エージェント時間、トークンと一緒にボードに追加する。 |
 | `/ponytail-review` | 壊れたときに呼び出されるシニア開発者のように、現在の diff をレビューする：バグ、セキュリティ、実際の負荷、テストのない危険なコード、遅い処理、削れるもの。各指摘には、そのコードが何をするか、何が問題か、直し方、直さないと何が起きるかが書かれる。範囲を狭めたり広げたりするには、対象を普通の言葉で書く：`uncommitted`、`staged`、`branch`、または PR のリンク。 |
 | `/ponytail-audit` | 同じチェックをリポジトリ全体に対して行い、重要な順に並べる。 |
 | `/ponytail-debt` | 後回しにした `shortcut:` の近道を一覧にまとめ、「あとで」が「永遠にやらない」にならないようにする。 |
 | `/ponytail-gain` | ベンチマークで測定した効果（コード削減、コスト削減、速度向上）をスコアボードで表示する。 |
+| `/ponytail-task-to-pr` | タスク（チケット、issue、または文章）を GitHub の PR にし、ラウンドごとにレビューする。毎回新しいレビュアーがインラインコメントを付け、それを修正・返信・解決し、指摘がなくなるまで続ける。マージはしない。呼んだときだけ動く。 |
 | `/ponytail-help` | 上記コマンドのクイックリファレンス。 |
 
 コマンドには skill に対応したホストが必要だ（Claude Code、Codex、Devin CLI、OpenCode、Gemini、Antigravity CLI、pi、Hermes Agent、Qoder、Grok Build）。Codex CLI と IDE 拡張では、プラグインの名前空間の下にある skill なので、`$ponytail:ponytail-review` のように呼び出す。[フック](../INSTALL.md#cursor)を使う Cursor では `/ponytail` のレベル切り替えだけが使え、普通のメッセージとして入力する。指示だけのアダプター（Cursor のルールファイル、Windsurf、Cline、Copilot、Kiro、Antigravity の `AGENTS.md` フォールバック）は、コマンドなしで常時有効なルールだけを読み込む。

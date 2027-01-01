@@ -59,6 +59,18 @@
     <img src="../assets/retriever-logo-light.svg" height="128" alt="Retriever">
   </picture>
 </a>
+<a href="https://photoreunion.app/?ref=ponytail-gh">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../assets/photoreunion-logo-dark.svg">
+    <img src="../assets/photoreunion-logo-light.svg" height="128" alt="PhotoReunion">
+  </picture>
+</a>
+<a href="https://braids.page/?ref=ponytail-gh">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../assets/braids-logo-dark.svg">
+    <img src="../assets/braids-logo-light.svg" height="128" alt="Braids">
+  </picture>
+</a>
 
 ---
 
@@ -106,6 +118,28 @@ Más supervivientes en [examples/](../examples/).
 </p>
 
 `/ponytail-audit` hace las mismas comprobaciones en todo el repo. Primero hace un mapa del código: puntos de entrada, cómo se mueven los datos, qué carga espera el proyecto. Después ordena lo que encuentra por prioridad y te dice qué arreglar primero. La auditoría anterior solo listaba lo que había que borrar.
+
+## Nuevo en 5.4: de la tarea al PR
+
+<p align="center">
+  <img src="../assets/task-to-pr/flow.png" width="880" alt="Quién hace qué y cuándo. Tú das la tarea, el agente repite el plan y tú das el visto bueno. El agente crea un worktree y una rama, escribe código y tests y abre el PR. Ciclo de revisión, hasta 10 rondas: un revisor nuevo lee el PR entero sin historial de chat y deja comentarios en línea; el agente juzga cada hallazgo, lo corrige, responde y lo resuelve, y empieza la siguiente ronda. Tras la ronda 10, si queda algo abierto, te pregunta. Cuando una revisión no encuentra nada, el PR está limpio, con todos los comentarios respondidos y los tests en verde, y tú haces merge.">
+</p>
+
+`/ponytail-task-to-pr` toma una tarea (un ticket, un issue o los requisitos que hablaste con el agente) y te devuelve un PR revisado. Repite el plan y espera tu visto bueno. Después trabaja en su propio worktree y su propia rama, así que puedes llevar varias tareas a la vez en el mismo proyecto, escribe el código y los tests y abre el PR. En cada ronda, un revisor nuevo lee el PR entero y deja comentarios en línea, y el agente corrige, responde y resuelve cada uno. Los hallazgos rechazados pasan al siguiente revisor con su motivo, así que no vuelven. El ciclo termina cuando un revisor no encuentra nada, y tras la ronda 10 te pregunta. Nunca hace merge, eso te toca a ti.
+
+## Nuevo en 5.3: la barra
+
+<p align="center">
+  <img src="../assets/band/band.png" width="880" alt="La barra de ponytail en Claude Code, encima del prompt. Modo detalle: coste $23.80, último turno $1.14, media $0.72 por turno; 56.7M tokens, 168k de salida, 33 turnos; tiempo de agente 52m 14s; reutilización 71%, 5 usados, 2 nuevos; tests pasados después del último cambio. El modo compacto muestra lo mismo en una línea.">
+</p>
+
+En Claude Code, ponytail ahora muestra una barra encima del prompt: cuánto cuesta la tarea actual, cuántos tokens y cuánto tiempo de agente ha usado, cuántas veces reutilizó código existente en lugar de escribir código nuevo y si los tests pasaron después del último cambio. Sus botones cambian el nivel, lanzan `/ponytail-review` o `/ponytail-audit`, copian la tarea como Markdown y pliegan la barra en una sola línea. ¿No la quieres? `/ponytail band` la oculta, y el mismo comando la vuelve a mostrar. Necesita Claude Code 2.1.290 o posterior, en la terminal o en la app de escritorio. No aparece en el panel de chat de VS Code, en sesiones en la nube ni con `claude -p`.
+
+<p align="center">
+  <img src="../assets/band/board.png" width="880" alt="El board de ponytail, una página local: 61 sesiones, 20h 13m de tiempo de agente, $285.30 y 492.5M tokens en los últimos 30 días; tiempo de agente por proyecto a lo largo del tiempo; las últimas sesiones con sus tests; días activos y racha.">
+</p>
+
+**Board** abre una página local con todas las tareas de tus proyectos: coste, tiempo de agente y tokens a lo largo del tiempo, cada sesión con sus tests y los días que trabajaste. Por defecto, todo se queda en tu máquina, en `~/.config/ponytail/band/`. `/ponytail band import` añade tus sesiones anteriores de Claude Code al board, con su coste, tiempo de agente y tokens.
 
 ## Cómo funciona
 
@@ -157,10 +191,13 @@ Instala ponytail solo desde `DietrichGebert/ponytail` en GitHub o `@dietrichgebe
 | Comando | Qué hace |
 |---------|----------|
 | `/ponytail [lite \| full \| ultra \| off]` | Ajusta la intensidad o lo apaga. Sin argumento enciende ponytail en el nivel por defecto si está apagado; si no, muestra el nivel actual. |
+| `/ponytail band [on \| off]` | Solo en Claude Code: oculta o muestra la barra encima del prompt. Sin argumento la alterna. El nivel no cambia. |
+| `/ponytail band import` | Solo en Claude Code: añade tus sesiones anteriores al board, con coste, tiempo de agente y tokens. |
 | `/ponytail-review` | Revisa el diff actual como el dev senior al que llaman cuando algo se rompe: bugs, seguridad, carga real, código arriesgado sin test, partes lentas y lo que sobra. Cada hallazgo dice qué hace el código, qué falla, cómo arreglarlo y qué pasa si no se arregla. Indica un objetivo con palabras normales para acotarlo o ampliarlo: `uncommitted`, `staged`, `branch` o un enlace a un PR. |
 | `/ponytail-audit` | La misma revisión para todo el repo, lo más importante primero. |
 | `/ponytail-debt` | Reúne los atajos `shortcut:` que dejaste para después en un registro, para que "luego" no se convierta en "nunca". |
 | `/ponytail-gain` | Muestra el marcador de impacto medido (menos código, menos coste, más velocidad) del benchmark. |
+| `/ponytail-task-to-pr` | Convierte una tarea (un ticket, un issue o texto) en un PR de GitHub y lo revisa por rondas: en cada ronda un revisor nuevo deja comentarios en línea, que se corrigen, se responden y se cierran, hasta que una ronda no encuentra nada. Nunca hace merge. Solo se ejecuta cuando lo llamas. |
 | `/ponytail-help` | Referencia rápida de los comandos anteriores. |
 
 Los comandos necesitan un host con soporte de skills (Claude Code, Codex, Devin CLI, OpenCode, Gemini, Antigravity CLI, pi, Hermes Agent, Qoder, Grok Build). En Codex CLI y en la extensión del IDE son skills dentro del espacio de nombres del plugin; se invocan con `$ponytail:ponytail-review`. Cursor con los [hooks](../INSTALL.md#cursor) solo tiene el cambio de nivel con `/ponytail`, escrito como mensaje normal. Los adaptadores de solo instrucciones (el archivo de reglas de Cursor, Windsurf, Cline, Copilot, Kiro, el modo alternativo de Antigravity con `AGENTS.md`) cargan las reglas siempre activas, sin los comandos.

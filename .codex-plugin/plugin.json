@@ -1,6 +1,6 @@
 {
   "name": "ponytail",
-  "version": "5.2.0",
+  "version": "5.4.0",
   "description": "Lazy senior dev mode. Forces the simplest, shortest solution that actually works: YAGNI, stdlib first, no unrequested abstractions.",
   "author": {
     "name": "Dietrich Gebert",
@@ -26,7 +26,7 @@
       "Find the smallest correct implementation."
     ],
     "brandColor": "#111111",
-    "composerIcon": "./assets/logo.png",
+    "composerIcon": "./assets/codex-icon.png",
     "logo": "./assets/logo.png"
   }
 }
