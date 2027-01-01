@@ -64,6 +64,8 @@ function namesIn(file, text) {
   const names = [];
   for (const re of PATTERNS[lang] || []) {
     for (const m of text.matchAll(re)) {
+      // \w is ASCII: a name that runs on into another letter was cut short, so drop it.
+      if (/^(?!\w)\p{ID_Continue}/u.test(text.slice(m.index + m[0].length))) continue;
       for (const n of m[1].split(',').map((s) => (s.trim().match(NAME) || [])[1]).filter(Boolean)) {
         if (!n.startsWith('_') && !names.includes(n)) names.push(n);
       }

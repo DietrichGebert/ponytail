@@ -28,3 +28,11 @@ assert.ok(!/NOTICE|asking|leaked|outside/.test(map), map);
 assert.ok(map.includes('src/: Foo, Bar, baz'), map);
 assert.ok(map.includes('self.helper'), map);
 fs.rmSync(dir, { recursive: true, force: true });
+
+// \w is ASCII, so a name with any other letter would reach the model cut short (caf for café).
+const cut = fs.mkdtempSync(path.join(os.tmpdir(), 'ponytail-map-cut-'));
+fs.writeFileSync(path.join(cut, 'a.js'),
+  'export function café() {}\nexport const cafe\u0301s = 1\nexport class Order {}\nexport {kept}from \'./b\'\n');
+fs.writeFileSync(path.join(cut, 'b.py'), 'def get_가격():\n    pass\ndef total():\n    pass\n');
+assert.ok(buildMap(cut).endsWith('./: Order, kept, total'), buildMap(cut));
+fs.rmSync(cut, { recursive: true, force: true });
