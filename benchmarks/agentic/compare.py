@@ -23,7 +23,8 @@ METRICS = {
     "density":   (lambda c: c.get("reply_density"), statistics.median, None),
     "cost":      (lambda c: c.get("cost"), statistics.median, False),
     "out_tok":   (lambda c: c.get("out_tokens"), statistics.median, False),
-    "time_s":    (lambda c: (c.get("duration_ms") or 0) / 1000 or None, statistics.median, False),
+    # Keep measured zeroes in the median while excluding missing durations.
+    "time_s":    (lambda c: c["duration_ms"] / 1000 if c.get("duration_ms") is not None else None, statistics.median, False),
     "turns":     (lambda c: c.get("turns"), statistics.median, False),
     "words":     (lambda c: c.get("reply_words"), statistics.median, None),   # reported, not judged
     "accuracy":  (lambda c: c.get("accuracy"), statistics.mean, True),
