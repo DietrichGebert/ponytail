@@ -24,7 +24,7 @@ function parseCsv(text, raw) {
         i++
       } else if (c === '"') quoted = false
       else field += c
-    } else if (c === '"') quoted = true
+    } else if (c === '"' && field === '') quoted = true
     else if (c === ',') {
       row.push(field)
       field = ''
